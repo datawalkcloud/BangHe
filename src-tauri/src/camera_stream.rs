@@ -955,42 +955,59 @@ impl Session {
     /// TCP 上**——拿旧连接发的 nonce 去问新连接，当场第二个 401（真机现象：抓拍能过、
     /// 预览一直 401）。ffmpeg / VLC / live555 拉海康也都是「DESCRIBE→401→同一 socket
     /// 补 Authorization」从不重连，正是这个缘故。只有当对端在 401 后**真的把这条连接关了**
-    /// （同连接重发直接读不到响应而报错）时，才退回换连接、把质询与 Session 号带过去。
+    /// （同连接重发直接读不到响应而报错）时，才退回换连接——且**不带旧质询**，新连接
+    /// 从头再走一遍 401→学质询→应答，只搬 Session 号/轨道号这些会话状态。
     fn call(
         &mut self,
         method: &str,
         uri: &str,
         extra: &[(&str, &str)],
     ) -> Result<(HttpHead, Vec<u8>), String> {
-        let (head, body) = self.call_once(method, uri, extra)?;
-        if head.status != 401 || self.challenge.is_some() {
-            return Ok((head, body));
-        }
-        let Some(raw) = head.www_authenticate.as_deref() else {
-            return Ok((head, body));
-        };
-        let challenge = camera::parse_digest_challenge(raw)?;
-        // 质询记在会话上：后面每一趟（SETUP/PLAY）都按自己的 method+URI 现签应答。
-        self.challenge = Some(challenge);
-        // 先在同一条连接上带应答重打。第二次还不 200 就别再兜圈子：状态码原样交出去，
-        // 由 rtsp_failure 说人话（is_auth_failure 认这类失败并停止重连，避免撞锁账号）。
-        match self.call_once(method, uri, extra) {
-            Ok(v) => Ok(v),
-            // 同连接重发没拿到干净响应——多半是 401 后对端关了这条 TCP。换一条连接，
-            // 把刚学到的质询和手上已有的 Session 号/轨道号逐项搬过去再打一趟。
-            Err(first_err) => {
-                let mut fresh = Session::new(self.target.clone(), self.stop.clone())?;
-                fresh.challenge = self.challenge.clone();
-                fresh.session_id = self.session_id.clone();
-                fresh.track_uri = self.track_uri.clone();
-                fresh.video_pt = self.video_pt;
-                fresh.video_channel = self.video_channel;
-                fresh.keepalive_gap = self.keepalive_gap;
-                fresh.keepalive_method = self.keepalive_method;
-                // 交换之后 `fresh`（旧那条连接）出作用域就被丢弃
-                std::mem::swap(self, &mut fresh);
-                self.call_once(method, uri, extra)
-                    .map_err(|e| format!("{first_err}；换连接重打也没成：{e}"))
+        let mut first_err: Option<String> = None;
+        let mut rounds = 0u8; // 本条连接上"学完质询再重打"的轮数，换连接清零
+        loop {
+            match self.call_once(method, uri, extra) {
+                Ok((head, body)) => {
+                    if head.status != 401 {
+                        return Ok((head, body));
+                    }
+                    let Some(raw) = head.www_authenticate.as_deref() else {
+                        return Ok((head, body));
+                    };
+                    let challenge = camera::parse_digest_challenge(raw)?;
+                    // 同一个质询已经答过还是 401：这是口令/权限层面的拒绝，再兜圈子只会
+                    // 往相机的登录失败计数上叠。状态码原样交出去，由 rtsp_failure 说人话
+                    // （is_auth_failure 认这类失败并停止重连，避免撞锁账号）。
+                    if rounds >= 2 || self.challenge.as_ref() == Some(&challenge) {
+                        // 现场取证用：质询原文不含口令，可缺了它就分不清"应答算错"还是"相机拒答"。
+                        eprintln!("[预览] {method} 认证被拒，最后一次的质询原文：{raw}");
+                        return Ok((head, body));
+                    }
+                    // 质询记在会话上：后面每一趟（SETUP/PLAY）都按自己的 method+URI 现签应答。
+                    // 401 回的是**新**质询（stale / nonce 轮换）就照新的重签再打一趟。
+                    self.challenge = Some(challenge);
+                    rounds += 1;
+                }
+                Err(e) => {
+                    // 读断了：多半是 401 后对端关了这条 TCP。换一条连接从头再走一遍，
+                    // 只退避重连这一次，第二次还断就把两句都交出去，别在这死循环。
+                    if let Some(prev) = first_err {
+                        return Err(format!("{prev}；换连接重打也没成：{e}"));
+                    }
+                    first_err = Some(e);
+                    let mut fresh = Session::new(self.target.clone(), self.stop.clone())?;
+                    fresh.session_id = self.session_id.clone();
+                    fresh.track_uri = self.track_uri.clone();
+                    fresh.video_pt = self.video_pt;
+                    fresh.video_channel = self.video_channel;
+                    fresh.keepalive_gap = self.keepalive_gap;
+                    fresh.keepalive_method = self.keepalive_method;
+                    // 交换之后 `fresh`（旧那条连接）出作用域就被丢弃。质询**不带过去**：
+                    // RTSP 的 nonce 绑在旧 TCP 上，旧应答到新连接必吃 401——早先的回退
+                    // 正是搬着旧质询重打，把口令没错的机器也报成"DESCRIBE 被拒绝（RTSP 401）"。
+                    std::mem::swap(self, &mut fresh);
+                    rounds = 0;
+                }
             }
         }
     }
@@ -1044,11 +1061,11 @@ impl Session {
 }
 
 /// 建立一条会话：DESCRIBE → SETUP → PLAY。每一趟都由 [`Session::call`] 兜着，
-/// 第一次 401 会自动学质询、换一条连接重打一遍。
+/// 第一次 401 会自动学质询、就地带应答重打（对端关连接时才换连接从头再来）。
 fn open_session(target: &RtspTarget, stop: &Arc<AtomicBool>) -> Result<(Session, VideoTrack), String> {
     let uri = target.uri();
     let mut session = Session::new(target.clone(), stop.clone())?;
-    // 认证由 `Session::call` 负责（第一次 401 → 学质询 → 换连接重打），这里只看结果。
+    // 认证由 `Session::call` 负责（401 → 学质询 → 同连接重打），这里只看结果。
     let (head, sdp) = session.call("DESCRIBE", &uri, &[("Accept", "application/sdp")])?;
     if head.status != 200 {
         return Err(rtsp_failure("DESCRIBE", &head));
@@ -1698,4 +1715,168 @@ pub async fn camera_stream_stop(app: AppHandle, code: String) -> Result<Option<S
 #[command]
 pub fn camera_stream_status(app: AppHandle, code: String) -> Result<Option<StreamStatus>, String> {
     Ok(hub_of(&app)?.snapshot(&code))
+}
+
+// ============================================================ 测试
+//
+// `Session::call` 的认证回退是纯网络状态机，集成测试（tests/）够不着私有项，
+// 这里用本机回环上的假相机把它钉死。三条剧本对应三个真坑：
+//  - 相机在 401 后关掉这条 TCP：必须换连接**从头**再走质询（旧 nonce 绑旧连接，
+//    搬过去必吃 401——这正是现场"口令没错却报 DESCRIBE 被拒绝"的那条路径）；
+//  - 同连接上 401 回了**新** nonce（stale/轮换）：照新的再答一趟；
+//  - 同一个质询答过还是 401：口令/权限层面的拒绝，就地交出状态码，绝不无限重打
+//    （海康把每次 401 计进登录失败次数，兜圈子会把好账号撞进锁定）。
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn target(port: u16) -> RtspTarget {
+        RtspTarget {
+            code: "cam1".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/Streaming/Channels/102".into(),
+            user: Some("admin".into()),
+            password: Some("pw".into()),
+        }
+    }
+
+    /// 假相机的一条"剧本"：收到请求 → 回 `status_line`（可带质询）→ 要不要掐线。
+    struct Step {
+        status_line: &'static str,
+        challenge: Option<&'static str>, // WWW-Authenticate 原文，None 表示不带
+        close_after: bool,
+    }
+
+    fn read_request(sock: &mut TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 512];
+        loop {
+            match sock.read(&mut tmp) {
+                Ok(0) => return String::new(),
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        return String::from_utf8_lossy(&buf).to_string();
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::TimedOut || e.kind() == ErrorKind::WouldBlock => {}
+                Err(_) => return String::new(),
+            }
+        }
+    }
+
+    /// 起一个假相机：按剧本逐条回包，并记录每一趟收到的请求原文。
+    /// 回 `(端口, 请求记录, 线程)`：listener 归线程持有，测试结束时随线程一起放掉。
+    fn fake_camera(steps: Vec<Step>) -> (u16, Arc<Mutex<Vec<String>>>, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let h = std::thread::spawn(move || {
+            let mut steps = steps.into_iter();
+            for conn in listener.incoming() {
+                let Ok(mut sock) = conn else { break };
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+                loop {
+                    let Some(step) = steps.next() else { return };
+                    let req = read_request(&mut sock);
+                    if req.is_empty() {
+                        return;
+                    }
+                    seen2.lock().unwrap().push(req);
+                    let mut resp = format!("RTSP/1.0 {}\r\nCSeq: 1\r\n", step.status_line);
+                    if let Some(ch) = step.challenge {
+                        resp.push_str(&format!("WWW-Authenticate: {ch}\r\n"));
+                    }
+                    resp.push_str("\r\n");
+                    if sock.write_all(resp.as_bytes()).is_err() {
+                        return;
+                    }
+                    if step.close_after {
+                        drop(sock);
+                        break;
+                    }
+                }
+            }
+        });
+        (port, seen, h)
+    }
+
+    fn call_with(port: u16) -> Result<(HttpHead, Vec<u8>), String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut session = Session::new(target(port), stop)?;
+        let uri = session.target.uri();
+        session.call("DESCRIBE", &uri, &[("Accept", "application/sdp")])
+    }
+
+    #[test]
+    fn reconnect_after_close_redoes_the_challenge_from_scratch() {
+        // 剧本：第一趟 401（nonce=A）后相机掐线；新连接上客户端必须**不带**旧质询
+        // 重新匿名 DESCRIBE，相机回 401（nonce=B），带 B 的应答重打 → 200。
+        let (port, seen, _h) = fake_camera(vec![
+            Step {
+                status_line: "401 Unauthorized",
+                challenge: Some(r#"Digest realm="IP Camera", nonce="A""#),
+                close_after: true,
+            },
+            Step {
+                status_line: "401 Unauthorized",
+                challenge: Some(r#"Digest realm="IP Camera", nonce="B""#),
+                close_after: false,
+            },
+            Step { status_line: "200 OK", challenge: None, close_after: false },
+        ]);
+        let (head, _) = call_with(port).expect("换连接从头重走质询后应能拿到 200");
+        assert_eq!(head.status, 200);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(!seen[1].contains("Authorization"), "新连接第一趟不许搬旧 nonce：{}", seen[1]);
+        assert!(seen[2].contains(r#"nonce="B""#), "第二趟应答要签在新 nonce 上：{}", seen[2]);
+    }
+
+    #[test]
+    fn rotated_challenge_on_same_socket_is_answered_not_surrendered() {
+        // 同一条连接上 401 回了个**新**质询（stale/轮换）：照新的再答一趟，别当认证被拒就地放弃。
+        let (port, seen, _h) = fake_camera(vec![
+            Step {
+                status_line: "401 Unauthorized",
+                challenge: Some(r#"Digest realm="IP Camera", nonce="A""#),
+                close_after: false,
+            },
+            Step {
+                status_line: "401 Unauthorized",
+                challenge: Some(r#"Digest realm="IP Camera", nonce="B""#),
+                close_after: false,
+            },
+            Step { status_line: "200 OK", challenge: None, close_after: false },
+        ]);
+        let (head, _) = call_with(port).expect("新质询要重签再打");
+        assert_eq!(head.status, 200);
+        assert_eq!(seen.lock().unwrap().len(), 3, "同一条连接就该走完三轮");
+    }
+
+    #[test]
+    fn same_challenge_twice_surrenders_instead_of_banging_the_lock() {
+        // 同一个质询答过仍是 401：这就是口令/权限被拒，第三趟都不许发——
+        // 多发一趟，相机的登录失败计数就多叠一次。
+        let (port, seen, _h) = fake_camera(vec![
+            Step {
+                status_line: "401 Unauthorized",
+                challenge: Some(r#"Digest realm="IP Camera", nonce="A""#),
+                close_after: false,
+            },
+            Step {
+                status_line: "401 Unauthorized",
+                challenge: Some(r#"Digest realm="IP Camera", nonce="A""#),
+                close_after: false,
+            },
+        ]);
+        let (head, _) = call_with(port).expect("401 原样交回，不该报错");
+        assert_eq!(head.status, 401);
+        assert!(is_auth_failure(&rtsp_failure("DESCRIBE", &head)));
+        assert_eq!(seen.lock().unwrap().len(), 2, "同一个质询只答一次");
+    }
 }
