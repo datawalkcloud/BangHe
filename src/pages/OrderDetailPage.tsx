@@ -143,7 +143,7 @@ export function OrderDetailBody({
     enabled: !!orderNo,
   });
   /** 档案里的联系方式与账户，详情页不重复维护一份，只从档案读 */
-  const { data: partyDetail } = useQuery({
+  const { data: partyDetail, isLoading: loadingPartyDetail } = useQuery({
     queryKey: ["party", order?.party_id],
     queryFn: () => (order ? api.getParty(order.party_id) : Promise.resolve(null)),
     enabled: !!order,
@@ -401,7 +401,7 @@ export function OrderDetailBody({
       scenario: "weigh_order",
       docNo: order.order_no,
       isReprint: weighPrinted > 0,
-      context: { station, names, order, qc, party: partyDetail ?? null },
+      context: { station, names, order, qc, party: partyDetail ?? null, printNumber: weighPrinted + 1 },
     });
   };
   const reprintQcReport = () => {
@@ -483,7 +483,7 @@ export function OrderDetailBody({
               <FlaskConicalIcon />
               质检单
             </Button>
-            <Button size="sm" variant="outline" onClick={reprintWeighOrder} disabled={!can("print")}>
+            <Button size="sm" variant="outline" onClick={reprintWeighOrder} disabled={!can("print") || loadingPartyDetail}>
               <PrinterIcon />
               补打码单
             </Button>

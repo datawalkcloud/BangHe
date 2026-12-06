@@ -16,6 +16,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PaperKind } from "@/lib/constants";
 import { getSpec } from "./scenarios";
+import { placeGridCells, type GridPosition } from "./grid-layout";
 import { PAPER_SPEC, defaultLayout, isRollPaper, mmToPx, type ReceiptLayout } from "./paper";
 import { QrGraphic } from "./QrGraphic";
 import { BarcodeGraphic } from "./BarcodeGraphic";
@@ -24,6 +25,11 @@ import { printableDots, scaleOf } from "./code-size";
 import { BLOCK_LABEL, gridValueLines, type CodeStyle, type FieldKind, type ReceiptContext, type ReceiptScenario, type ReceiptSection, type ReceiptTemplate, type ScenarioSpec } from "./types";
 
 const SONG = { fontFamily: '"SimSun", "宋体", "NSimSun", serif' } as const;
+
+interface EditorSelection {
+  sectionId?: string;
+  cell?: GridPosition;
+}
 
 /** 数字类字段用等宽：票面上的金额/重量要能一列对齐地读 */
 function valueClass(kind: FieldKind): string {
@@ -369,11 +375,13 @@ function GridBlock({
   ctx,
   scenario,
   layout,
+  editorSelection,
 }: {
   section: ReceiptSection;
   ctx: ReceiptContext;
   scenario: ReceiptScenario;
   layout: ReceiptLayout;
+  editorSelection?: EditorSelection;
 }) {
   const spec = getSpec(scenario);
   const rows = section.rows ?? [];
@@ -395,14 +403,29 @@ function GridBlock({
     );
   }
 
-  // 格线宽度由 `table-fixed` 均分（第一行各格按 colspan 平分），与票样那种等宽格线一致
+  // 列宽是模板数据：colWidths 给每一列一份相对权重，缺省每列 1 份（历史等宽格线）。
+  // 用 colgroup 而不是给某个 td 写 width——后者在跨列格上会被浏览器重新分配，
+  // 同一列在别行就跟着歪；colgroup 是所有行共用的列定义，站长把「入库仓号」那列调宽，
+  // 上下格线仍然对齐。
+  const { width: cols } = placeGridCells(rows);
+  const weights = Array.from({ length: cols }, (_, i) => {
+    const w = section.colWidths?.[i];
+    return typeof w === "number" && w > 0 ? w : 1;
+  });
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  const selected = editorSelection?.sectionId === section.id ? editorSelection.cell : undefined;
   return (
     <div className="mt-2">
       {section.title && <p className="mb-0.5 text-[11px] font-bold">{section.title}</p>}
       <table className="w-full table-fixed border-collapse text-[11px]">
+        <colgroup>
+          {weights.map((w, i) => (
+            <col key={i} style={{ width: `${((w / totalWeight) * 100).toFixed(4)}%` }} />
+          ))}
+        </colgroup>
         <tbody>
           {rows.map((row, i) => (
-            <tr key={i}>
+            <tr key={i} style={{ height: section.rowHeights?.[i] ? `${section.rowHeights[i]}px` : undefined }}>
               {row.cells.map((c, j) => {
                 // 表头格与不写标签的值格都只有一样内容，居中排；标签在上那一格照旧顶对齐
                 const single = c.head || !c.label;
@@ -411,17 +434,33 @@ function GridBlock({
                     key={j}
                     colSpan={c.colspan ?? 1}
                     rowSpan={c.rowspan ?? 1}
-                    className={`border border-black px-1.5 py-0.5 break-inside-avoid ${single ? "text-center align-middle" : "align-top"}`}
+                    data-receipt-cell={editorSelection ? `${i}:${j}` : undefined}
+                    data-receipt-cell-selected={selected?.r === i && selected.c === j ? "" : undefined}
+                    style={{
+                      textAlign: c.align ?? (single ? "center" : undefined),
+                      fontSize: c.fontSize ? `${c.fontSize}px` : undefined,
+                      fontWeight: c.bold ? 700 : undefined,
+                      fontStyle: c.italic ? "italic" : undefined,
+                      verticalAlign: c.valign ?? (single ? "middle" : "top"),
+                      whiteSpace: c.nowrap ? "nowrap" : undefined,
+                      backgroundColor: c.bg || undefined,
+                      padding: c.padding != null ? `${c.padding}px` : undefined,
+                      // 关掉本格框线：相邻格仍有线时，collapse 下按同宽谁先谁算，透明色才不会冒出黑边
+                      borderColor: c.border === false ? "transparent" : undefined,
+                    }}
+                    className={`border border-black px-1.5 py-0.5 break-inside-avoid ${single ? "text-center" : "align-top"}`}
                   >
                     {c.head ? (
                       c.label
-                    ) : (
+                    ) : c.key != null ? (
                       <>
                         {c.label && <p className="text-[10px] leading-[1.2] text-black/60">{c.label}</p>}
                         <p className={`${c.label ? "mt-0.5" : ""} min-h-[1.3em] leading-[1.35] ${valueClass(c.kind ?? "text")}`}>
-                          {c.key != null ? spec.resolveField(c.key, ctx) : "\u00A0"}
+                          {spec.resolveField(c.key, ctx)}
                         </p>
                       </>
+                    ) : (
+                      <p className="min-h-[1.3em] leading-[1.35]">{c.label || "\u00A0"}</p>
                     )}
                   </td>
                 );
@@ -502,7 +541,7 @@ function TextBlock({
  */
 function sectionBody(
   sec: ReceiptSection,
-  a: { ctx: ReceiptContext; scenario: ReceiptScenario; layout: ReceiptLayout; paper: PaperKind },
+  a: { ctx: ReceiptContext; scenario: ReceiptScenario; layout: ReceiptLayout; paper: PaperKind; editorSelection?: EditorSelection },
 ): ReactNode {
   switch (sec.kind) {
     case "kv":
@@ -510,7 +549,9 @@ function sectionBody(
     case "table":
       return <TableBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} />;
     case "grid":
-      return <GridBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} />;
+      return sec.rows?.some((row) => row.cells.length)
+        ? <GridBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} editorSelection={a.editorSelection} />
+        : null;
     case "sign":
       return <SignBlock section={sec} layout={a.layout} />;
     case "qr":
@@ -533,29 +574,31 @@ export function ReceiptDocument({
   template,
   context,
   paperOverride,
-  highlightId,
+  heightMmOverride,
   markEmptySections,
+  editorSelection,
 }: {
   template: ReceiptTemplate;
   context: ReceiptContext;
   /** 本次打印临时改纸型（不改模板本身）时传入 */
   paperOverride?: PaperKind;
-  /**
-   * 编辑器左栏当前选中的区块 id：只在屏幕上给它描一圈，帮人对上"我点的到底是票上哪一格"。
-   * 不是票面内容，出纸前由打印通道抹掉（见 printPage.ts 的 PRINT_BASE_CSS）。
-   */
-  highlightId?: string;
-  /** 空区块要不要在票面上占一格说明（只给编辑器用；业务出纸不留，免得卷纸多量出一截空白） */
+  /** 241 连续纸的站点等分高度（整张/二等分/三等分）；其它纸型不传 */
+  heightMmOverride?: number;
+  /** 为编辑器预览显示空区块占位。 */
   markEmptySections?: boolean;
+  /** 编辑器预览里的定位与高亮。 */
+  editorSelection?: EditorSelection;
 }) {
   const station = context.station;
   const { docNo, dateText } = docMeta(context, template.scenario);
   const showReprint = template.showReprintBadge && context.reprint;
   const paper = paperOverride ?? template.paper;
-  const spec = PAPER_SPEC[paper];
+  const base = PAPER_SPEC[paper];
+  const spec = heightMmOverride != null ? { ...base, heightMm: heightMmOverride } : base;
   const m = spec.marginMm;
   const layout = template.layout ?? defaultLayout(paper);
   const receipt = layout === "receipt";
+  const previewHeader = editorSelection ? (editorSelection.sectionId ? "" : "active") : undefined;
 
   return (
     <div
@@ -573,7 +616,7 @@ export function ReceiptDocument({
     >
       {receipt ? (
         <>
-          <header className="text-center">
+          <header className="text-center" data-receipt-header={previewHeader}>
             {/* 站名倍宽倍高：与小票机 `wide:2 tall:2` 同档，热敏票的第一眼要认出是哪家的票。
                 模板可关（showStationName）；缺省视为展示，老模板没这个字段照旧印 */}
             {template.showStationName !== false && <h1 className="text-[24px] font-bold leading-[1.2]">{station.name}</h1>}
@@ -581,7 +624,7 @@ export function ReceiptDocument({
             {showReprint && <p className="font-bold">【补打，已经站长授权】</p>}
             {template.showCopyNote !== false && template.copyNote && <p>{template.copyNote}</p>}
           </header>
-          <Rule layout={layout} />
+          {template.showHeaderRule !== false && <Rule layout={layout} />}
           {/* 票头到"单号 / 日期"为止：热敏机打的就是这几行（`escpos.ts` 的票头），
               地址电话不往里塞——58mm 上它们要占掉三四行，而这行信息对"拿票去结算"毫无用处。
               A4 / 241 的单据风格仍然带地址电话，那边有纸宽。
@@ -600,7 +643,7 @@ export function ReceiptDocument({
                   <span className="min-w-0 text-right font-mono">{dateText}</span>
                 </div>
               )}
-              <Rule layout={layout} />
+              {template.showHeaderRule !== false && <Rule layout={layout} />}
             </>
           )}
         </>
@@ -609,7 +652,7 @@ export function ReceiptDocument({
           {showReprint && (
             <span className="absolute top-2 right-3 border border-black px-1.5 py-0.5 text-[11px] font-bold">补 打</span>
           )}
-          <header className="text-center">
+          <header className="text-center" data-receipt-header={previewHeader}>
             {template.showStationName !== false && <h1 className="text-[19px] font-bold tracking-[0.12em]">{station.name}</h1>}
             {template.showTitle !== false && <p className="mt-0.5 text-[15px] font-bold tracking-[0.3em]">{template.title}</p>}
             <p className="mt-1 flex flex-wrap items-center justify-center gap-x-4 gap-y-0.5 text-[11px]">
@@ -619,7 +662,7 @@ export function ReceiptDocument({
               {template.showStationPhone !== false && station.phone && <span>电话：{station.phone}</span>}
             </p>
           </header>
-          <div className="mt-3 border-t-2 border-black" />
+          {template.showHeaderRule !== false && <div className="mt-3 border-t-2 border-black" />}
         </>
       )}
 
@@ -627,9 +670,9 @@ export function ReceiptDocument({
         <div
           key={sec.id}
           data-receipt-section={sec.id}
-          className={sec.id === highlightId ? "receipt-sec receipt-sec-active" : "receipt-sec"}
+          className={sec.id === editorSelection?.sectionId ? "receipt-sec receipt-sec-active" : "receipt-sec"}
         >
-          {sectionBody(sec, { ctx: context, scenario: template.scenario, layout, paper }) ??
+          {sectionBody(sec, { ctx: context, scenario: template.scenario, layout, paper, editorSelection }) ??
             (markEmptySections ? (
               // 空的这一段不打印，但必须在预览里站住一个位置：否则"左栏第 3 块"到票上成了第 2 样，
               // 站长对着预览找不到自己刚点的那格，看起来就是"排序和预览不一致"。
@@ -638,20 +681,24 @@ export function ReceiptDocument({
         </div>
       ))}
 
-      <div className="mt-2">
-        <Rule layout={layout} />
-      </div>
-      {receipt ? (
-        <footer>
-          {template.showCopyNote !== false && template.copyNote && <p className="text-center">{template.copyNote}</p>}
-          <p className="text-right font-mono text-[11px]">{station.code}</p>
-        </footer>
-      ) : (
-        <footer className="mt-1.5 flex items-center justify-between text-[10px]">
-          {template.showCopyNote !== false && <span>{template.copyNote}</span>}
-          <span>本单一式三联，涂改无效</span>
-          <span>{station.code}</span>
-        </footer>
+      {template.showFooter !== false && (
+        <>
+          <div className="mt-2">
+            <Rule layout={layout} />
+          </div>
+          {receipt ? (
+            <footer>
+              {template.showCopyNote !== false && template.copyNote && <p className="text-center">{template.copyNote}</p>}
+              <p className="text-right font-mono text-[11px]">{station.code}</p>
+            </footer>
+          ) : (
+            <footer className="mt-1.5 flex items-center justify-between text-[10px]">
+              {template.showCopyNote !== false && <span>{template.copyNote}</span>}
+              <span>多联单据，涂改无效</span>
+              <span>{station.code}</span>
+            </footer>
+          )}
+        </>
       )}
     </div>
   );

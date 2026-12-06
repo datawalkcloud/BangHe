@@ -30,6 +30,7 @@ import { PAPER_KINDS } from "../../src/lib/constants";
 import { fingerprint, matchPreset } from "../../src/components/print/receipt/preset-match";
 import { activePaper, supportedPapers } from "../../src/components/print/receipt/silent";
 import { SCENARIOS } from "../../src/components/print/receipt/scenarios";
+import { parseTemplateJson } from "../../src/components/print/receipt/template-json";
 import { DOC_KIND_BY_CODE, encodeOrderCode, encodeTicketCode, parseScannedCode, searchKeyword, settleable } from "../../src/lib/ticket-code";
 import type { ReceiptSection, ReceiptTemplate } from "../../src/components/print/receipt/types";
 import type { NativePrintLine } from "../../src/lib/native";
@@ -704,15 +705,13 @@ ok(
   acqWithParty.every((v) => v !== "—" && v !== "undefined") && acqNoParty.every((v) => v === "—"),
   { withParty: acqWithParty, noParty: acqNoParty },
 );
-// 编辑器「载入预设」下拉的候选（不传纸型 = 全给，自检按这条查出厂码块）：磅单三份、出库磅单三份，其余只有出厂默认。
+// 编辑器「载入预设」下拉的候选（不传纸型 = 全给）：收购磅单四份、出库磅单三份，其余只有出厂默认。
 // 这里只钉总数：**同一张纸上不许出现两份同形预设**由 S6 管；跨纸并列时预设名可以重复——
 // 名字里不再带纸型（带了就会在 241 那一格挂着「出库磅单（A4）」），纸型由调用方那一格决定。
-const PRESET_COUNT: Record<string, number> = { weigh_order: 3, outbound_voucher: 3 };
-const acqPresets = presetsFor("weigh_order");
+const PRESET_COUNT: Record<string, number> = { weigh_order: 4, outbound_voucher: 3 };
 ok(
-  "O8 预设候选数量钉死（磅单三份、出库磅单三份，其余只有出厂默认）",
-  acqPresets.length === 3 &&
-    Object.values(SCENARIOS).every((s) => presetsFor(s.id).length === (PRESET_COUNT[s.id] ?? 1)),
+  "O8 各票种预设候选数量符合登记",
+  Object.values(SCENARIOS).every((s) => presetsFor(s.id).length === (PRESET_COUNT[s.id] ?? 1)),
   Object.values(SCENARIOS).map((s) => `${s.id}:${presetsFor(s.id).length}`),
 );
 // 出厂默认与预设的分工反了个个：从前 A4 打系统单据、固定表格当预设；现在照票样的那份直接出厂。
@@ -974,11 +973,11 @@ ok("S8 每张纸上每份预设的字段与占位都在该场景的字段目录�
   }
   return bad.length === 0 ? true : bad;
 })());
+const rawWeighImport = parseTemplateJson(readFileSync("docs/templates/原料称重结算单-241针式.json", "utf8"));
 // 固定表格的两条几何规矩，一次查遍所有场景 × 所有纸型（O5 / P3 那两条只管 A4 那一份）：
 //  - 每行 colspan 合计相等：列数由第一行定死（`table-fixed`），歪一行 = 整张纸的格线错位；
-//  - 不许有"既没绑字段也没标签"的空白格：它占着版位却什么都不印，热敏降级时又会被跳过，
-//    等于 A4 上有栏、纸上没有——2026-11-26 把系统里没有数据源的栏整栏删掉之后，这个形状就该绝迹。
-ok("S9 每张纸上的固定表格：行行等宽、且不留空白格", (() => {
+//  - 空白格仅用于原料称重结算单的收款人手签栏。
+ok("S9 每张纸的固定表格行宽一致，手签格保留空白", (() => {
   const bad: string[] = [];
   for (const s of Object.keys(SCENARIOS) as (keyof typeof SCENARIOS)[]) {
     for (const paper of PAPER_KINDS) {
@@ -986,13 +985,28 @@ ok("S9 每张纸上的固定表格：行行等宽、且不留空白格", (() => 
         for (const sec of p.sections.filter((x) => x.kind === "grid")) {
           const spans = (sec.rows ?? []).map((r) => r.cells.reduce((a, c) => a + (c.colspan ?? 1), 0));
           if (!spans.every((n) => n === spans[0])) bad.push(`${s}/${paper}/${p.name} 行宽不齐 ${JSON.stringify(spans)}`);
-          for (const c of (sec.rows ?? []).flatMap((r) => r.cells)) if (!c.key && !c.label) bad.push(`${s}/${paper}/${p.name} 空白格`);
+          for (const { cells } of sec.rows ?? []) {
+            cells.forEach((cell, index) => {
+              const signature = p.name === rawWeighImport.name && cells[index - 1]?.label === "收款人";
+              if (!cell.key && !cell.label && !signature) bad.push(`${s}/${paper}/${p.name} 空白格`);
+            });
+          }
         }
       }
     }
   }
   return bad.length === 0 ? true : bad;
 })());
+const rawWeighPresets = presetsFor("weigh_order", "dot241");
+const rawWeighIndex = matchPreset(rawWeighImport, rawWeighPresets);
+const signatureCell = rawWeighImport.sections.find((sec) => sec.id === "raw-weigh-detail")?.rows?.at(-1)?.cells.at(-1);
+ok(
+  "S10 原料称重结算单只作为 241 收购磅单预设，与可分享的 JSON 一致",
+  rawWeighPresets.length === 3 && rawWeighIndex > 0 &&
+    rawWeighPresets[rawWeighIndex].name === rawWeighImport.name &&
+    PAPER_KINDS.filter((paper) => paper !== "dot241").every((paper) => presetsFor("weigh_order", paper).every((preset) => preset.name !== rawWeighImport.name)) &&
+    signatureCell?.label === "" && !signatureCell.key,
+);
 
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 条不通过`);
 process.exit(fails === 0 ? 0 : 1);

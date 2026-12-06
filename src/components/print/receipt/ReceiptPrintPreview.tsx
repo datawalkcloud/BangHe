@@ -20,13 +20,14 @@ import { PAPER } from "@/lib/constants";
 import type { PaperKind, PrintChannel } from "@/lib/constants";
 import type { DeviceConfig } from "@/mock/types";
 import { nativePrinter, toNativePaper } from "@/lib/native";
+import { useSetting } from "@/hooks/useLookups";
 import { PrintPreview } from "../PrintPreview";
 import { printJob } from "../printPage";
 import { receiptLines } from "./escpos";
 import { defaultTemplate } from "./defaults";
 import { PaperFrame, ReceiptDocument, docMeta } from "./render";
 import { activePaper, resolveDirectTarget, supportedPapers } from "./silent";
-import { PAPER_SPEC } from "./paper";
+import { DOT241_DIVISIONS, effectivePaperSpec, parseDot241Division, PAPER_SPEC } from "./paper";
 import { useReceiptStore, useReceiptTemplate } from "./store";
 import type { ReceiptContext, ReceiptScenario } from "./types";
 
@@ -62,6 +63,8 @@ export function ReceiptPrintPreview({
   const tpl = useReceiptTemplate(scenario, paper);
   // 站点级实测列数；null = 按纸型标称。见 store.ts 的说明
   const thermalCols = useReceiptStore((s) => s.thermalCols);
+  // 241 连续纸装的是整张/二等分/三等分：站点设置，决定预览与 @page 的单张高度
+  const division = parseDot241Division(useSetting("print_dot241_division").raw);
   const no = docNo ?? docMeta(context).docNo;
 
   /**
@@ -70,6 +73,14 @@ export function ReceiptPrintPreview({
    */
   async function handlePrint(channel: PrintChannel, p: PaperKind): Promise<boolean> {
     if (channel === "pdf_silent") {
+      // GDI 那条只把行序列交给驱动，grid 区块会降级成「标签 + 值」文字行，
+      // 三等分纸又随驱动默认纸型走——表格票或整张/三等分纸都不能悄悄走这条。
+      if (p === "dot241" && (tpl.sections.some((s) => s.kind === "grid") || division !== "half")) {
+        toast.error("这张 241 表格票不能静默直打", {
+          description: "静默通道不画格线、也不按等分改纸高；请在「窗口预览」里确认版式后出纸。",
+        });
+        return false;
+      }
       // 队列机的 GDI 直打：纸面交给驱动，程序不选纸。要的就是"连续纸不弹框、按打印机配置走"
       const target = resolveDirectTarget(devices, p);
       if (target.kind !== "queue") {
@@ -93,7 +104,7 @@ export function ReceiptPrintPreview({
       // 窗口预览：把预览里那块纸原样送进打印文档，纸上就是眼前这一版
       const node = document.getElementById("print-root");
       if (!node) return false;
-      const spec = PAPER_SPEC[p];
+      const spec = effectivePaperSpec(p, division);
       await printJob({
         title: no,
         widthMm: spec.widthMm,
@@ -138,7 +149,17 @@ export function ReceiptPrintPreview({
       paperOptions={supportedPapers(devices)}
       // 选了别的纸就说清楚：这一格打的是那张纸的版式，而当场出纸走的是默认那台机装的纸
       paperNote={
-        printerPaper && paper !== printerPaper ? (
+        paper === "dot241" ? (
+          <span>
+            {DOT241_DIVISIONS[division].note}
+            {printerPaper && paper !== printerPaper ? (
+              <>
+                <br />
+                默认打印机装的是{PAPER[printerPaper]}，这一格是{PAPER[paper]}的版式
+              </>
+            ) : null}
+          </span>
+        ) : printerPaper && paper !== printerPaper ? (
           <span>
             {PAPER_SPEC[paper].note}
             <br />
@@ -151,7 +172,12 @@ export function ReceiptPrintPreview({
       onPrinted={onPrinted}
     >
       <PaperFrame paper={paper}>
-        <ReceiptDocument template={tpl} paperOverride={paper} context={{ ...context, reprint: isReprint }} />
+        <ReceiptDocument
+          template={tpl}
+          paperOverride={paper}
+          heightMmOverride={paper === "dot241" ? DOT241_DIVISIONS[division].heightMm : undefined}
+          context={{ ...context, reprint: isReprint }}
+        />
       </PaperFrame>
     </PrintPreview>
   );

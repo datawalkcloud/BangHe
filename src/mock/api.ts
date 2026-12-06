@@ -532,7 +532,9 @@ export const api = {
 
   async settings(): Promise<AppSetting[]> {
     await sleep(0);
-    return settings;
+    // 返回副本：saveSetting 就地改的是同一批对象，直接把原数组交给 react-query 时
+    // 结构 Sharing 见到相同引用会当成"没变"，参数改了界面却不刷新（241 纸张等分踩过）。
+    return settings.map((s) => ({ ...s }));
   },
 
   async slots() {

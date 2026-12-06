@@ -5,6 +5,7 @@
  * 打印时以用户模板为准；点「恢复默认」即回到这里。
  */
 import type { PaperKind } from "@/lib/constants";
+import rawWeighTemplateFile from "../../../../docs/templates/原料称重结算单-241针式.json";
 import type { FieldKind, GridCell, ReceiptScenario, ReceiptSection, ReceiptTemplate } from "./types";
 import { defaultLayout } from "./paper";
 
@@ -438,14 +439,17 @@ export function outboundSheetTemplate(paper: "A4" | "dot241"): ReceiptTemplate {
 /**
  * 某场景**在某张纸上**可「载入」的版式预设：该纸的出厂默认排第一，后面是同一张纸上的附加预设。
  * 磅单与出库磅单两张现在同形：A4 / 241 出厂是照票样的固定表格，附加的那份是系统单据；
- * 热敏出厂本来就是系统单据，附加为空。
+ * 241 收购磅单还可载入原料称重结算单，与分享 JSON 共用同一份版式。热敏无附加预设。
  *
  * 按纸型筛是必须的：在 80 热敏那一页里列出一份 241 的版式，载入完纸型跟着跳到 241，
  * 等于让「选预设」这个动作偷偷改了顶部的纸张标签页。不传 paper = 全部（自检脚本按这条查出厂码块）。
  */
 export function presetsFor(scenario: ReceiptScenario, paper?: PaperKind): ReceiptTemplate[] {
   const extras: ReceiptTemplate[] = [];
-  if (scenario === "weigh_order") extras.push(acquisitionSheetTemplate("A4"), acquisitionSheetTemplate("dot241"));
+  if (scenario === "weigh_order") {
+    extras.push(acquisitionSheetTemplate("A4"), acquisitionSheetTemplate("dot241"));
+    if (!paper || paper === "dot241") extras.push(structuredClone(rawWeighTemplateFile.template as ReceiptTemplate));
+  }
   if (scenario === "outbound_voucher") extras.push(outboundSheetTemplate("A4"), outboundSheetTemplate("dot241"));
   return [defaultTemplate(scenario, paper), ...extras.filter((p) => !paper || p.paper === paper)];
 }

@@ -25,6 +25,7 @@ import {
   density,
   maskIdCard,
   money,
+  nowLocalISO,
   percent,
   price,
   rmbUpper,
@@ -381,12 +382,16 @@ const WEIGH_FIELDS: FieldDef[] = [
   mk("party_type_label", "身份", "售粮人", "enum"),
   // 收购凭证的卖方电话 / 银行 / 地址印的是售粮人档案真值（磅单不存这几项，由打印入口带 party）
   mk("party_phone", "售粮人电话", "售粮人", "text"),
+  mk("party_address", "售粮人地址", "售粮人", "text"),
   mk("bank_name", "银行名称", "售粮人", "text"),
   mk("bank_account", "银行卡号", "售粮人", "text"),
   mk("party_contact", "地址及电话", "售粮人", "text"),
   mk("vehicle_no", "车牌", "车辆", "text"),
   mk("driver_name", "驾驶员", "车辆", "text"),
   mk("variety_name", "品种", "品种等级", "text"),
+  // 粮站票样常把「货物类别」与「品名」分两格：类别取品种编码（如红枣类/晚粳稻的归类），
+  // 品名仍取 variety_name。站里没维护编码时印「—」，站长可把那格改成手写空白。
+  mk("goods_type", "货物类别", "品种等级", "text"),
   mk("grade", "等级(业务)", "品种等级", "enum"),
   mk("grade_from_qc", "等级(化验)", "品种等级", "enum"),
   mk("moisture_pct", "水分", "品种等级", "percent"),
@@ -423,6 +428,11 @@ const WEIGH_FIELDS: FieldDef[] = [
   mk("price_override_reason", "改价原因", "金额", "text"),
   mk("business_date", "业务日期", "时间线", "text"),
   mk("qc_report_no", "检质证号", "时间线", "text"),
+  // 「打印时间」是出票那一刻（每次补打都不同），「称重时间」取首磅时刻；
+  // 业务日期与制单时间另有一栏，别把这几个词当同一个东西。
+  mk("print_at", "打印时间", "时间线", "datetime"),
+  mk("print_number", "打印序次", "时间线", "text"),
+  mk("weigh_at", "称重时间", "时间线", "datetime"),
   mk("registered_at", "制单时间", "时间线", "datetime"),
   mk("gross_at", "毛重时间", "时间线", "datetime"),
   mk("tare_at", "皮重时间", "时间线", "datetime"),
@@ -430,6 +440,8 @@ const WEIGH_FIELDS: FieldDef[] = [
   mk("settled_at", "结算时间", "时间线", "datetime"),
   mk("paid_at", "付款时间", "时间线", "datetime"),
   mk("weigher", "磅员", "署名", "text"),
+  // 结算单样票上有「收款人」，磅单上下文里只有结算后才带 settlement；没结算印「—」
+  mk("payee", "收款人", "署名", "text"),
   mk("inspector", "化验员", "署名", "text"),
   mk("registered_by_label", "登记/结算员", "署名", "text"),
   mk("remark", "备注", "署名", "text"),
@@ -670,7 +682,7 @@ const WEIGH_SPEC: ScenarioSpec = {
   entry: "工作台过磅完成 / 磅单详情 / 快捷详情",
   fields: WEIGH_FIELDS,
   groups: WEIGH_GROUPS,
-  sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, order: SAMPLE_ORDER, qc: SAMPLE_QC, party: SAMPLE_PARTY }),
+  sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, order: SAMPLE_ORDER, qc: SAMPLE_QC, party: SAMPLE_PARTY, printNumber: 1 }),
   resolveField: (key, ctx) => {
     const o = ctx.order;
     if (!o) return "—";
@@ -682,12 +694,14 @@ const WEIGH_SPEC: ScenarioSpec = {
       // 收购凭证四格：档案没取到（老库缺档案/接口失败）就印「—」，比留空诚实——票上那一格
       // 本来就不该给客户手写补白
       case "party_phone": return ctx.party?.phone ?? "—";
+      case "party_address": return ctx.party?.address || "—";
       case "bank_name": return ctx.party?.bank_name ?? "—";
       case "bank_account": return ctx.party?.bank_account ?? "—";
       case "party_contact": return ctx.party ? `${ctx.party.address} ${ctx.party.phone}` : "—";
       case "vehicle_no": return o.vehicle_no ?? "—";
       case "driver_name": return o.driver_name ?? "—";
       case "variety_name": return varietyLabel(o.variety_name);
+      case "goods_type": return o.variety_code || "—";
       case "grade": return o.grade ?? "未定级";
       case "grade_from_qc": return qc?.grade ?? "未化验";
       case "moisture_pct": return percent(indicatorValue(qc, "moisture"));
@@ -732,6 +746,10 @@ const WEIGH_SPEC: ScenarioSpec = {
       case "business_date": return o.business_date;
       // 检质证号 = 这张磅单关联的质检报告号；没化验过印「—」（票面与窗口口径一致）
       case "qc_report_no": return qc?.report_no ?? "—";
+      // 打印时间是渲染这一刻，补打就换成补打时刻；预览里看到的时间与刚打出的那张一致
+      case "print_at": return dateTime(nowLocalISO());
+      case "print_number": return ctx.printNumber == null ? "" : `第 ${ctx.printNumber} 次打印`;
+      case "weigh_at": return o.gross_at ? dateTime(o.gross_at) : "—";
       case "registered_at": return dateTime(o.registered_at);
       case "gross_at": return dateTime(o.gross_at);
       case "tare_at": return dateTime(o.tare_at);
@@ -739,6 +757,7 @@ const WEIGH_SPEC: ScenarioSpec = {
       case "settled_at": return dateTime(o.settled_at);
       case "paid_at": return dateTime(o.paid_at);
       case "weigher": return ctx.names(o.weigher_id);
+      case "payee": return ctx.settlement?.payee_name ?? "—";
       case "inspector": return ctx.names(o.inspector_id);
       case "registered_by_label": return ctx.names(o.registered_by);
       case "remark": return o.remark ?? "—";

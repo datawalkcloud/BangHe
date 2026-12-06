@@ -480,6 +480,31 @@ textarea::placeholder {
   padding: 1px 4px;
   text-align: center;
 }
+@media screen {
+  .receipt-layout-preview[data-zoom="fit"] .receipt-fit {
+    overflow: clip;
+    overflow-clip-margin: 6px;
+  }
+  .receipt-layout-preview :is([data-receipt-header], [data-receipt-section], [data-receipt-cell]) {
+    cursor: pointer;
+  }
+  .receipt-layout-preview :is([data-receipt-header], [data-receipt-section]):hover:not([data-receipt-header="active"], .receipt-sec-active) {
+    outline: 1px dashed #2563eb;
+    outline-offset: 1px;
+  }
+  .receipt-layout-preview :is([data-receipt-header="active"], .receipt-sec-active) {
+    outline: 2px solid #2563eb;
+    outline-offset: 1px;
+  }
+  .receipt-layout-preview [data-receipt-cell]:hover:not([data-receipt-cell-selected]) {
+    outline: 1px dashed #2563eb;
+    outline-offset: -1px;
+  }
+  .receipt-layout-preview [data-receipt-cell-selected] {
+    outline: 2px solid #2563eb;
+    outline-offset: -2px;
+  }
+}
 @media print {
   .receipt-sec-active {
     outline: none !important;

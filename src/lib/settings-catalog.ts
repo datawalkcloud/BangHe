@@ -149,7 +149,18 @@ export const SETTINGS_CATALOG: CatalogEntry[] = [
     ],
     hint: "工作台不弹预览，直接送进打印机",
   },
-  { key: "print_default_copies", demo: "3", label: "联数（存根/财务/客户）", group: "print", kind: "number" },
+  {
+    key: "print_dot241_division", demo: "half", label: "241 纸张等分", group: "print", kind: "select",
+    options: [
+      { value: "full", label: "整张 241×279.4mm" },
+      { value: "half", label: "二等分 241×139.7mm" },
+      { value: "third", label: "三等分 241×93.1mm" },
+    ],
+    hint: "按当前机器上装的连续纸选，决定预览与打印的单张高度；与打印份数是两回事",
+  },
+  // 「份数」是一次出几张（复写联数）；「等分」是每张纸多高。两者此前共用「联数」这个词，
+  // 站长会把三等分纸误当成打三份——标签单独写清楚，别再混。
+  { key: "print_default_copies", demo: "3", label: "打印份数（存根/财务/客户）", group: "print", kind: "number" },
   { key: "reprint_need_auth", demo: "true", label: "补打需站长授权", group: "print", kind: "bool" },
   {
     key: "auto_print_weigh_order", demo: "true", label: "过磅完成自动出码单", group: "print", kind: "bool",

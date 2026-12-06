@@ -59,6 +59,31 @@ export const PAPER_SPEC: Record<PaperKind, PaperSpec> = {
   },
 };
 
+/**
+ * 241 针式连续纸的「等分」是**纵向切纸高度**，不是横向分栏：
+ * 整张 241×279.4、二等分 241×139.7、三等分 241×93.1（mm）。
+ * 装哪一种是站点/设备属性（设置 `print_dot241_division`），不是每张模板各存一份。
+ */
+export type Dot241Division = "full" | "half" | "third";
+
+export const DOT241_DIVISIONS: Record<Dot241Division, { label: string; heightMm: number; note: string }> = {
+  full: { label: "整张", heightMm: 279.4, note: "241 × 279.4 mm 整张连续纸" },
+  half: { label: "二等分", heightMm: 139.7, note: "241 × 139.7 mm 二等分连续纸" },
+  third: { label: "三等分", heightMm: 93.1, note: "241 × 93.1 mm 三等分连续纸" },
+};
+
+/** 老配置/空值退二等分：PAPER_SPEC.dot241 原来写死的 140mm 就是这一档 */
+export function parseDot241Division(v: unknown): Dot241Division {
+  return v === "full" || v === "third" ? v : "half";
+}
+
+/** 取某张纸在站点当前等分下的真实几何；非 241 纸原样返回 */
+export function effectivePaperSpec(kind: PaperKind, division: Dot241Division): PaperSpec {
+  if (kind !== "dot241") return PAPER_SPEC[kind];
+  const h = DOT241_DIVISIONS[division].heightMm;
+  return { ...PAPER_SPEC.dot241, heightMm: h, cssSize: `241mm ${h}mm`, note: DOT241_DIVISIONS[division].note };
+}
+
 /** 1mm = 96/25.4 px（CSS 绝对单位，屏幕与打印一致） */
 export const MM_TO_PX = 96 / 25.4;
 

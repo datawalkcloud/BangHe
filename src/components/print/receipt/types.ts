@@ -132,6 +132,23 @@ export interface GridCell {
   kind?: FieldKind;
   /** 表头格：只印标签、垂直居中，取值在它右边那一格（见上面的说明） */
   head?: boolean;
+  /** 站长在编辑器里调的对齐；缺省按表头格居中、值格左对齐的历史行为 */
+  align?: "left" | "center" | "right";
+  /** 站长在编辑器里调的字号（px），缺省沿用票面 12px */
+  fontSize?: number;
+  /** 加粗 / 斜体，缺省关闭 */
+  bold?: boolean;
+  italic?: boolean;
+  /** 这一格画不画线；缺省画。关掉的是这一格的框，相邻格的线不受影响 */
+  border?: boolean;
+  /** 垂直对齐，缺省表头格居中、其余顶对齐 */
+  valign?: "top" | "middle" | "bottom";
+  /** 不换行：像是「3 号平 A 区」这种短值，宁可撑宽列也别折成两行 */
+  nowrap?: boolean;
+  /** 背景色（CSS 颜色值），缺省透明 */
+  bg?: string;
+  /** 格内边距（px），缺省沿用票面的 6px 横 / 2px 竖 */
+  padding?: number;
 }
 
 export interface GridRow {
@@ -183,6 +200,14 @@ export interface ReceiptSection {
   signers?: string[];
   /** grid：固定表格的行列定义（按行列出格子，跨列/跨行由格子上声明） */
   rows?: GridRow[];
+  /**
+   * grid 各列的相对宽度权重（下标 = 第几列，与第一行各格 colspans 拆出来的列对齐）。
+   * 缺省每列 1 份均分；站长在编辑器里把「入库仓号」那列从 1 份调到 3 份，只改这一列，
+   * 别处格线不动。`render.tsx` 与编辑器共用这一份，打印和预览不会走样。
+   */
+  colWidths?: number[];
+  /** grid 各行高度（px，下标 = 第几行）；缺省由内容撑开 */
+  rowHeights?: number[];
   /** text / qr：自由文本行（如备注、提示语），qr 区块里这条就是码的载荷，支持 {{字段}} 占位 */
   text?: string;
   /** qr：画哪种码。缺省 `"qr"`（这个字段出现之前存下来的模板全都只有二维码） */
@@ -266,6 +291,10 @@ export interface ReceiptTemplate {
   showDocNo?: boolean;
   /** 票头日期是否展示。缺省视为展示；预览与热敏直打认同一个开关。 */
   showDocDate?: boolean;
+  /** 是否印默认票头分隔线。表格自带边框时可关闭。 */
+  showHeaderRule?: boolean;
+  /** 是否印系统票尾。需要自定义票尾时可用区块排版。 */
+  showFooter?: boolean;
   sections: ReceiptSection[];
   updatedAt: string;
 }
@@ -282,6 +311,8 @@ export interface ReceiptContext {
   station: Station;
   names: NameResolver;
   reprint?: boolean;
+  /** 当前单据本次是第几次打印（此前成功次数 + 1）。 */
+  printNumber?: number;
   order?: WeighOrder;
   qc?: QcReport | null;
   /** 售粮人档案（收购凭证的卖方电话 / 银行 / 地址几格印真值，磅单本身没存这些） */

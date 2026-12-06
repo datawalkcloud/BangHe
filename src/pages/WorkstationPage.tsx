@@ -901,7 +901,7 @@ export function WorkstationPage() {
     enabled: printTarget != null,
   });
   /** 收购凭证那几格要印售粮人档案真值，打印上下文单独取一份 party */
-  const { data: printParty } = useQuery({
+  const { data: printParty, isLoading: loadingPrintParty } = useQuery({
     queryKey: ["party", printOrder?.party_id],
     queryFn: () => (printOrder?.party_id != null ? api.getParty(printOrder.party_id) : Promise.resolve(null)),
     enabled: printOrder?.party_id != null,
@@ -912,18 +912,18 @@ export function WorkstationPage() {
 
   /** 直打触发点（净重刚定自动 / F9·按钮手动）：先无预览直打，失败（hook 回 "preview"）才弹预览框兜底 */
   useEffect(() => {
-    if (printSeq === 0 || !printTarget || !station || !printOrder) return;
+    if (printSeq === 0 || !printTarget || !station || !printOrder || loadingPrintParty) return;
     if (printedFor.current === printTarget) return;
     printedFor.current = printTarget;
     void printReceipt({
       scenario: "weigh_order",
       docNo: printTarget,
       isReprint: printTimes > 0,
-      context: { station, names, order: printOrder, qc: printQc, party: printParty ?? null },
+      context: { station, names, order: printOrder, qc: printQc, party: printParty ?? null, printNumber: printTimes + 1 },
     });
     // 刻意不回头"清零" printSeq：它只表示"出票意图发生过第几次"，重复出票由上面的 `printedFor` 挡。
     // 清一个布尔量回来，反倒会把"目标单号已改、而 station/printOrder 还没就绪"的那一轮一起抹掉。
-  }, [printSeq, printTarget, station, printOrder, printQc, names, printTimes, printReceipt]);
+  }, [printSeq, printTarget, station, printOrder, printQc, printParty, loadingPrintParty, names, printTimes, printReceipt]);
 
   /** 面板本体按 id 收在这儿；凭票与打印进了结算弹窗，制单弹窗开着时「身份与制单」这一格让位 */
   const bodies: Record<PanelId, ReactNode> = {

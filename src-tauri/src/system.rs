@@ -1790,9 +1790,16 @@ pub async fn backup_import(app: AppHandle, input: BackupImportInput) -> Result<B
 /// `orders::PII_ID_CARD_VIEW_REASON`：契约测试验的就是这两串字。
 pub const PII_ID_CARD_EXPORT_REASON: &str = "导出含身份证号明文";
 
-/// 把界面算好的 CSV 落到站长在系统"保存"对话框里挑的位置（05 §5 导出）。
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    Csv,
+    Json,
+}
+
+/// 把界面生成的文件写到系统「保存」对话框选中的位置。
 ///
-/// 只补 BOM 与 `.csv` 后缀、建好父目录，不判岗位：`data.export` 闸门在导出按钮上，
+/// CSV 保留 BOM 与默认后缀，JSON 按 UTF-8 写出。普通导出不判岗位，`data.export` 闸门在导出按钮上，
 /// 而路径本来就是站长在原生对话框里亲手挑的，这里再判一次只会把"存进 U 盘"这条路堵死。
 /// BOM 由后端加：写进盘的文件必须与浏览器下载那份一样能被 Excel 双击直接出中文。
 ///
@@ -1805,21 +1812,39 @@ pub const PII_ID_CARD_EXPORT_REASON: &str = "导出含身份证号明文";
 /// 动作码用 `pii.read` 不用 `export`：后者全仓从没写过、审计页那张中文话术表里也没有它，
 /// 写进去现场只能看到一行机器码，正撞在 04 §3.3 给 PII 留痕立的那条规矩上。
 #[tauri::command]
-pub async fn export_write(app: AppHandle, path: String, content: String, pii_entity: Option<String>) -> Result<String, String> {
+pub async fn export_write(
+    app: AppHandle,
+    path: String,
+    content: String,
+    pii_entity: Option<String>,
+    format: Option<ExportFormat>,
+) -> Result<String, String> {
     let mut target = PathBuf::from(path.trim());
     if !target.is_absolute() {
         return Err("保存位置无效，请重新选择".into());
     }
-    if target.extension().is_none() {
-        target.set_extension("csv");
-    }
+    let format = format.unwrap_or(ExportFormat::Csv);
+    let content = match format {
+        ExportFormat::Csv => {
+            if target.extension().is_none() {
+                target.set_extension("csv");
+            }
+            format!("\u{feff}{content}")
+        }
+        ExportFormat::Json => {
+            if !target.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
+                return Err("文件名请以 .json 结尾".into());
+            }
+            content
+        }
+    };
     // 含明文证号 → 先要有一个可署名的人，再动磁盘。普通导出不设这道前置，行为与今天一致。
     let actor = if pii_entity.is_some() { Some(actor(&app)?) } else { None };
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("创建目录失败（{}）：{e}", display(parent)))?;
     }
-    std::fs::write(&target, format!("\u{feff}{content}"))
+    std::fs::write(&target, content)
         .map_err(|e| format!("写入文件失败（{}）：{e}", display(&target)))?;
     if let (Some(actor), Some(entity)) = (actor, pii_entity.as_deref()) {
         let file_name = target

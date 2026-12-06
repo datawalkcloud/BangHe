@@ -78,14 +78,14 @@ export function receiptLines(
     out.push({ kind: "text", text: "【补打，已经站长授权】", align: "center", bold: true });
   }
   if (template.showCopyNote !== false && template.copyNote) out.push({ kind: "text", text: template.copyNote, align: "center" });
-  out.push({ kind: "rule" });
+  if (template.showHeaderRule !== false) out.push({ kind: "rule" });
   // 单号与日期都可被模板关掉；两个都关时不再打第二条分隔线（与 render.tsx 同一条规则，
   // 否则虚线叠虚线，票面凭空多一截空白）
   const showDocNo = template.showDocNo !== false;
   const showDocDate = template.showDocDate !== false;
   if (showDocNo) out.push({ kind: "kv", label: "单号", value: docNo });
   if (showDocDate) out.push({ kind: "kv", label: "日期", value: dateText });
-  if (showDocNo || showDocDate) out.push({ kind: "rule" });
+  if (template.showHeaderRule !== false && (showDocNo || showDocDate)) out.push({ kind: "rule" });
 
   /* -------------------------------------------------------------- 各区块 */
   for (const sec of template.sections) {
@@ -199,10 +199,12 @@ export function receiptLines(
   }
 
   /* ---------------------------------------------------------------- 票尾 */
-  out.push({ kind: "rule" });
-  if (template.showCopyNote !== false && template.copyNote) out.push({ kind: "text", text: template.copyNote, align: "center" });
-  // 站点编码右对齐：换机器、换站点时这是定位的第一线索（与 write_weigh_ticket 同处理）
-  out.push({ kind: "text", text: ctx.station.code, align: "right" });
+  if (template.showFooter !== false) {
+    out.push({ kind: "rule" });
+    if (template.showCopyNote !== false && template.copyNote) out.push({ kind: "text", text: template.copyNote, align: "center" });
+    // 站点编码右对齐，供换机器、换站点时定位。
+    out.push({ kind: "text", text: ctx.station.code, align: "right" });
+  }
 
   return out;
 }

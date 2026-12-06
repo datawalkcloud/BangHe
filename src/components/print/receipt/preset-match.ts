@@ -24,7 +24,8 @@ export function fingerprint(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(fingerprint).join(",")}]`;
   if (v && typeof v === "object") {
     return `{${Object.entries(v as Record<string, unknown>)
-      .filter(([k]) => !SKIP.has(k))
+      .filter(([k, x]) => x !== undefined && !SKIP.has(k))
+      .sort(([a], [b]) => a.localeCompare(b))
       .map(([k, x]) => `${k}:${fingerprint(x)}`)
       .join(",")}}`;
   }
