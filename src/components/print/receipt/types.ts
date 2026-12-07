@@ -11,6 +11,7 @@
  */
 import type { ReactNode } from "react";
 import type { PaperKind } from "@/lib/constants";
+import { hasContent } from "./content";
 import type { CodeScale } from "./code-size";
 import type { ReceiptLayout } from "./paper";
 import type {
@@ -113,32 +114,70 @@ export const CODE_STYLE_LABEL: Record<CodeStyle, string> = {
 };
 
 /**
+ * 票面字体（`ReceiptTemplate.font`）。存**代号**而不是直接把 CSS 字体串存进模板：
+ * 一串自由文本会让人填进本机没装的字，屏上看着正常、换台机器就整张退回宋体，
+ * 而这一份表同时给编辑器（选项）、渲染器（字体栈）和分享 JSON（取值范围）用，改一处就三处一起改。
+ *
+ * 缺省仍是宋体：针式与激光驱动的位图字库只保证宋体字距稳定，微软雅黑这类无衬线在 241 联单上
+ * 容易糊成一团——所以这是「可以换」，不是「该换」。
+ * 只管预览与窗口打印那两条 DOM 通道；热敏小票机打的是机头自带字库，`escpos.ts` 与
+ * `queue_print.rs` 都不读这一项，编辑器里那条说明必须一起留着。
+ */
+export type ReceiptFont = "song" | "yahei" | "hei" | "fangsong" | "kai";
+
+/** 票面字体的中文名（编辑器选项与分享 JSON 的取值范围都由这一份表推出） */
+export const FONT_LABEL: Record<ReceiptFont, string> = {
+  song: "宋体（出厂默认）",
+  yahei: "微软雅黑",
+  hei: "黑体",
+  fangsong: "仿宋",
+  kai: "楷体",
+};
+
+/** 字体代号 → CSS 字体栈。每个都带英文族名在前：中文 Windows 认英文名，简繁体中文名兜底 */
+const FONT_STACK: Record<ReceiptFont, string> = {
+  song: '"SimSun", "宋体", "NSimSun", serif',
+  yahei: '"Microsoft YaHei", "微软雅黑", "PingFang SC", sans-serif',
+  hei: '"SimHei", "黑体", "Microsoft YaHei", sans-serif',
+  fangsong: '"FangSong", "仿宋", "FangSong_GB2312", serif',
+  kai: '"KaiTi", "楷体", "KaiTi_GB2312", serif',
+};
+
+/** 老模板没有这一项 = 宋体（`!== false` 那批字段的同一口径：缺省不许改变已发出去的票面） */
+export const fontStack = (font?: ReceiptFont): { fontFamily: string } => ({
+  fontFamily: FONT_STACK[font ?? "song"] ?? FONT_STACK.song,
+});
+
+/**
  * 表格版式（grid 区块）里的一格。两种画法，对应两种纸质单据：
  *  - 缺省「标签在上、取值在下」挤在同一格，给要在一格里同时印名字与数值的栏用（出厂的两张
  *    固定表格都不再用这种，但用户自己排的格子还是这个默认形状）；
  *  - `head` = 表头格，只印标签、不印取值，与右侧的值格左右并排，与收购凭证 / 出库磅单这类
  *    「品种 ｜ ＿ ｜ 车号 ｜ ＿」的表单同形。值格不写标签（`label` 留空）就只印取值。
- * 既没绑 `key` 也没写标签的格子 = 空白格，票面上留空供手写。
+ * 既没写 `content` 也没写标签的格子 = 空白格，票面上留空供手写。
  */
 export interface GridCell {
-  /** 绑定场景字段 key；缺省 = 空白格（票面上留空供手写） */
-  key?: string;
+  /**
+   * 这一格印什么，一整串说清（`content.ts`）：`{{字段}}` 是绑定，其余是固定文字。
+   *
+   * 取代从前的 `key` + `prefix`/`suffix` 三样——那三样既要把绑定的字段单独选一遍，又只能把
+   * 固定文字挡在取值两侧，「约 4,269.0 公斤」这种写不出来。现在一格只有一个入口：
+   * `{{net_weight}} kg` 就是「净重 + 单位」，`@净重 kg` 是它在编辑器里的写法。
+   * 主字段 = 串里第一个绑定（`content.ts::primaryBinding`），它取不到值时整串不印。
+   */
+  content?: string;
   label: string;
   /** 跨列数（表单里「实付大写」那种通栏大格），缺省 1 */
   colspan?: number;
   /** 跨行数，缺省 1 */
   rowspan?: number;
-  /** 数值类用等宽，便于一列对齐 */
-  kind?: FieldKind;
   /**
-   * 重量类（`weight` / `ton`）这一格印不印数值后面的单位后缀（" kg" / " t"）。
+   * 数值类用等宽，便于一列对齐。
    *
-   * 缺省印（判 `!== false`，这个字段出现之前存下来的模板一律照旧带单位）。关掉它的用处是
-   * 票样在表头声明了单位口径（「单位：kg、元」或「毛重（kg）」）——那种纸上每格再补一个
-   * kg 既重复又占窄列的宽度，241 针式那几个重量列本来就差两三个字符就要折行。
-   * 只在重量类字段上有效：金额/百分数这些格式化出口本来就不带后缀，写了也不改变什么。
+   * 排版属性不是取值口径：绑的是哪个字段由 `content` 说，这里只决定这格用不用等宽字体，
+   * 编辑器选中字段时顺手按字段目录填一次，站长也能自己改（比如把单号那格也排成等宽）。
    */
-  showUnit?: boolean;
+  kind?: FieldKind;
   /** 表头格：只印标签、垂直居中，取值在它右边那一格（见上面的说明） */
   head?: boolean;
   /** 站长在编辑器里调的对齐；缺省按表头格居中、值格左对齐的历史行为 */
@@ -174,12 +213,22 @@ export interface GridRow {
 }
 
 /**
+ * 这一格是不是「取值格」：不是表头格，且内容里写了东西（绑定或固定文字都算）。
+ *
+ * 预览画格子（`render.tsx::GridBlock`）与热敏降级打行（下面的 `gridValueLines`）共用这一个判据，
+ * 两边一分叉就会出现「预览里写着、纸上没有」的那类格子。
+ */
+export function isValueCell(c: GridCell): boolean {
+  return !c.head && hasContent(c.content);
+}
+
+/**
  * 表格版式降级成「标签 + 值」行时的行序（`render.tsx` 的小票风格分支与 `escpos.ts` 共用）。
  *
  * 值格不写标签，标签从哪儿补：先认同一行左边最近的表头格（「品种 ｜ ＿」左右两格），
  * 整行只有值格时（「毛重 / 皮重 …」表头行 + 下面一整行空格）认上一行同一列的标签。
  * 画格子那一侧由浏览器排版，降级这一侧没有格子可画、只能靠这份行序——两处必须同一个解析，
- * 否则纸上少掉的正是预览里看到的那几格。没绑字段的格子不打行（标签格与空白格都不掺进来）。
+ * 否则纸上少掉的正是预览里看到的那几格。表头格与没写内容的空白格不打行，它们只给值格补标签。
  */
 export function gridValueLines(rows: GridRow[]): GridCell[] {
   const out: GridCell[] = [];
@@ -190,7 +239,7 @@ export function gridValueLines(rows: GridRow[]): GridCell[] {
     let pending = "";
     for (const c of row.cells) {
       const span = c.colspan ?? 1;
-      if (c.key) {
+      if (isValueCell(c)) {
         const above = prev.find((p) => col >= p.start && col < p.start + p.span)?.label ?? "";
         out.push({ ...c, label: c.label || pending || above });
       } else if (c.label) {
@@ -211,9 +260,22 @@ export interface ReceiptSection {
   title?: string;
   /** kv：被选入的字段 key（顺序即票面顺序） */
   fields?: string[];
+  /**
+   * kv：每个字段那一行的内容（`{{字段}}` 认本场景字段目录）。
+   *
+   * 字段区没有格子可挂设置，所以这份映射挂在区块上：`{ gross_weight: "{{gross_weight}} kg" }`
+   * 就是出厂小票上那行「毛重 6,123.4 kg」。没列进来的字段印裸值——键只在该行要说点别的
+   * 时才出现（`content.ts::sanitizeContents` 把「就等于本字段自己」那种写法也归成没写）。
+   */
+  fieldContents?: Record<string, string>;
   /** table：引用的数据集 + 选中列 */
   dataset?: string;
   columns?: string[];
+  /**
+   * table：每一列的内容。`{{字段}}` 在这里认**本行的列**，所以一列之内每行能印自己的单位
+   * （质检指标的「实测」一列里水分是 %、容重是 g/L，写死一个后缀必然有一行说错话）。
+   */
+  columnContents?: Record<string, string>;
   /** sign：署名栏标签，如 ["磅员","化验员","售粮人签字"] */
   signers?: string[];
   /** grid：固定表格的行列定义（按行列出格子，跨列/跨行由格子上声明） */
@@ -278,6 +340,11 @@ export interface ReceiptTemplate {
    * 小票风格的站点，不该因为一次改版把人家调好的东西悄悄换回去。见 paper.ts 的说明。
    */
   layout?: ReceiptLayout;
+  /**
+   * 票面字体，缺省宋体。整张票一个字体（不是每格一个）：换字体是为了「A4 上想看得现代点」，
+   * 一格一个只会让一张票上出现四种字。取值范围与字体栈都在 `FONT_LABEL` / `fontStack`，见那里的说明。
+   */
+  font?: ReceiptFont;
   /** 票据大标题，如「收购码单（过磅单）」 */
   title: string;
   /** 联次说明，如「第一联 存根（粮站留存）」 */
@@ -352,18 +419,6 @@ export interface ReceiptContext {
   daily?: DailyReport;
 }
 
-/**
- * 解析一个格子时的版式选项。
- *
- * 为什么单开一个参数而不是塞进 `ReceiptContext`：这些是**这一格**的设置，而 ctx 是整张票的
- * 数据载荷——一张固定表格里「毛重」不带单位、「结算重量」带单位是合法版式，ctx 装不下这个区分。
- * 只有重量类字段读它，其它 kind 的格式化出口本来就不带后缀。
- */
-export interface FieldRenderOpts {
-  /** 数值后面的单位后缀（" kg" / " t"）印不印，缺省印（见 `GridCell.showUnit`） */
-  showUnit?: boolean;
-}
-
 /** 场景规格：目录 + 解析器 + 样例，渲染器与编辑器都只认这个接口 */
 export interface ScenarioSpec {
   id: ReceiptScenario;
@@ -376,8 +431,13 @@ export interface ScenarioSpec {
   groups: string[];
   /** 表格型数据集（质检指标 / 结算磅单明细 / 台账行 / 日报表品种行） */
   tables?: TableDef[];
-  /** 按 key 把一条上下文数据解析成票面文本；格子级版式选项走第三个参数 */
-  resolveField: (key: string, ctx: ReceiptContext, opts?: FieldRenderOpts) => ReactNode;
+  /**
+   * 按 key 把一条上下文数据解析成票面文本。
+   *
+   * **一律裸值**：这里出现的每一个数字都不带单位、不带货币符（`content.ts`），
+   * 单位与拼法归版式（`GridCell.content`、`ReceiptSection.fieldContents/columnContents`）。
+   */
+  resolveField: (key: string, ctx: ReceiptContext) => ReactNode;
   /** 取某数据集的行（已解析为「列 key → 文本」），无该数据集返回空 */
   tableRows?: (dataset: string, ctx: ReceiptContext) => Array<Record<string, ReactNode>>;
   /** 编辑器实时预览用的样例上下文（不依赖接口） */

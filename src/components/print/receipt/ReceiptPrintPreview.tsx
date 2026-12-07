@@ -171,7 +171,7 @@ export function ReceiptPrintPreview({
       onPrint={handlePrint}
       onPrinted={onPrinted}
     >
-      <PaperFrame paper={paper}>
+      <PaperFrame paper={paper} sheetMm={effectivePaperSpec(paper, division).heightMm}>
         <ReceiptDocument
           template={tpl}
           paperOverride={paper}

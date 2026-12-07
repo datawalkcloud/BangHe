@@ -27,6 +27,7 @@ import { measureCode128 } from "./code128";
 import { measureQr } from "./QrGraphic";
 import { BARCODE_HEIGHT_DOTS, codeBudgetDots, codeOffsetDots, scaleOf } from "./code-size";
 import { gridValueLines, type ReceiptContext, type ReceiptTemplate } from "./types";
+import { primaryBinding, renderContent } from "./content";
 
 /**
  * ReactNode → 纯文本。
@@ -94,7 +95,7 @@ export function receiptLines(
       if (fields.length === 0) continue;
       if (sec.title) out.push({ kind: "text", text: sec.title, bold: true });
       // 与 render.tsx 的 KVBlock 同一条规则：一个区块跨两个以上分组时，每段前打一行分组名
-      const clusters = kvClusters(spec, fields, ctx);
+      const clusters = kvClusters(spec, fields, ctx, sec.fieldContents);
       const titled = clusters.length > 1;
       for (const c of clusters) {
         if (titled && c.group) out.push({ kind: "text", text: c.group, bold: true });
@@ -117,7 +118,8 @@ export function receiptLines(
         continue;
       }
       for (const row of rows) {
-        const cells = cols.map((c) => asText(row[c.key] ?? "—"));
+        // 列内容与预览同一口径：{{字段}} 认本行的列（`render.tsx::TableBlock`）
+        const cells = cols.map((c) => renderContent(sec.columnContents?.[c.key], c.key, (key) => asText(row[key] ?? "—")));
         const [head, ...rest] = cells;
         // 单列数据集就退化成一行文本，不必硬凑出"标签 + 值"的形状
         if (rest.length === 0) out.push({ kind: "text", text: head });
@@ -192,8 +194,9 @@ export function receiptLines(
       const lines = gridValueLines(sec.rows ?? []);
       if (lines.length === 0) continue;
       if (sec.title) out.push({ kind: "text", text: sec.title, bold: true });
+      const resolve = (key: string) => asText(spec.resolveField(key, ctx));
       for (const c of lines) {
-        out.push({ kind: "kv", label: c.label, value: asText(spec.resolveField(c.key!, ctx, { showUnit: c.showUnit !== false })) });
+        out.push({ kind: "kv", label: c.label, value: renderContent(c.content, primaryBinding(c.content), resolve) });
       }
     }
   }

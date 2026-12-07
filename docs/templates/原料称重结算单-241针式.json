@@ -1,6 +1,6 @@
 {
   "format": "banghe.receipt-template",
-  "version": 1,
+  "version": 3,
   "template": {
     "scenario": "weigh_order",
     "name": "原料称重结算单（241 针式）",
@@ -37,7 +37,7 @@
                 "padding": 0
               },
               {
-                "key": "ticket_code",
+                "content": "{{ticket_code}}",
                 "label": "",
                 "align": "left",
                 "fontSize": 14,
@@ -57,7 +57,7 @@
                 "padding": 0
               },
               {
-                "key": "print_at",
+                "content": "{{print_at}}",
                 "label": "",
                 "align": "right",
                 "fontSize": 14,
@@ -93,7 +93,7 @@
                 "padding": 2
               },
               {
-                "key": "party_name",
+                "content": "{{party_name}}",
                 "label": "",
                 "colspan": 3,
                 "align": "center",
@@ -112,7 +112,7 @@
                 "padding": 2
               },
               {
-                "key": "id_card_masked",
+                "content": "{{id_card_masked}}",
                 "label": "",
                 "colspan": 3,
                 "align": "center",
@@ -135,7 +135,7 @@
                 "padding": 2
               },
               {
-                "key": "party_phone",
+                "content": "{{party_phone}}",
                 "label": "",
                 "colspan": 3,
                 "align": "center",
@@ -154,7 +154,7 @@
                 "padding": 2
               },
               {
-                "key": "party_address",
+                "content": "{{party_address}}",
                 "label": "",
                 "colspan": 3,
                 "align": "center",
@@ -177,7 +177,7 @@
                 "padding": 2
               },
               {
-                "key": "goods_type",
+                "content": "{{goods_type}}",
                 "label": "",
                 "align": "center",
                 "fontSize": 16,
@@ -195,7 +195,7 @@
                 "padding": 2
               },
               {
-                "key": "variety_name",
+                "content": "{{variety_name}}",
                 "label": "",
                 "align": "center",
                 "fontSize": 16,
@@ -213,7 +213,7 @@
                 "padding": 2
               },
               {
-                "key": "grade",
+                "content": "{{grade}}",
                 "label": "",
                 "align": "center",
                 "fontSize": 16,
@@ -231,7 +231,7 @@
                 "padding": 2
               },
               {
-                "key": "vehicle_no",
+                "content": "{{vehicle_no}}",
                 "label": "",
                 "align": "center",
                 "fontSize": 16,
@@ -253,9 +253,8 @@
                 "padding": 2
               },
               {
-                "key": "gross_weight",
+                "content": "{{gross_weight}}",
                 "label": "",
-                "showUnit": false,
                 "align": "center",
                 "fontSize": 16,
                 "lineHeight": 1.3,
@@ -272,9 +271,8 @@
                 "padding": 2
               },
               {
-                "key": "tare_weight",
+                "content": "{{tare_weight}}",
                 "label": "",
-                "showUnit": false,
                 "align": "center",
                 "fontSize": 16,
                 "lineHeight": 1.3,
@@ -291,9 +289,8 @@
                 "padding": 2
               },
               {
-                "key": "net_weight",
+                "content": "{{net_weight}}",
                 "label": "",
-                "showUnit": false,
                 "align": "center",
                 "fontSize": 16,
                 "lineHeight": 1.3,
@@ -310,9 +307,8 @@
                 "padding": 2
               },
               {
-                "key": "deduct_total",
+                "content": "{{deduct_total}}",
                 "label": "",
-                "showUnit": false,
                 "align": "center",
                 "fontSize": 16,
                 "lineHeight": 1.3,
@@ -333,9 +329,8 @@
                 "padding": 2
               },
               {
-                "key": "settlement_weight",
+                "content": "{{settlement_weight}}",
                 "label": "",
-                "showUnit": false,
                 "align": "center",
                 "fontSize": 18,
                 "lineHeight": 1.3,
@@ -353,7 +348,7 @@
                 "padding": 2
               },
               {
-                "key": "price_per_kg",
+                "content": "{{price_per_kg}}",
                 "label": "",
                 "align": "center",
                 "fontSize": 16,
@@ -371,7 +366,7 @@
                 "padding": 2
               },
               {
-                "key": "payable_amount",
+                "content": "{{payable_amount}}",
                 "label": "",
                 "colspan": 3,
                 "align": "right",
@@ -395,7 +390,7 @@
                 "padding": 2
               },
               {
-                "key": "weigh_at",
+                "content": "{{weigh_at}}",
                 "label": "",
                 "colspan": 3,
                 "align": "center",
@@ -414,7 +409,7 @@
                 "padding": 2
               },
               {
-                "key": "weigher",
+                "content": "{{weigher}}",
                 "label": "",
                 "align": "center",
                 "fontSize": 16,
@@ -479,7 +474,7 @@
                 "padding": 0
               },
               {
-                "key": "print_number",
+                "content": "{{print_number}}",
                 "label": "",
                 "align": "right",
                 "fontSize": 14,

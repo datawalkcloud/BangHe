@@ -6,7 +6,7 @@
  * 核心交互是「动态挑选字段」：每种场景在 scenarios.tsx 里登记了全部可用数据，
  * 这里按分组列出复选项，勾上就出现在票面、去掉就消失，用户不必碰任何代码。
  */
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, DownloadIcon, PlusIcon, PrinterIcon, RotateCcwIcon, Trash2Icon, UploadIcon, WrenchIcon, XIcon } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -36,7 +36,7 @@ import { defaultTemplate, normalizeTemplate, presetsFor, uid } from "./defaults"
 import { newerFactoryLayoutFor, refreshHintKey } from "./preset-refresh";
 import { canMoveGridRow, editGrid, gridCellNeighbors, placeGridCells, type GridOperation, type GridPosition } from "./grid-layout";
 import { fingerprint, matchPreset } from "./preset-match";
-import { MAX_TEMPLATE_JSON_BYTES, parseTemplateJson, serializeTemplateJson, unavailableTemplateBindings } from "./template-json";
+import { MAX_CONTENT_CHARS, MAX_TEMPLATE_JSON_BYTES, parseTemplateJson, serializeTemplateJson, unavailableTemplateBindings } from "./template-json";
 import { receiptLines } from "./escpos";
 import { printJob } from "../printPage";
 import { SCENARIOS } from "./scenarios";
@@ -44,11 +44,12 @@ import { PaperFrame, ReceiptDocument } from "./render";
 import { measureQr } from "./QrGraphic";
 import { measureCode128 } from "./code128";
 import { CODE_SCALE_DOTS, CODE_SCALE_LABEL, type CodeScale, dotsToMm, printableDots, printableMm, scaleOf } from "./code-size";
-import { DOT241_DIVISIONS, effectivePaperSpec, MM_TO_PX, parseDot241Division, PAPER_SPEC } from "./paper";
+import { DOT241_DIVISIONS, effectivePaperSpec, parseDot241Division, PAPER_SPEC } from "./paper";
 import { activePaper, supportedPapers } from "./silent";
 import { effectiveTemplate, useReceiptStore } from "./store";
-import type { BlockKind, CodeStyle, GridCell, ReceiptContext, ReceiptScenario, ReceiptSection, ReceiptTemplate } from "./types";
-import { BLOCK_LABEL, CODE_STYLE_LABEL } from "./types";
+import type { BlockKind, CodeStyle, GridCell, ReceiptContext, ReceiptFont, ReceiptScenario, ReceiptSection, ReceiptTemplate } from "./types";
+import { BLOCK_LABEL, CODE_STYLE_LABEL, FONT_LABEL } from "./types";
+import { displaySegments, insertMention, mapCaret, mentionAt, parseDisplay, primaryBinding, segmentDisplay, segmentsToDisplay, suspiciousParts, toDisplay, type ContentSegment } from "./content";
 
 /** 只有热敏纸能进小票机；A4 / 针式是系统打印队列的设备，不是同一台机器 */
 const THERMAL: PaperKind[] = ["thermal80", "thermal58"];
@@ -156,24 +157,6 @@ export function ReceiptTemplateEditor() {
   const freshLayout = useMemo(() => newerFactoryLayoutFor(draft), [draft]);
   const [refreshDismissals, setRefreshDismissals] = useState<string[]>(readRefreshDismissals);
   const showRefreshHint = !!freshLayout && !refreshDismissals.includes(refreshHintKey(freshLayout));
-  /** 241 各等分纸高是硬边界：内容高度超了就要在编辑器里说，别等打到纸上才发现 */
-  const [fit, setFit] = useState<{ mm: number; usable: number } | null>(null);
-  useEffect(() => {
-    if (paper !== "dot241") {
-      setFit(null);
-      return;
-    }
-    const id = window.requestAnimationFrame(() => {
-      const last = previewRef.current?.querySelector("#print-root")?.lastElementChild;
-      if (!(last instanceof HTMLElement)) return;
-      const m = PAPER_SPEC.dot241.marginMm;
-      setFit({
-        mm: (last.offsetTop + last.offsetHeight) / MM_TO_PX - m.top,
-        usable: DOT241_DIVISIONS[division].heightMm - m.top - m.bottom,
-      });
-    });
-    return () => window.cancelAnimationFrame(id);
-  }, [draft, paper, division]);
   /**
    * 预设下拉显示哪一项，看的是**当前草稿撞上了哪一份预设**，不是"上次点了什么"。
    *
@@ -374,8 +357,9 @@ export function ReceiptTemplateEditor() {
             ?? grids.find((grid) => grid.rows?.some((row) => row.cells.some((cell) => cell.border !== false)))
             ?? grids[0];
           const { width } = placeGridCells(reference?.rows ?? []);
+          const first = spec.fields[0];
           const cells = Array.from({ length: width }, (_, col): GridCell =>
-            col === 0 ? { label: "新格子", key: spec.fields[0]?.key } : { label: "" });
+            col === 0 && first ? { label: "新格子", content: `{{${first.key}}}`, kind: first.kind } : { label: "" });
           section = { id, kind, title: "表格版式", rows: [{ cells }], colWidths: reference?.colWidths?.slice(0, width) };
           break;
         }
@@ -693,6 +677,7 @@ export function ReceiptTemplateEditor() {
                 sec={activeSection}
                 scenario={scenario}
                 paper={draft.paper}
+                font={draft.font}
                 sample={sample}
                 index={sectionIndex}
                 total={draft.sections.length}
@@ -825,6 +810,19 @@ export function ReceiptTemplateEditor() {
                     </span>
                   </Label>
                   <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                    票面字体
+                    <Choose
+                      value={draft.font ?? "song"}
+                      onChange={(v) => patch({ font: v === "song" ? undefined : (v as ReceiptFont) })}
+                      options={(Object.keys(FONT_LABEL) as ReceiptFont[]).map((k) => ({ value: k, label: FONT_LABEL[k] }))}
+                      size="sm"
+                      aria-label="票面字体"
+                    />
+                    <span className="text-[10px] text-muted-foreground">
+                      整张票一个字体；热敏小票机打的是机头自带字库，这一项只管 A4 / 241 的预览与出纸
+                    </span>
+                  </Label>
+                  <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                     联次说明
                     <span className="flex h-8 items-center gap-2">
                       <Switch checked={draft.showCopyNote !== false} onCheckedChange={(v) => patch({ showCopyNote: v })} />
@@ -901,12 +899,6 @@ export function ReceiptTemplateEditor() {
               </Button>
             </div>
           </div>
-          {fit && fit.mm > fit.usable && (
-            <div className="border-b border-warning/40 bg-warning/10 px-3 py-1.5 text-[11px] text-warning">
-              当前版式约 {fit.mm.toFixed(1)}mm，超过{DOT241_DIVISIONS[division].label}可打高度 {fit.usable.toFixed(1)}mm；
-              请减少行、缩小字号或换更大的等分纸。
-            </div>
-          )}
           <div ref={previewRef} className="min-h-0 flex-1 overflow-auto p-3">
             {/* 出纸去向：热敏走小票机（ESC/POS 直连），A4 / 针式走系统打印队列——打印测试据此分流 */}
             <p className="mb-2 text-[10px] text-muted-foreground">
@@ -915,13 +907,19 @@ export function ReceiptTemplateEditor() {
                 : `${PAPER[draft.paper]}不进小票机，「打印测试」将走窗口打印预览`}
             </p>
             <div className="receipt-layout-preview" onClick={selectFromPreview}>
-              <PaperFrame paper={draft.paper} zoom={previewZoom}>
+              <PaperFrame
+                paper={draft.paper}
+                zoom={previewZoom}
+                sheetMm={effectivePaperSpec(draft.paper, division).heightMm}
+                overflowTip={draft.paper === "dot241" ? `请减少行、缩小字号或换比${DOT241_DIVISIONS[division].label}更大的等分纸。` : "请减少行或缩小字号。"}
+              >
                 <ReceiptDocument
                   template={draft}
                   context={sample}
                   heightMmOverride={draft.paper === "dot241" ? DOT241_DIVISIONS[division].heightMm : undefined}
                   markEmptySections
                   editorSelection={{ sectionId: activeSection?.id, cell: selectedCell }}
+                  onColWidths={(id, w) => updateSection(id, { colWidths: w })}
                 />
               </PaperFrame>
             </div>
@@ -938,6 +936,7 @@ function SectionEditor({
   sec,
   scenario,
   paper,
+  font,
   sample,
   index,
   total,
@@ -950,6 +949,8 @@ function SectionEditor({
   sec: ReceiptSection;
   scenario: ReceiptScenario;
   paper: PaperKind;
+  /** 票面字体：格子面板里「加粗观感」那句提示只在宋体下出现，判据见 GridEditor */
+  font?: ReceiptFont;
   sample: ReceiptContext;
   index: number;
   total: number;
@@ -1006,7 +1007,7 @@ function SectionEditor({
         <TablePicker sec={sec} scenario={scenario} onPatch={onPatch} />
       )}
       {sec.kind === "grid" && (
-        <GridEditor sec={sec} scenario={scenario} onPatch={onPatch} selected={cell} onSelect={onCellSelect} />
+        <GridEditor sec={sec} scenario={scenario} font={font} onPatch={onPatch} selected={cell} onSelect={onCellSelect} />
       )}
       {sec.kind === "sign" && <SignEditor sec={sec} onPatch={onPatch} />}
       {sec.kind === "qr" && <CodeEditor sec={sec} scenario={scenario} paper={paper} sample={sample} onPatch={onPatch} />}
@@ -1140,6 +1141,493 @@ function CodeEditor({
   );
 }
 
+/** 框里 DOM 的一段：文本节点，或一整块字段（块算一个整体，进不到中间） */
+type EditorPart = { node: Node; text: string; start: number };
+
+/**
+ * Chrome 在 contenteditable 里打空格外层会落成不间断空格（U+00A0）：屏幕上看着一样，落盘之后
+ * 「{{net}} kg」与出厂那串就不是同一个字，分享出去的模板也再对不上。读回来一律折成普通空格
+ * （一格换一格，长度不变，光标下标照旧对得上）。
+ */
+function plainSpace(s: string): string {
+  return s.replace(/ /g, " ").replace(/[​‌﻿]/g, "");
+}
+
+function editorParts(root: HTMLElement): EditorPart[] {
+  const parts: EditorPart[] = [];
+  let at = 0;
+  const walk = (n: Node) => {
+    if (n.nodeType === Node.TEXT_NODE) {
+      const t = plainSpace(n.nodeValue ?? "");
+      parts.push({ node: n, text: t, start: at });
+      at += t.length;
+      return;
+    }
+    if (n instanceof HTMLElement && n.hasAttribute("data-bind")) {
+      const t = plainSpace(n.textContent ?? "");
+      parts.push({ node: n, text: t, start: at });
+      at += t.length;
+      return;
+    }
+    n.childNodes.forEach(walk);
+  };
+  walk(root);
+  return parts;
+}
+
+/** 框里现在那一串显示文字 */
+function editorText(root: HTMLElement): string {
+  return editorParts(root).map((p) => p.text).join("");
+}
+
+/** 光标在显示串里的偏移。选区掉进整块里面时贴到块的左/右侧（块没有"中间"这个位置） */
+function editorCaret(root: HTMLElement): number {
+  const sel = window.getSelection();
+  const parts = editorParts(root);
+  const total = parts.reduce((n, p) => n + p.text.length, 0);
+  if (!sel || sel.rangeCount === 0) return total;
+  const node = sel.anchorNode;
+  if (!node || !root.contains(node)) return total;
+  const hit = parts.find((p) => p.node === node);
+  if (hit) return hit.start + Math.min(sel.anchorOffset, hit.text.length);
+  if (node instanceof HTMLElement) {
+    const target = Array.from(node.childNodes)[sel.anchorOffset];
+    if (!target) return total;
+    const p = parts.find((x) => x.node === target || target.contains(x.node));
+    return p ? p.start : total;
+  }
+  const block = parts.find((p) => p.node instanceof HTMLElement && p.node.contains(node));
+  return block ? block.start + (sel.anchorOffset > 0 ? block.text.length : 0) : total;
+}
+
+/** 把光标放到显示串的某一格：整块只能贴边，用元素级位置，别掉进块里 */
+function placeEditorCaret(root: HTMLElement, offset: number): void {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  let acc = 0;
+  for (const p of editorParts(root)) {
+    if (offset <= acc + p.text.length) {
+      if (p.node.nodeType === Node.TEXT_NODE) range.setStart(p.node, offset - acc);
+      else {
+        const parent = p.node.parentNode;
+        if (!parent) return;
+        range.setStart(parent, Array.from(parent.childNodes).indexOf(p.node as ChildNode) + (offset > acc ? 1 : 0));
+      }
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return;
+    }
+    acc += p.text.length;
+  }
+  range.selectNodeContents(root);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/** 框里的形状指纹：文字一样但「哪一段是整块」不一样，也得重画（手打的 @毛重 要长成块） */
+function editorSignature(segs: readonly ContentSegment[]): string {
+  return segs.map((s) => (s.kind === "text" ? `t${s.text}` : `b${s.key}`)).join("|");
+}
+
+/**
+ * DOM 现在的形状（相邻文本节点合成一段：Chrome 打字时随时会把它拆开）。
+ *
+ * 重画只该发生在「真的需要归一化」那一下：手打的 @毛重 长成块、删掉一块、换绑。每敲一个字都重建
+ * 节点会把浏览器自己的排版打断——实测那样会把刚打的空格当待替换的文本吞掉，落盘就少一个空格。
+ */
+function domSignature(root: HTMLElement): string {
+  const out: string[] = [];
+  let run = "";
+  const flush = () => {
+    if (run) out.push(`t${plainSpace(run)}`);
+    run = "";
+  };
+  for (const n of root.childNodes) {
+    if (n.nodeType === Node.TEXT_NODE) {
+      run += n.nodeValue ?? "";
+      continue;
+    }
+    if (n instanceof HTMLElement && n.hasAttribute("data-bind")) {
+      flush();
+      out.push(`b${n.getAttribute("data-bind")}`);
+      continue;
+    }
+    run += n.textContent ?? "";
+  }
+  flush();
+  return out.join("|");
+}
+
+/** 画框：固定文字是文本节点，取值是一整块 `contenteditable=false`，进不去、删就是一整块 */
+function paintEditor(root: HTMLElement, segs: readonly ContentSegment[], pick: number): void {
+  root.replaceChildren(
+    ...segs.map((s, i) => {
+      if (s.kind === "text") return document.createTextNode(s.text);
+      const el = document.createElement("span");
+      el.contentEditable = "false";
+      el.className = "receipt-token";
+      el.dataset.bind = s.key;
+      el.dataset.seg = String(i);
+      el.textContent = segmentDisplay(s);
+      el.title = s.known
+        ? `${s.label}（${s.key}）· 点这一块换绑，Backspace 整块删`
+        : `字段清单里没有 ${s.key}：票面会把 {{${s.key}}} 原样印出去。点这一块换一个字段。`;
+      if (!s.known) el.dataset.unknown = "";
+      if (i === pick) el.dataset.picked = "";
+      return el;
+    }),
+  );
+  root.dataset.pick = String(pick);
+}
+
+/**
+ * 一格 / 一行 / 一列印什么，就这一个框（`content.ts`）。
+ *
+ * 框里两种东西长得就不一样：固定文字照常打，取哪个值是一整块（`@毛重` 那样一颗，光标进不到中间、
+ * Backspace 一删就是一整块），所以不会出现「@毛」这种半截名字印到票上。打 `@` 弹这一处能绑的清单，
+ * 选中即成块；**点已有那块 = 换绑**，清单里选一项整块替换，绝不在块里逐字改名字。
+ * 落盘永远是 `{{字段key}}`：清单选的、手打的 `@中文名`、手写的 `{{key}}` 三种来源在 `parseDisplay`
+ * 合成同一形状，三条渲染路本来就认它，这里只是让「哪一段是取值」在框里看得见。
+ * 剩下两种填错当场说而不是静默出厂：没认出来的 `@xxx` / 没闭合的 `{{`（会原样印出去），以及超过
+ * 分享格式上限的长度（导出时会被拒，不如在这里就不吃下这一笔）。
+ */
+function ContentInput<T extends { key: string; label: string }>({ value, items, onChange, placeholder, ariaLabel, wrapClass = "min-w-0 flex-1", listClass = "w-56" }: {
+  /** 底层那一串（`{{key}}`）；undefined = 这一处没写内容，票面只印取值本身 */
+  value?: string;
+  /** `@` 的词表：字段区的行与格子给场景字段，表格列给本数据集的列 */
+  items: readonly T[];
+  /**
+   * `ownKey` = 这一串的主字段（第一个绑定，且在词表里）——格子/行/列"有没有取值"由它说，
+   * 表格面板据此知道「值 = {{value}}{{unit}}」这一格到底挂着数据，别退成"取第一列当值"。
+   * `picked` 只在刚从清单里选中那一项时带上（格子面板顺手把等宽字体切成该字段的类型）。
+   */
+  onChange: (next: string | undefined, ownKey?: string, picked?: T) => void;
+  placeholder?: string;
+  ariaLabel: string;
+  /** 外层那一格的宽度（默认跟着父容器撑满；挤在一行里的场合给个定宽） */
+  wrapClass?: string;
+  /** 清单宽度：挤在小格子里的场合收窄一点 */
+  listClass?: string;
+}) {
+  const stored = value ?? "";
+  const segs = useMemo(() => displaySegments(stored, items), [stored, items]);
+  const display = useMemo(() => segmentsToDisplay(segs), [segs]);
+  const [caret, setCaret] = useState(0);
+  const [show, setShow] = useState(false);
+  const [active, setActive] = useState(0);
+  /** 点中的那一块（>=0 = 换绑模式，清单给全表而不是按 `@` 过滤） */
+  const [pick, setPick] = useState(-1);
+  const [tooLong, setTooLong] = useState(false);
+  const editRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const composing = useRef(false);
+  /** onKeyDown 里清单吃掉的那枚键（keyup 会紧跟着来一次，不能再按光标把清单重新弹开） */
+  const listKey = useRef(false);
+  /** 重画之后光标该落在显示串的哪一格（不填就按当前光标映射过去） */
+  const wantCaret = useRef<number | null>(null);
+
+  const keys = useMemo(() => new Set(items.map((f) => f.key)), [items]);
+  const caretDisplay = mapCaret(segs, "stored", "display", caret);
+  const token = show && pick < 0 ? mentionAt(display, caretDisplay) : null;
+  const q = token?.q ?? "";
+  const matches = pick >= 0 ? items : token ? items.filter((f) => !q || f.label.includes(q) || f.key.toLowerCase().includes(q.toLowerCase())) : [];
+  const idx = Math.min(active, Math.max(matches.length - 1, 0));
+  const open = show && matches.length > 0;
+  // 清单没打开也得能认主字段：表格里「值 = {{value}}{{unit}}」这种串，那一行到底有没有数据由它说
+  const own = primaryBinding(stored);
+  const odd = suspiciousParts(stored);
+
+  /** 交出去的唯一出口：光标先换算到落盘那一串，再按落盘串回画整块 */
+  function commitStored(next: string, atStored: number, picked?: T) {
+    if (next.length > MAX_CONTENT_CHARS) {
+      setTooLong(true);
+      // 框里那几笔已经落进 DOM 了：当场按落盘串画回去，别留一份「看着打进去其实没存」的字
+      const root = editRef.current;
+      if (root) {
+        paintEditor(root, segs, pick);
+        placeEditorCaret(root, mapCaret(segs, "stored", "display", caret));
+      }
+      return;
+    }
+    setTooLong(false);
+    setCaret(atStored);
+    setPick(-1);
+    wantCaret.current = mapCaret(displaySegments(next, items), "stored", "display", atStored);
+    onChange(next || undefined, own && keys.has(own) ? own : undefined, picked);
+  }
+  /** 框里那一串（可能还带着手打的 `@中文名`）→ 片段 + 落盘串 */
+  function commitText(nextDisplay: string, atDisplay: number, picked?: T) {
+    const parsed = parseDisplay(nextDisplay, items);
+    commitStored(parsed.stored, mapCaret(parsed.segs, "display", "stored", atDisplay), picked);
+  }
+  function sync() {
+    const root = editRef.current;
+    if (!root) return;
+    const d = editorText(root);
+    const c = editorCaret(root);
+    setShow(!!mentionAt(d, c));
+    setActive(0);
+    commitText(d, c);
+  }
+  /** 第 i 段在框里那一串里从第几个字起（整块只能从两侧进出，位置都按这个算） */
+  function segStart(i: number): number {
+    let at = 0;
+    for (let k = 0; k < i; k++) at += segmentDisplay(segs[k]).length;
+    return at;
+  }
+  /** 整块删：一删就是一块，不留「@毛」这种半截名字 */
+  function dropBlock(i: number) {
+    const seg = segs[i];
+    if (!seg || seg.kind !== "bind") return;
+    const at = segStart(i);
+    setShow(false);
+    commitText(display.slice(0, at) + display.slice(at + segmentDisplay(seg).length), at);
+  }
+  function choose(f: T) {
+    // 点块选一项 = 整块换绑：只换这一块，前后写好的单位与别的块都不动
+    if (pick >= 0 && segs[pick]?.kind === "bind") {
+      const at = segStart(pick);
+      setShow(false);
+      commitText(`${display.slice(0, at)}@${f.label}${display.slice(at + segmentDisplay(segs[pick]).length)}`, at + 1 + f.label.length, f);
+      return;
+    }
+    if (!token) return;
+    const next = insertMention(display, caretDisplay, f.label);
+    setShow(false);
+    commitText(next.text, next.caret, f);
+  }
+
+  // 选中态只改一个属性：整框重建会把光标所在的节点删掉，宿主跟着失焦，弹层刚开就被 onBlur 关回去
+  const markPick = (root: HTMLElement) => {
+    root.querySelectorAll("[data-picked]").forEach((el) => el.removeAttribute("data-picked"));
+    if (pick >= 0) root.querySelector(`[data-seg="${pick}"]`)?.setAttribute("data-picked", "");
+    root.dataset.pick = String(pick);
+  };
+
+  // 框里的内容只由落盘串决定：文字与「哪一段是块」都对得上就不动 DOM（动了会打断打字与光标）
+  useLayoutEffect(() => {
+    const root = editRef.current;
+    if (!root || composing.current) return;
+    const stale = domSignature(root) !== editorSignature(segs) || editorText(root) !== display;
+    if (!stale) {
+      if (Number(root.dataset.pick ?? -1) !== pick) markPick(root);
+      wantCaret.current = null;
+      return;
+    }
+    const at = wantCaret.current ?? mapCaret(segs, "stored", "display", caret);
+    paintEditor(root, segs, pick);
+    placeEditorCaret(root, at);
+    wantCaret.current = null;
+  }, [segs, display, pick, caret]);
+
+  useEffect(() => {
+    boxRef.current?.querySelector('[data-active=""]')?.scrollIntoView({ block: "nearest" });
+  }, [idx, q]);
+
+  /** 光标正贴着这一块左边（Delete 键要删的就是它）；块从 at 起算，贴不住就返回 -1 */
+  function blockBeside(at: number): number {
+    let acc = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const len = segmentDisplay(segs[i]).length;
+      if (acc === at && segs[i].kind === "bind") return i;
+      acc += len;
+    }
+    return -1;
+  }
+
+  /**
+   * 点到了哪一块（返回片段下标，没点到块返回 -1）。
+   *
+   * 块是 `contenteditable=false`，Chrome 报的事件目标常常是外面那个框而不是块本身，光标又总是贴在
+   * 块边上——三条都试一遍才认得出"这一下就是冲着一整块点的"，否则点块换绑根本进不去（换成按 DOM
+   * 里第几颗数还会指错：块中间夹着固定文字段）。
+   */
+  function chipIndexAt(x: number, y: number, target: EventTarget | null): number {
+    const root = editRef.current;
+    if (!root) return -1;
+    const segOf = (chip: Element | null) => (chip && root.contains(chip) ? Number(chip.getAttribute("data-seg")) : -1);
+    const node = (n: Node | null) => segOf((n?.nodeType === Node.TEXT_NODE ? n.parentElement : (n as HTMLElement | null))?.closest("[data-bind]") ?? null);
+    const clicked = node(target as Node | null);
+    if (clicked >= 0) return clicked;
+    const under = segOf(document.elementFromPoint(x, y)?.closest("[data-bind]") ?? null);
+    if (under >= 0) return under;
+    return node(window.getSelection()?.anchorNode ?? null);
+  }
+
+  return (
+    <div className={`relative ${wrapClass}`}>
+      <div
+        ref={editRef}
+        role="textbox"
+        aria-multiline="false"
+        aria-label={ariaLabel}
+        data-placeholder={placeholder}
+        contentEditable
+        suppressContentEditableWarning
+        spellCheck={false}
+        tabIndex={0}
+        className={`receipt-content-input min-h-8 w-full overflow-auto rounded border border-border bg-background px-2 py-1 text-xs leading-6 ${tooLong ? "border-destructive" : ""}`}
+        onInput={() => { if (!composing.current) sync(); }}
+        onBeforeInput={(e) => {
+          const data = (e.nativeEvent as InputEvent).data ?? "";
+          if (e.nativeEvent.inputType.startsWith("insert") && stored.length + data.length > MAX_CONTENT_CHARS) {
+            e.preventDefault();
+            setTooLong(true);
+          }
+        }}
+        onKeyUp={() => {
+          // 那几枚键在 onKeyDown 里已经定过清单的开合（回车选完、Esc 收起），keyup 再算一遍会把它弹回来
+          if (listKey.current) {
+            listKey.current = false;
+            return;
+          }
+          if (composing.current) return;
+          const root = editRef.current;
+          if (!root) return;
+          const d = editorText(root);
+          const c = editorCaret(root);
+          setCaret(mapCaret(segs, "display", "stored", c));
+          setPick(-1);
+          setShow(!!mentionAt(d, c));
+        }}
+        onClick={(e) => {
+          const root = editRef.current;
+          if (!root) return;
+          const i = chipIndexAt(e.clientX, e.clientY, e.target);
+          if (i >= 0) {
+            setPick(i);
+            setShow(true);
+            setActive(0);
+            root.focus();
+            return;
+          }
+          setPick(-1);
+          setShow(!!mentionAt(editorText(root), editorCaret(root)));
+        }}
+        onBlur={(e) => {
+          // 点块开清单那一下，浏览器会把焦点丢给刚出现的清单按钮（实测 relatedTarget = 清单里高亮那颗）。
+          // 关掉清单就等于换绑根本做不成，方向键也没人接——所以焦点拉回框里，清单留着。
+          if (e.relatedTarget instanceof Node && boxRef.current?.contains(e.relatedTarget)) {
+            editRef.current?.focus();
+            return;
+          }
+          setShow(false);
+          setPick(-1);
+        }}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; sync(); }}
+        onPaste={(e) => {
+          e.preventDefault();
+          const t = e.clipboardData.getData("text/plain").replace(/\s*\r?\n\s*/g, " ");
+          commitText(display.slice(0, caretDisplay) + t + display.slice(caretDisplay), caretDisplay + t.length);
+        }}
+        onKeyDown={(e) => {
+          if (open && ["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) listKey.current = true;
+          if (open) {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              e.stopPropagation();
+              setActive((i) => (i + 1) % matches.length);
+              return;
+            }
+            if (e.key === "ArrowUp") {
+              e.preventDefault();
+              e.stopPropagation();
+              setActive((i) => (i - 1 + matches.length) % matches.length);
+              return;
+            }
+            if (e.key === "Enter" || e.key === "Tab") {
+              e.preventDefault();
+              e.stopPropagation();
+              choose(matches[idx]);
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              setShow(false);
+              setPick(-1);
+              return;
+            }
+          }
+          if (e.key === "Enter") {
+            // 一格装不下一行：回车只用来确认清单，别在框里插出换行
+            e.preventDefault();
+            return;
+          }
+          if (pick >= 0 && (e.key === "Backspace" || e.key === "Delete")) {
+            e.preventDefault();
+            dropBlock(pick);
+            return;
+          }
+          const root = editRef.current;
+          // 有选区（哪怕跨着块）交给浏览器删；整块跟着选区一起没，不会只剩半截名字
+          if (!root || !window.getSelection()?.isCollapsed) return;
+          const at = editorCaret(root);
+          if (e.key === "Backspace") {
+            let acc = 0;
+            for (let i = 0; i < segs.length; i++) {
+              const len = segmentDisplay(segs[i]).length;
+              if (acc + len === at && segs[i].kind === "bind") {
+                e.preventDefault();
+                dropBlock(i);
+                return;
+              }
+              acc += len;
+            }
+          } else if (e.key === "Delete") {
+            const i = blockBeside(at);
+            if (i >= 0) {
+              e.preventDefault();
+              dropBlock(i);
+            }
+          }
+        }}
+      />
+      {open && (
+        <div ref={boxRef} className={`absolute left-0 top-full z-20 mt-0.5 max-h-44 overflow-auto rounded border bg-background shadow-lg ${listClass}`}
+        >
+          <p className="px-2 pt-1 text-[10px] text-muted-foreground">{pick >= 0 ? "换成哪个字段（整块替换）" : "选一个字段"}</p>
+          {matches.map((f, i) => (
+            <button
+              key={f.key}
+              type="button"
+              data-active={i === idx ? "" : undefined}
+              // 按下不抢焦点：那一下是"我要这一项"，不是"我要点到别处去"（点了就 blur，清单先没了）
+              onMouseDown={(e) => {
+                e.preventDefault();
+                choose(f);
+              }}
+              onMouseEnter={() => setActive(i)}
+              className={`block w-full cursor-pointer px-2 py-1 text-left text-xs hover:bg-muted ${i === idx ? "bg-muted" : ""}`}
+            >
+              {f.label}
+              {f.key !== f.label && <span className="ml-1 text-[10px] text-muted-foreground">{f.key}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {(tooLong || odd.length > 0) && (
+        <p className="mt-0.5 text-[10px] leading-snug text-destructive" role="status">
+          {tooLong && `最多 ${MAX_CONTENT_CHARS} 字（现在 ${stored.length} 字），这一笔没吃进去。`}
+          {odd.length > 0 && `「${odd.join("」「")}」不是字段块，会原样印到票面上——打 @ 选字段，或删掉它。`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** 一张内容表里删干净的那一项顺手摘掉，整张空了就整个字段不要留（导出分享时不给噪音键） */
+function withContent(map: Record<string, string> | undefined, key: string, next?: string): Record<string, string> | undefined {
+  const out = { ...map };
+  if (!next?.trim()) delete out[key];
+  else out[key] = next;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /** 字段区：按分组列出全部可选数据，勾选即加入票面；票面顺序 = 下面这份清单的顺序 */
 function KvPicker({
   sec,
@@ -1230,6 +1718,40 @@ function KvPicker({
           </CollapsibleContent>
         </Collapsible>
       )}
+      {selected.length > 0 && (
+        <Collapsible className="rounded border bg-background/60 p-1.5">
+          <CollapsibleTrigger className="cursor-pointer text-[10px] font-medium text-muted-foreground">
+            这一行印什么（{Object.keys(sec.fieldContents ?? {}).length} 行写了 · 留空即只印数字）
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ul className="mt-1 space-y-0.5">
+              {selected.map((k) => {
+                const def = defOf(k);
+                return (
+                  <li key={k} className="flex items-center gap-1 text-xs">
+                    <span className="w-20 shrink-0 truncate" title={def?.label ?? k}>
+                      {def?.label ?? k}
+                    </span>
+                    <ContentInput
+                      ariaLabel={`「${def?.label ?? k}」这一行的内容`}
+                      wrapClass="w-40"
+                      listClass="w-64"
+                      placeholder="@ 插字段 · 续写单位"
+                      value={sec.fieldContents?.[k]}
+                      items={spec.fields}
+                      onChange={(next) => onPatch({ fieldContents: withContent(sec.fieldContents, k, next) })}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">
+              打 <code>@</code> 选字段，其余文字照写：<code>{"@毛重 kg"}</code> 就是「6,123.4 kg」；
+              <code>{"约 @净重 公斤"}</code> 把数字夹在中间也拼得出来。底层存 <code>{"{{gross_weight}} kg"}</code>。
+            </p>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
     </div>
   );
 }
@@ -1237,17 +1759,21 @@ function KvPicker({
 function GridEditor({
   sec,
   scenario,
+  font,
   onPatch,
   selected,
   onSelect,
 }: {
   sec: ReceiptSection;
   scenario: ReceiptScenario;
+  /** 整张票的字体：加粗那句提示只在宋体下出现（黑体／雅黑有真粗体面，不用劝） */
+  font?: ReceiptFont;
   onPatch: (p: Partial<ReceiptSection>) => void;
   selected?: GridPosition;
   onSelect: (cell: GridPosition) => void;
 }) {
   const spec = SCENARIOS[scenario];
+  const fieldLabel = (k: string) => spec.fields.find((f) => f.key === k)?.label;
   const rows = sec.rows ?? [];
   const at = selected ?? { r: 0, c: 0 };
   const current = rows[at.r]?.cells[at.c];
@@ -1257,18 +1783,9 @@ function GridEditor({
   const cols = layout.width;
   const cellOptions = rows.flatMap((row, r) => row.cells.map((cell, c) => ({
     value: `${r}:${c}`,
-    label: `第 ${r + 1} 行 · 第 ${c + 1} 格 · ${cell.label || spec.fields.find((f) => f.key === cell.key)?.label || cell.key || "空白格"}`,
+    label: `第 ${r + 1} 行 · 第 ${c + 1} 格 · ${cell.label || toDisplay(cell.content, fieldLabel) || "空白格"}`,
     position: { r, c },
   })));
-  const fieldOptions = [
-    { value: "", label: "空白格（票面留空供手写）" },
-    ...spec.fields.map((f) => ({ value: f.key, label: f.label })),
-  ];
-  // 「重量单位」这一档只在重量类格子上出现：金额、百分数那些格式化出口本来就不带后缀，给了开关也没效果。
-  // 绑定的分享 JSON 里格子常常没写 kind，所以退回字段目录去认这一格是什么
-  const currentField = spec.fields.find((f) => f.key === current?.key);
-  const currentKind = current?.kind ?? currentField?.kind;
-  const weightCell = currentKind === "weight" || currentKind === "ton";
 
   function apply(operation: GridOperation, span?: number) {
     const edit = editGrid(sec, at, operation, span);
@@ -1373,17 +1890,25 @@ function GridEditor({
             标签文字
             <Input value={current.label ?? ""} onChange={(e) => patchCell({ label: e.target.value })} className="h-8 text-xs" />
           </Label>
-          <Label className="flex flex-col gap-0.5 text-[11px] text-muted-foreground">
-            绑定字段
-            <Choose
-              value={current.key ?? ""}
-              onChange={(v) => {
-                const def = spec.fields.find((f) => f.key === v);
-                patchCell({ key: v || undefined, kind: def?.kind ?? "text", head: false });
-              }}
-              options={fieldOptions}
-              size="sm"
-              aria-label="绑定字段"
+          <Label
+            className="flex flex-col gap-0.5 text-[11px] text-muted-foreground"
+            title="这一格印的内容：打 @ 选字段（选中的会成一整块，删也是一整块），其余文字照写。留空且标签也空着 = 空白格，票面上留一块供现场手写。"
+          >
+            值
+            <ContentInput
+              ariaLabel="单元格内容"
+              wrapClass="w-full"
+              listClass="w-72"
+              placeholder="@ 选字段，如 @毛重 kg"
+              value={current.content}
+              items={spec.fields}
+              onChange={(content, _own, picked) =>
+                patchCell({
+                  content,
+                  // 往内容框里写字 = 这一格要印东西，不再当表头格；选中字段那一下顺手按字段类型切好字体
+                  ...(content ? { head: false, ...(picked ? { kind: picked.kind } : {}) } : {}),
+                })
+              }
             />
           </Label>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1445,7 +1970,7 @@ function GridEditor({
             <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
               <Checkbox
                 checked={!!current.head}
-                onCheckedChange={(v) => patchCell({ head: v === true, key: v === true ? undefined : current.key })}
+                onCheckedChange={(v) => patchCell({ head: v === true })}
               />
               表头格
             </label>
@@ -1479,6 +2004,16 @@ function GridEditor({
               <Checkbox checked={!!current.bold} onCheckedChange={(v) => patchCell({ bold: v === true })} />
               加粗
             </label>
+            {/* 宋体没有粗体字面，这一勾是显示层合成的，票面上只是稍黑一点——很容易被当成"勾了没生效"。
+                只在真的勾上且当前是宋体时出现：黑体／雅黑有真粗体，不该跟着劝。 */}
+            {!!current.bold && (font ?? "song") === "song" && (
+              <span
+                className="text-[10px] text-muted-foreground"
+                title="宋体没有真正的粗体字面，这一勾由显示层合成，印出来只是稍黑。要明显变粗：把上方「票面字体」换成黑体或微软雅黑，或加大这一格字号。"
+              >
+                宋体是合成粗体，观感偏弱
+              </span>
+            )}
             <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
               <Checkbox checked={!!current.italic} onCheckedChange={(v) => patchCell({ italic: v === true })} />
               斜体
@@ -1491,15 +2026,6 @@ function GridEditor({
               <Checkbox checked={!!current.nowrap} onCheckedChange={(v) => patchCell({ nowrap: v === true })} />
               不换行
             </label>
-            {weightCell && (
-              <label
-                className="flex items-center gap-1 text-[11px] text-muted-foreground"
-                title="关掉后这一格只印数字：单位写在表头那一格（如「单位：kg、元」「毛重（kg）」）时，值上再带一个 kg 既重复又挤窄列"
-              >
-                <Checkbox checked={current.showUnit !== false} onCheckedChange={(v) => patchCell({ showUnit: v === true })} />
-                重量单位
-              </label>
-            )}
             <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
               底色
               <input
@@ -1571,7 +2097,8 @@ function GridEditor({
   );
 }
 
-/** 表格区：选数据集 + 选列 */function TablePicker({
+/** 表格区：选数据集 + 选列 */
+function TablePicker({
   sec,
   scenario,
   onPatch,
@@ -1609,6 +2136,40 @@ function GridEditor({
           </label>
         ))}
       </div>
+      {cols.length > 0 && (
+        <Collapsible className="rounded border bg-background/60 p-1.5">
+          <CollapsibleTrigger className="cursor-pointer text-[10px] font-medium text-muted-foreground">
+            这一列印什么（{Object.keys(sec.columnContents ?? {}).length} 列写了 · 留空即只印数字）
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ul className="mt-1 space-y-0.5">
+              {cols.map((key) => {
+                const col = current.columns.find((c) => c.key === key);
+                return (
+                  <li key={key} className="flex items-center gap-1 text-xs">
+                    <span className="w-20 shrink-0 truncate" title={col?.label ?? key}>
+                      {col?.label ?? key}
+                    </span>
+                    <ContentInput
+                      ariaLabel={`「${col?.label ?? key}」这一列的内容`}
+                      wrapClass="w-40"
+                      listClass="w-64"
+                      placeholder="@ 插同一行的列"
+                      value={sec.columnContents?.[key]}
+                      items={current.columns}
+                      onChange={(next) => onPatch({ columnContents: withContent(sec.columnContents, key, next) })}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">
+              这里的 <code>@字段</code> 认**同一行**的其它列，所以一列之内每行单位不同也印得对。直接手写占位符也认：
+              质检那张表的「实测」写成 <code>{"{{value}}{{unit}}"}</code>，水分那行就是「14.00 %」、容重那行是「760 g/L」。
+            </p>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
     </div>
   );
 }

@@ -8,6 +8,166 @@ import type { PaperKind } from "@/lib/constants";
 import rawWeighTemplateFile from "../../../../docs/templates/原料称重结算单-241针式.json";
 import type { FieldKind, GridCell, ReceiptScenario, ReceiptSection, ReceiptTemplate } from "./types";
 import { defaultLayout } from "./paper";
+import { liftLegacyContents, primaryBinding } from "./content";
+
+/**
+ * 出厂票面上每个取值的内容模板——1.2.9 及以前这些串写死在 `format.ts` 的出口里（`weight()` 补 " kg"、
+ * `money()` 补 "¥"、`price()` 补 " 元/公斤"），关不掉也改不动。数据层现在一律只给数字，这一张表就是
+ * 「搬家清单」：出厂版式的**字段行 / 表格列 / 取值格**按它把单位带进版式，票面与升级前逐字相同；
+ * 存量覆盖里站长自己改过的版式、以及 1.2.9 那代导出的分享 JSON，也按同一张表补（`withFactoryUnits`）。
+ *
+ * 写法就是编辑器里那一串（`@毛重 kg` 存成 `{{gross_weight}} kg`），所以这张表能直接对着票读。
+ *
+ * 唯一的例外是 241 那张「原料称重结算单」：它**不走** `withLayout`（`presetsFor` 里直接
+ * `structuredClone` 那份 JSON），因为它每一列表头都写着自己的单位——「毛重（kg）」「单价（元/kg）」
+ * 「金额（元）」。值上再跟一遍就是这张票被投诉的样子：表头写着「单价（元/kg）」，值印「2.86 元/公斤」。
+ * 所以那张纸出厂的取值是裸的。反过来，「收购磅单（固定表格）」的表头只写「毛重」「公斤价」，
+ * 单位就必须留在值上，否则整张票一个 kg 都看不见。
+ * 想怎么组合是站点的事：单位现在是一格、一行、一列各自的内容模板，写与不写、怎么写都改得动。
+ */
+const FIELD_CONTENTS: Partial<Record<ReceiptScenario, Record<string, string>>> = {
+  weigh_order: {
+    moisture_pct: "{{moisture_pct}} %",
+    impurity_pct: "{{impurity_pct}} %",
+    mold_pct: "{{mold_pct}} %",
+    unsound_pct: "{{unsound_pct}} %",
+    bulk_density: "{{bulk_density}} g/L",
+    gross_weight: "{{gross_weight}} kg",
+    tare_weight: "{{tare_weight}} kg",
+    net_weight: "{{net_weight}} kg",
+    package_deduct: "{{package_deduct}} kg",
+    moisture_deduct: "{{moisture_deduct}} kg",
+    impurity_deduct: "{{impurity_deduct}} kg",
+    other_deduct: "{{other_deduct}} kg",
+    deduct_total: "{{deduct_total}} kg",
+    settlement_weight: "{{settlement_weight}} kg",
+    settlement_weight_ton: "{{settlement_weight_ton}} t",
+    price_per_kg: "{{price_per_kg}} 元/公斤",
+    price_per_jin: "{{price_per_jin}} 元/斤",
+    goods_amount: "¥{{goods_amount}}",
+    deduction_fee: "¥{{deduction_fee}}",
+    advance_fee: "¥{{advance_fee}}",
+    payable_amount: "¥{{payable_amount}}",
+    paid_amount: "¥{{paid_amount}}",
+  },
+  quality_report: { moisture_deduct: "{{moisture_deduct}} kg", impurity_deduct: "{{impurity_deduct}} kg" },
+  settlement_voucher: {
+    order_count: "{{order_count}} 张",
+    total_goods: "¥{{total_goods}}",
+    total_deduction: "¥{{total_deduction}}",
+    payable: "¥{{payable}}",
+    paid: "¥{{paid}}",
+    unpaid: "¥{{unpaid}}",
+  },
+  payment_receipt: { amount: "¥{{amount}}" },
+  outbound_order: {
+    gross_weight: "{{gross_weight}} kg",
+    tare_weight: "{{tare_weight}} kg",
+    net_weight: "{{net_weight}} kg",
+    net_weight_ton: "{{net_weight_ton}} t",
+    price_per_kg: "{{price_per_kg}} 元/公斤",
+    goods_amount: "¥{{goods_amount}}",
+  },
+  outbound_voucher: {
+    gross_weight: "{{gross_weight}} kg",
+    tare_weight: "{{tare_weight}} kg",
+    net_weight: "{{net_weight}} kg",
+    price_per_kg: "{{price_per_kg}} 元/公斤",
+    price_per_jin: "{{price_per_jin}} 元/市斤",
+    goods_amount: "¥{{goods_amount}}",
+  },
+  ledger: {
+    row_count: "{{row_count}} 行",
+    sum_net: "{{sum_net}} kg",
+    sum_settle: "{{sum_settle}} kg",
+    sum_goods: "¥{{sum_goods}}",
+    sum_payable: "¥{{sum_payable}}",
+    sum_paid: "¥{{sum_paid}}",
+    sum_credit: "¥{{sum_credit}}",
+  },
+  daily_report: {
+    orders: "{{orders}} 单",
+    parties: "{{parties}} 人",
+    net: "{{net}} kg",
+    settle: "{{settle}} kg",
+    goods: "¥{{goods}}",
+    payable: "¥{{payable}}",
+    paid: "¥{{paid}}",
+    credit: "¥{{credit}}",
+  },
+};
+
+/** 表格列的出厂内容。质检指标那一列一行一种量纲，`{{unit}}` 取本行那一格（见 scenarios.tsx::QC_SPEC.tableRows） */
+const COLUMN_CONTENTS: Record<string, Record<string, string>> = {
+  indicators: { value: "{{value}}{{unit}}", std: "{{std}}{{unit}}" },
+  orders: { settlement_weight: "{{settlement_weight}} kg", price: "{{price}} 元/公斤", goods_amount: "¥{{goods_amount}}" },
+  ledgerRows: { net: "{{net}} kg", payable: "¥{{payable}}", paid: "¥{{paid}}" },
+  dailyVariety: {
+    net: "{{net}} kg",
+    goods: "¥{{goods}}",
+    payable: "¥{{payable}}",
+    paid: "¥{{paid}}",
+    credit: "¥{{credit}}",
+  },
+};
+
+/**
+ * 按上面两张表补齐一份版式的内容：只填**没写内容**的字段行 / 表格列 / 取值格，
+ * 站长自己填的（含明确清空的）一概不动。出厂模板与存量覆盖的迁移共用这一条。
+ */
+export function withFactoryUnits(t: ReceiptTemplate): ReceiptTemplate {
+  const units = FIELD_CONTENTS[t.scenario];
+  let changed = false;
+  const sections = t.sections.map((sec) => {
+    // 每个区块自己判有没有补到东西：拿一个总开关会让没补到的区块也塞进一张空内容表
+    if (sec.kind === "kv") {
+      const fieldContents = { ...sec.fieldContents };
+      let filled = false;
+      for (const key of sec.fields ?? []) {
+        if (fieldContents[key] || !units?.[key]) continue;
+        fieldContents[key] = units[key];
+        filled = true;
+      }
+      if (!filled) return sec;
+      changed = true;
+      return { ...sec, fieldContents };
+    }
+    if (sec.kind === "table") {
+      const columnContents = { ...sec.columnContents };
+      let filled = false;
+      for (const key of sec.columns ?? []) {
+        const unit = COLUMN_CONTENTS[sec.dataset ?? ""]?.[key];
+        if (columnContents[key] || !unit) continue;
+        columnContents[key] = unit;
+        filled = true;
+      }
+      if (!filled) return sec;
+      changed = true;
+      return { ...sec, columnContents };
+    }
+    // 固定表格的取值格也照这张表补：1.2.9 那些串本来就印在值上，不补就是整张票看不见单位。
+    // 表头已经写着单位的「原料称重结算单」不经这条路（见上面那张表的注释）
+    if (sec.kind === "grid" && sec.rows) {
+      let filled = false;
+      const rows = sec.rows.map((row) => ({
+        ...row,
+        cells: row.cells.map((cell) => {
+          // 只补「光绑了一个字段、单位一个字都没写」那一格。已经写了内容的（含特意留裸值的）不动——
+          // 那是站长自己的口径，替他改回来就等于把「不要单位」这个决定抹掉
+          const own = cell.head ? undefined : primaryBinding(cell.content);
+          if (!own || cell.content !== `{{${own}}}` || !units?.[own]) return cell;
+          filled = true;
+          return { ...cell, content: units[own] };
+        }),
+      }));
+      if (!filled) return sec;
+      changed = true;
+      return { ...sec, rows };
+    }
+    return sec;
+  });
+  return changed ? { ...t, sections } : t;
+}
 
 const BASELINE = "2026-09-12T00:00:00+08:00";
 
@@ -17,13 +177,13 @@ export function uid(): string {
 }
 
 /**
- * 出厂版式：纸型说了算（热敏 → 小票风格，A4 / 针式 → 单据风格）。
+ * 出厂版式：纸型说了算（热敏 → 小票风格，A4 / 针式 → 单据风格），单位按 `UNITS` 带在版式上。
  *
  * 落进模板里而不是每次渲染时再推，是为了让"版式"在编辑器里是个看得见、能改的字段：
  * 用户把纸型从 A4 改成 80 热敏时，编辑器顺手把版式切成小票风格，之后他还能改回去。
  */
 function withLayout(t: ReceiptTemplate): ReceiptTemplate {
-  return { ...t, layout: t.layout ?? defaultLayout(t.paper) };
+  return withFactoryUnits({ ...t, layout: t.layout ?? defaultLayout(t.paper) });
 }
 
 /**
@@ -332,7 +492,7 @@ function head(label: string, colspan?: number): GridCell {
 
 /** 值格：只印取值，标签在同一行左边的表头格里（整行都是值格时取上一行同一列） */
 function val(key: string, kind?: FieldKind, colspan?: number): GridCell {
-  return { label: "", key, ...(kind ? { kind } : {}), ...(colspan ? { colspan } : {}) };
+  return { label: "", content: `{{${key}}}`, ...(kind ? { kind } : {}), ...(colspan ? { colspan } : {}) };
 }
 
 /**
@@ -448,7 +608,9 @@ export function presetsFor(scenario: ReceiptScenario, paper?: PaperKind): Receip
   const extras: ReceiptTemplate[] = [];
   if (scenario === "weigh_order") {
     extras.push(acquisitionSheetTemplate("A4"), acquisitionSheetTemplate("dot241"));
-    if (!paper || paper === "dot241") extras.push(structuredClone(rawWeighTemplateFile.template as ReceiptTemplate));
+    // 那份 JSON 是**磁盘上的**历史产物，可能是旧写法那一代存的（格子只有 `key`、单位分两个框）。
+    // 直接当本版用会让取值格静默变成空白格，所以进来先折一次；文件本身已是本版写法时这是恒等的。
+    if (!paper || paper === "dot241") extras.push(liftLegacyContents(rawWeighTemplateFile.template as ReceiptTemplate));
   }
   if (scenario === "outbound_voucher") extras.push(outboundSheetTemplate("A4"), outboundSheetTemplate("dot241"));
   return [defaultTemplate(scenario, paper), ...extras.filter((p) => !paper || p.paper === paper)];

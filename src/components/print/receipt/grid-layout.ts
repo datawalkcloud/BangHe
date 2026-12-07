@@ -51,6 +51,39 @@ export function canMoveGridRow(layout: ReturnType<typeof placeGridCells>, row: n
   );
 }
 
+/** 一列最窄留多少份：再窄就拖到看不见了，但也不许拖成 0（0 会让那列在别行的格线上凭空消失） */
+const MIN_COL_WEIGHT = 0.2;
+
+/**
+ * 格子**右边缘那条格线**对应的 `dragColWidths` 入参，即这条线左边那一列的下标；
+ * 右边已经没有列（那条线是纸边）时返回 undefined = 不给拖拽柄。
+ *
+ * 单独成一个函数只为一件事：这条线在 `col + width - 1` 与 `col + width` 之间，而 `dragColWidths`
+ * 认的是**左边那列**。写成 `col + width` 就是"拖这条线、动的是后面那一列"，合并格（width>1）
+ * 还会错得更明显。渲染侧只有这一处入口，自检直接按格子打这条线。
+ */
+export function colEdgeAtRight(col: number, width: number, cols: number): number | undefined {
+  return col + width < cols ? col + width - 1 : undefined;
+}
+
+/**
+ * 拖动第 `edge` 条格线（第 edge 列与 edge+1 列之间）后的列宽表。
+ *
+ * `fraction` 是位移占整张表宽的比例，只在**这一对相邻列**之间搬份数、两者之和不变：
+ * 表格是 `w-full`，总宽由纸宽定死，动别的列会让上下行的格线跟着歪——那正是用 colgroup 的意义。
+ * 两列都封在 `MIN_COL_WEIGHT` 以上，所以怎么拖都不会把一列拖没。
+ */
+export function dragColWidths(base: number[], edge: number, fraction: number, min = MIN_COL_WEIGHT): number[] {
+  const total = base.reduce((a, b) => a + b, 0);
+  const pair = (base[edge] ?? 0) + (base[edge + 1] ?? 0);
+  if (!(edge >= 0) || edge + 1 >= base.length || !(pair > min * 2)) return base.slice();
+  const left = Math.min(Math.max((base[edge] ?? 1) + fraction * total, min), pair - min);
+  const next = base.slice();
+  next[edge] = Math.round(left * 1000) / 1000;
+  next[edge + 1] = Math.round((pair - left) * 1000) / 1000;
+  return next;
+}
+
 export type GridOperation =
   | "addRow" | "deleteRow" | "moveUp" | "moveDown"
   | "addCell" | "deleteCell" | "mergeRight" | "mergeDown" | "splitAcross" | "splitDown" | "resizeAcross";

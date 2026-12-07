@@ -466,6 +466,48 @@ textarea::placeholder {
     0 10px 30px rgb(0 0 0 / 0.16);
 }
 
+/* 纸边：内容比这一张纸长时，白纸被 minHeight 撑着一路往下画（祖先链上没有任何一层裁它），
+   屏幕上看着"排得下"，针打/A4 却按 @page 断成第二张。所以在真实纸高画一条边、纸边以下斜纹标成纸外。
+   只标不裁：要改的正是超出去的那几行，藏起来就只剩一句"超了 60mm"，反而没法调。
+   绝对定位不挤版面；pointer-events 让编辑态点格子照旧；它在 #print-root 之外，打印通道克隆不到。 */
+.receipt-sheet-edge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  border-top: 1.5px dashed var(--color-destructive);
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--color-destructive) 14%, transparent) 0 5px,
+    transparent 5px 11px
+  );
+}
+
+/* 列宽拖拽柄：编辑器预览里每格右缘那条看不见的竖条，按住就拖（无延迟、无长按），
+   8px 宽横跨格线两侧——正好压在 1px 的线上比要求站长瞄那条线公平。按下时给一格主色高亮，
+   回答"我抓到的到底是哪条线"。它跟着纸面进打印文档，所以 printPage 的基础样式里一律藏掉。 */
+.receipt-col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 2;
+}
+.receipt-col-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+}
+.receipt-col-resizer:hover::after,
+.receipt-col-resizer[data-dragging]::after {
+  background: color-mix(in oklab, var(--color-primary) 45%, transparent);
+}
+
 /* 打印模板编辑器：点左栏某个区块 → 票面上那一格描一圈，回答"我点的到底是纸上的哪一块"。
    outline 不占版面（不会把票面挤高），底色只到刚好看得出。两者都不是票面内容，
    @media print 里一起抹掉；空区块的占位行更要藏——它在流程里占一行高，
@@ -509,6 +551,37 @@ textarea::placeholder {
   .receipt-sec-empty {
     display: none !important;
   }
+}
+
+/* 内容框（一格 / 一行 / 一列印什么）：绑哪个字段是一整块，与手打的固定文字一眼分得开。
+   块本身是 contenteditable=false —— 光标进不到中间、Backspace 一删就是一整块，所以票面上不会出现
+   「@毛」这种半截名字；这里只负责让它看起来就是一颗，而不像一串可以逐字改的普通字。 */
+.receipt-content-input[data-placeholder]:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted-foreground);
+}
+.receipt-token {
+  display: inline-block;
+  margin: 0 1px;
+  padding: 0 4px;
+  border: 1px solid color-mix(in oklab, var(--primary) 32%, transparent);
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--primary) 13%, transparent);
+  color: var(--primary);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.receipt-token[data-picked] {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+/* 词表里没有的 key：票面会把 {{key}} 原样印出去，标红让站长当场看见，而不是等出错票 */
+.receipt-token[data-unknown] {
+  border-color: color-mix(in oklab, var(--destructive) 36%, transparent);
+  background: color-mix(in oklab, var(--destructive) 13%, transparent);
+  color: var(--destructive);
 }
 
 /* 打印：只保留 #print-root（纸张本体），其余全部隐藏。

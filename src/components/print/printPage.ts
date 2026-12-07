@@ -67,6 +67,7 @@ body * { visibility: visible !important; }
    这份文档在**量高度之前**就用上了它，占位行若不先藏掉，卷纸会按含占位行的高度多出一截空白。 */
 .receipt-sec-active { outline: none !important; background: transparent !important; }
 .receipt-sec-empty { display: none !important; }
+.receipt-col-resizer { display: none !important; }
 `;
 
 /** 定长纸：页边距由 @page 出，纸面自身不再留白 */

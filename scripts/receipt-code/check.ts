@@ -25,16 +25,33 @@ import { kvClusters } from "../../src/components/print/receipt/render";
 import { measureQr, qrSideDots } from "../../src/components/print/receipt/QrGraphic";
 import { receiptLines } from "../../src/components/print/receipt/escpos";
 import { defaultTemplate, normalizeTemplate, acquisitionVoucherTemplate, acquisitionSheetTemplate, outboundWeighTicketTemplate, presetsFor } from "../../src/components/print/receipt/defaults";
+import { bindDict, bindingsOf, displaySegments, EST_SUFFIX, fillContent, fromDisplay, hasContent, insertMention, liftLegacyContents, mapCaret, mentionAt, parseDisplay, primaryBinding, renderContent, sanitizeContents, segmentDisplay, segmentsToDisplay, stripContents, suspiciousParts, toDisplay } from "../../src/components/print/receipt/content";
 import { migrateCustom, type TemplateBuckets } from "../../src/components/print/receipt/migrate";
 import { PAPER_KINDS } from "../../src/lib/constants";
-import { newerFactoryLayoutFor, refreshHintKey, refreshUntouchedOverrides } from "../../src/components/print/receipt/preset-refresh";
+import { newerFactoryLayoutFor, refreshHintKey, refreshUntouchedOverrides, upgradeStoredContents } from "../../src/components/print/receipt/preset-refresh";
 import { fingerprint, matchPreset } from "../../src/components/print/receipt/preset-match";
 import { activePaper, supportedPapers } from "../../src/components/print/receipt/silent";
+import { effectivePaperSpec, PAPER_SPEC } from "../../src/components/print/receipt/paper";
 import { SCENARIOS } from "../../src/components/print/receipt/scenarios";
-import { parseTemplateJson, serializeTemplateJson } from "../../src/components/print/receipt/template-json";
+import { colEdgeAtRight, dragColWidths, placeGridCells } from "../../src/components/print/receipt/grid-layout";
+import { parseTemplateJson, serializeTemplateJson, unavailableTemplateBindings } from "../../src/components/print/receipt/template-json";
 import { DOC_KIND_BY_CODE, encodeOrderCode, encodeTicketCode, parseScannedCode, searchKeyword, settleable } from "../../src/lib/ticket-code";
-import type { ReceiptSection, ReceiptTemplate } from "../../src/components/print/receipt/types";
+import type { GridCell, ReceiptSection, ReceiptTemplate } from "../../src/components/print/receipt/types";
+import { FONT_LABEL, fontStack } from "../../src/components/print/receipt/types";
 import type { NativePrintLine } from "../../src/lib/native";
+
+/** 一格取哪个值 = 内容串里第一个 `{{字段}}`（`GridCell.key` 那根平行真值已删） */
+const ownKey = (c: GridCell): string | undefined => primaryBinding(c.content);
+/** 这一串"没写单位"：把绑定全换成空串后什么都不剩，只剩取值本身 */
+const bareContent = (tpl: string | undefined) => !hasContent(tpl) || fillContent(tpl!, () => "") === "";
+/**
+ * 老存储 / 老分享文件里那种现行类型已经不认的写法（`key`、`prefix`/`suffix`、`fieldAffixes`）。
+ * 迁移测试要喂的就是这些脏形状，类型上不再给它们留位置。
+ */
+type LegacyTemplate = ReceiptTemplate & { sections: Record<string, unknown>[] };
+const oldShape = (t: unknown) => t as LegacyTemplate;
+/** 历史快照（`docs/templates/历史版式/`）里的格子还是 `key` 那一代，认它取哪个值时两种写法都接 */
+const cellKey = (c: GridCell) => ownKey(c) ?? ((c as GridCell & { key?: string }).key);
 
 let fails = 0;
 function ok(name: string, cond: boolean, extra?: unknown) {
@@ -643,7 +660,7 @@ const acqA4 = acquisitionVoucherTemplate("A4");
 const acq241 = acquisitionVoucherTemplate("dot241");
 const acqCells = acqA4.sections.flatMap((s) => (s.kind === "grid" ? (s.rows ?? []).flatMap((r) => r.cells) : []));
 const weighKeys = SCENARIOS.weigh_order.fields.map((f) => f.key);
-const acqBadKeys = acqCells.filter((c) => c.key && !weighKeys.includes(c.key)).map((c) => c.key);
+const acqBadKeys = acqCells.map(ownKey).filter((k): k is string => !!k && !weighKeys.includes(k));
 // 区块 id 是随机数，比「同形」得先剥掉它
 const acqShape = (sections: ReceiptSection[]) => JSON.stringify(sections.map(({ id: _id, ...rest }) => rest));
 ok(
@@ -681,7 +698,7 @@ ok(
 );
 // 空白格这个形状在这两张表里已经绝迹：没有 key 又没有标签的格子占了版位却什么都不印，
 // 而列数由第一行定死，多一格少一格都只表现为"有点歪"
-ok("O5c 两张固定表格里不再有空白格", acqAllCells.every((c) => c.key || c.label), acqAllCells.filter((c) => !c.key && !c.label));
+ok("O5c 两张固定表格里不再有空白格", acqAllCells.every((c) => ownKey(c) || c.label), acqAllCells.filter((c) => !ownKey(c) && !c.label));
 // 小票机降级：值格的标签从同行左侧的表头格补，整行只有值格时从上一行同列补；纯表头格与空白格不掺进来
 const acqKv = receiptLines(acqA4, ctx).filter((l) => l.kind === "kv" && l.value !== "＿＿＿＿＿＿").map((l) => l.label);
 const acqExpect = [
@@ -750,14 +767,14 @@ const shipRows = shipGridSec.rows ?? [];
 const shipSpans = shipRows.map((r) => r.cells.reduce((a, c) => a + (c.colspan ?? 1), 0));
 ok("P3 每行的列数之和相等（错一格整张纸的格线就歪）", shipSpans.every((n) => n === shipSpans[0]), shipSpans);
 const shipKeys = SCENARIOS.outbound_voucher.fields.map((f) => f.key);
-const shipBadKeys = shipRows.flatMap((r) => r.cells).filter((c) => c.key && !shipKeys.includes(c.key)).map((c) => c.key);
+const shipBadKeys = shipRows.flatMap((r) => r.cells).map(ownKey).filter((k): k is string => !!k && !shipKeys.includes(k));
 ok("P4 表格里绑定的字段都登记在出库磅单场景目录（绑错一个就打一列「—」）", shipBadKeys.length === 0, shipBadKeys);
 // 票样上没有数据源的栏（水分/合同号/司机电话/箱封号/运费）2026-11-26 起**整栏删除**：从前排成
 // 空白格说"留现场手填"，可我们打的是空白 A4 / 联单、纸上没有格子可填，占着版位只是骗人往这儿看。
 // 判据两头：既不许绑字段（假字段比空白更骗人），也不许留标签（标签在 = 栏还在）。
 const shipUnbound = ["moisture_pct", "contract_no", "driver_phone", "front_box_no", "rear_box_no", "front_seal_no", "rear_seal_no", "freight"];
 const shipCells = shipRows.flatMap((r) => r.cells);
-const shipBound = new Set(shipCells.map((c) => c.key).filter(Boolean));
+const shipBound = new Set(shipCells.map(ownKey).filter(Boolean));
 const shipGhostLabels = ["水分(%)", "合同号", "司机电话", "前箱号", "后箱号", "前封号", "后封号", "运费"];
 ok(
   "P5 无数据源的栏整栏删除：不绑字段、标签也不留在格子里",
@@ -966,7 +983,7 @@ ok("S8 每张纸上每份预设的字段与占位都在该场景的字段目录�
       for (const p of presetsFor(s, paper)) {
         for (const sec of p.sections) {
           if (sec.kind === "kv") for (const k of sec.fields ?? []) if (!keys.has(k)) bad.push(`${s}/${paper}/${p.name}/${k}`);
-          if (sec.kind === "grid") for (const r of sec.rows ?? []) for (const c of r.cells) if (c.key && !keys.has(c.key)) bad.push(`${s}/${paper}/${p.name}/${c.key}`);
+          if (sec.kind === "grid") for (const r of sec.rows ?? []) for (const c of r.cells) { const k = ownKey(c); if (k && !keys.has(k)) bad.push(`${s}/${paper}/${p.name}/${k}`); }
           if (sec.kind === "text" || sec.kind === "qr") for (const m of String(sec.text ?? "").matchAll(/\{\{\s*([a-z0-9_]+)\s*\}\}/g)) if (!keys.has(m[1])) bad.push(`${s}/${paper}/${p.name}/${m[1]}`);
         }
       }
@@ -975,6 +992,8 @@ ok("S8 每张纸上每份预设的字段与占位都在该场景的字段目录�
   return bad.length === 0 ? true : bad;
 })());
 const rawWeighImport = parseTemplateJson(readFileSync("docs/templates/原料称重结算单-241针式.json", "utf8"));
+const cellsOf = (t: ReceiptTemplate) => t.sections.flatMap((s) => (s.kind === "grid" ? (s.rows ?? []).flatMap((r) => r.cells) : []));
+const rawWeighCells = cellsOf(rawWeighImport);
 // 固定表格的两条几何规矩，一次查遍所有场景 × 所有纸型（O5 / P3 那两条只管 A4 那一份）：
 //  - 每行 colspan 合计相等：列数由第一行定死（`table-fixed`），歪一行 = 整张纸的格线错位；
 //  - 空白格仅用于原料称重结算单的收款人手签栏。
@@ -989,7 +1008,7 @@ ok("S9 每张纸的固定表格行宽一致，手签格保留空白", (() => {
           for (const { cells } of sec.rows ?? []) {
             cells.forEach((cell, index) => {
               const signature = p.name === rawWeighImport.name && cells[index - 1]?.label === "收款人";
-              if (!cell.key && !cell.label && !signature) bad.push(`${s}/${paper}/${p.name} 空白格`);
+              if (!ownKey(cell) && !cell.label && !signature) bad.push(`${s}/${paper}/${p.name} 空白格`);
             });
           }
         }
@@ -1006,48 +1025,570 @@ ok(
   rawWeighPresets.length === 3 && rawWeighIndex > 0 &&
     rawWeighPresets[rawWeighIndex].name === rawWeighImport.name &&
     PAPER_KINDS.filter((paper) => paper !== "dot241").every((paper) => presetsFor("weigh_order", paper).every((preset) => preset.name !== rawWeighImport.name)) &&
-    signatureCell?.label === "" && !signatureCell.key,
+    signatureCell?.label === "" && !ownKey(signatureCell),
 );
 
-/* ---------------- T. 格子级「重量单位」开关（表头写着（kg），值上再重复一遍就白挤窄列） */
-// 单位只发生在 format.ts 的 weight/ton 那一处拼接，所以开关必须一路传到 resolveField：
-// 关掉的格子在 A4/241 预览、241 静默直打、热敏降级三条路上都得是纯数字，漏一条就是纸上多个 kg。
-const rawWeighWeightKeys = ["gross_weight", "tare_weight", "net_weight", "deduct_total", "settlement_weight"];
-const rawWeighCells = rawWeighImport.sections.flatMap((s) => (s.kind === "grid" ? (s.rows ?? []).flatMap((r) => r.cells) : []));
+/* ---------------- T. 单位只活在版式上（数据层一律裸值；要单位就在格子 / 字段行 / 表格列上写前后缀） */
+// 1.2.9 及以前，单位拼在 `format.ts` 的出口上（`weight()` 补 " kg"、`money()` 补 "¥"、`price()` 补 " 元/公斤"），
+// 唯一的开关 `showUnit` 只管得住重量。于是 241 那张原料称重结算单：表头写着「单价（元/kg）」，
+// 值上又跟一个「元/公斤」，格子上五枚 `showUnit: false` 一枚都拦不住——单位根本不在版式这一侧。
+// 现在数据层只给数字，单位是版式上的一串内容模板（`GridCell.content`、`fieldContents/columnContents`），
+// 所以三件事必须钉住：
+//  ① 任何字段、任何表格列取出来都不带单位（否则开关又变成"去不掉"）；
+//  ② 出厂票面逐字等于 1.2.9（单位是**搬进**版式，不是搬没了——热敏小票尤其要原样，磅房照着票念给客户）；
+//  ③ 用户手写的组合（含 `{{字段}}`）在预览与热敏两条路上都原样生效，导出导入不丢。
+const txt = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
+const renderSrc = readFileSync("src/components/print/receipt/render.tsx", "utf8");
+/** 存下来的一份覆盖长什么样：编辑器会盖存盘时刻，区块 id 是载入时现生成的随机值 */
+const asSavedForUnits = (t: ReceiptTemplate): ReceiptTemplate => ({
+  ...structuredClone(t),
+  updatedAt: "2026-12-07T03:00:00.000Z",
+  sections: structuredClone(t).sections.map((s) => ({ ...s, id: `sec${Math.random().toString(36).slice(2, 9)}` })),
+});
+/** 当年数据层会自己补上的那些串：kg / t / % / g/L / 元每公斤每斤 / ¥ / 量词（张行单人）。大写金额是文字不是单位 */
+const ANY_UNIT = /(?:^|[^0-9])¥|(?: kg| t| %| g\/L| 元\/\S+| 张| 行| 单| 人)$/;
+const scenarioKeys = Object.keys(SCENARIOS) as (keyof typeof SCENARIOS)[];
+/** 1.2.9 出厂票面的对照物：`sampleContext()` 那批固定样例上，每个字段 / 每张表每一列印出来的原文 */
+const golden = (
+  JSON.parse(readFileSync("scripts/receipt-code/票面单位-1.2.9.json", "utf8")) as {
+    fields: Record<string, { fields: Record<string, string>; tables: Record<string, Record<string, string>[]> }>;
+  }
+).fields;
+
+const unitLeaks: string[] = [];
+for (const s of scenarioKeys) {
+  const spec = SCENARIOS[s];
+  const c = spec.sampleContext();
+  for (const f of spec.fields) {
+    const v = txt(spec.resolveField(f.key, c));
+    if (ANY_UNIT.test(v)) unitLeaks.push(`${s}.${f.key}=${v}`);
+  }
+  for (const t of spec.tables ?? []) {
+    for (const row of spec.tableRows?.(t.dataset, c) ?? []) {
+      for (const col of t.columns) {
+        const v = txt(row[col.key]);
+        if (ANY_UNIT.test(v)) unitLeaks.push(`${s}.${t.dataset}.${col.key}=${v}`);
+      }
+    }
+  }
+}
+ok("T1 数据层一律裸值：8 种票的每个字段、每张表的每一列都不带单位（要不要单位是版式说的话）", unitLeaks.length === 0, unitLeaks);
+
+// 出厂的每一份版式（8 票种 × 4 张纸的出厂默认 + 各纸上的附加预设）都要复现 1.2.9 那一版票面。
+// 走的是渲染真用的那一层：kv 用 `kvClusters`（预览与热敏共用），表格用 `receiptLines` 的行序。
+const seenTpl = new Set<string>();
+const factoryTemplates = scenarioKeys
+  .flatMap((s) => PAPER_KINDS.flatMap((paper) => [defaultTemplate(s, paper), ...presetsFor(s, paper)]))
+  .filter((t) => {
+    const k = `${t.scenario}/${t.paper}@${fingerprint(t)}`;
+    if (seenTpl.has(k)) return false;
+    seenTpl.add(k);
+    return true;
+  });
+const kvDrift: string[] = [];
+const tableDrift: string[] = [];
+for (const tpl of factoryTemplates) {
+  const spec = SCENARIOS[tpl.scenario];
+  const c = spec.sampleContext();
+  const tag = `${tpl.scenario}/${tpl.paper}/${tpl.name}`;
+  for (const sec of tpl.sections) {
+    if (sec.kind === "kv") {
+      for (const row of kvClusters(spec, sec.fields ?? [], c, sec.fieldContents).flatMap((cl) => cl.rows)) {
+        const want = golden[tpl.scenario]?.fields[row.key];
+        // 取值是节点（状态徽标那类）的两边都没法逐字比，跳过
+        if (want === undefined || typeof row.value !== "string") continue;
+        if (row.value !== want) kvDrift.push(`${tag} ${row.key}: 现在「${row.value}」 1.2.9「${want}」`);
+      }
+      continue;
+    }
+    if (sec.kind !== "table" || !sec.dataset || !sec.title) continue;
+    const rows = golden[tpl.scenario]?.tables?.[sec.dataset];
+    const cols = sec.columns ?? [];
+    if (!rows?.length || cols.length < 2 || cols.some((k) => !(k in rows[0]))) continue;
+    // 按**位置**对行，不按首列文字对：台账每一行的首列都是同一个业务日期，按文字找会把三行都认成第一行。
+    // `escpos.ts` 把一个表格区块印成「标题行 + 每行一条 kv」，所以标题之后那几条就是它（顺序即行序）。
+    const lines = receiptLines(tpl, c);
+    const start = lines.findIndex((l) => l.kind === "text" && l.text === sec.title) + 1;
+    const [first, ...rest] = cols;
+    rows.forEach((grow, i) => {
+      const line = lines[start + i];
+      const want = rest.map((k) => grow[k]).join("  ");
+      if (!line || line.kind !== "kv" || txt(line.label) !== grow[first] || line.value !== want) {
+        tableDrift.push(`${tag} ${sec.dataset}[第${i + 1}行 ${grow[first]}]: 现在「${line?.kind === "kv" ? `${line.label}=${line.value}` : "无此行"}」 1.2.9「${grow[first]}=${want}」`);
+      }
+    });
+  }
+}
+ok("T2 出厂字段行逐字复现 1.2.9 的票面（单位搬进版式了，不是搬没了）", kvDrift.length === 0, kvDrift);
+ok("T2b 出厂表格列逐字复现 1.2.9 的票面（结算明细、质检指标、台账行、分品种）", tableDrift.length === 0, tableDrift);
+
+// 用户投诉的那一张：241 原料称重结算单。它从前有 5 枚 showUnit:false，照样印「2.86 元/公斤」。
+// 这一版它一格单位都不写，单位只在表头格里出现一次。
+const rawWeighLines = receiptLines(rawWeighImport, ctx).filter((l) => l.kind === "kv");
+const priceLine = rawWeighLines.find((l) => txt(l.label).includes("单价"));
 ok(
-  "T1 原料称重结算单出厂就把这五个重量格的单位关掉（每列表头都写着（kg））",
-  rawWeighWeightKeys.every((k) => rawWeighCells.find((c) => c.key === k)?.showUnit === false),
-  rawWeighWeightKeys.map((k) => [k, rawWeighCells.find((c) => c.key === k)?.showUnit]),
+  "T3 241 原料称重结算单出厂一个单位都不带（表头格自己写着「毛重（kg）」「单价（元/kg）」「金额（元）」），单价那格就是裸的 2.86",
+  rawWeighCells.every((c) => bareContent(c.content)) &&
+    rawWeighImport.sections.every((s) => !s.fieldContents && !s.columnContents) &&
+    rawWeighLines.length > 0 &&
+    rawWeighLines.every((l) => l.kind === "kv" && !ANY_UNIT.test(l.value)) &&
+    priceLine?.kind === "kv" && priceLine.value === "2.86",
+  { 格子数: rawWeighCells.length, 单价行: priceLine, 带单位的行: rawWeighLines.filter((l) => l.kind === "kv" && ANY_UNIT.test(l.value)) },
 );
-const rawWeighHeads = ["毛重（kg）", "皮重（kg）", "净重（kg）", "扣重（kg）", "结算重量（kg）"];
-const rawWeighLines = receiptLines(rawWeighImport, ctx).filter((l) => l.kind === "kv" && rawWeighHeads.includes(l.label));
+// 反过来也要钉住：固定表格不带单位是**这份预设的选择**，不是渲染把单位吞了。
+// 同一批字段在热敏收购磅单的字段区里仍然按版式带上 kg / ¥（T2 已覆盖，这里补一次显式对照，
+// 免得将来有人把 renderContent 接断了而 T2 因为两边都裸"恰好"通过）。
+const acqGross = txt(SCENARIOS.weigh_order.resolveField("gross_weight", ctx));
+const acqGrossRow = kvClusters(SCENARIOS.weigh_order, ["gross_weight"], ctx, { gross_weight: "{{gross_weight}} kg" })[0]?.rows[0];
+const thermalGross = receiptLines(defaultTemplate("weigh_order", "thermal80"), ctx).find((l) => l.kind === "kv" && l.label === "毛重");
 ok(
-  "T2 关掉单位的格打出来是纯数字，kg 与 t 两种后缀都不留",
-  rawWeighLines.length === rawWeighHeads.length && rawWeighLines.every((l) => !/( kg| t)$/.test(l.value)),
-  rawWeighLines.map((l) => [l.label, l.value]),
+  "T3b 裸值 + 版式内容串 = 带单位的票面；一格什么都不写时就是裸数字（去掉 renderContent 这条链会当场红）",
+  acqGross === "6,123.4" && acqGrossRow?.value === "6,123.4 kg" && thermalGross?.kind === "kv" && thermalGross.value === "6,123.4 kg",
+  { 裸值: acqGross, 补后缀: acqGrossRow?.value, 热敏出厂: thermalGross?.kind === "kv" ? thermalGross.value : undefined },
 );
-// 反向那一半：没打标记的格子行为一字不变——老站点存过的模板、别的预设都不该因为这次改动少印单位
-const acqGross = String(SCENARIOS.weigh_order.resolveField("gross_weight", ctx));
-const acqGrossOff = String(SCENARIOS.weigh_order.resolveField("gross_weight", ctx, { showUnit: true }));
-const acqLine = receiptLines(acqA4, ctx).find((l) => l.kind === "kv" && l.label === "毛重");
+
+// 固定表格的另一半，和上一条正好对称：表头只写「毛重」「公斤价」「金额」的那张（A4 / 241 收购磅单），
+// 单位必须留在值上——两头都没有，整张票就看不见 kg 与 ¥，磅房对着票和客户对不上账。
+const acqGridLines = receiptLines(defaultTemplate("weigh_order", "A4"), ctx).filter((l) => l.kind === "kv");
+const gridValueOf = (label: string) => acqGridLines.find((l) => l.label === label)?.value;
 ok(
-  "T3 没关单位的照旧带 kg（不传第三参与显式传 true 同值，收购磅单那份一格未变）",
-  / kg$/.test(acqGross) && acqGross === acqGrossOff && acqLine?.kind === "kv" && / kg$/.test(acqLine.value),
-  { acqGross, 降级行: acqLine?.kind === "kv" ? acqLine.value : undefined },
+  "T3c 表头没写单位的固定表格照旧在值上带单位（一头都没有＝票面丢了量纲）",
+  gridValueOf("毛重") === "6,123.4 kg" && gridValueOf("计价净重") === "4,269.0 kg" &&
+    gridValueOf("公斤价") === "2.86 元/公斤" && gridValueOf("市斤价") === "1.43 元/斤" && gridValueOf("金额") === "¥122,133.40",
+  ["毛重", "计价净重", "公斤价", "市斤价", "金额"].map((k) => [k, gridValueOf(k)]),
 );
-// zod 的对象默认剥掉未声明的键：cell schema 漏加这一项时，分享出去的 JSON 回来单位又自己冒出来，
-// 且预览里看不出来（存 localStorage 那份是好的）
+
+// 拼装的三条规矩（`content.ts::renderContent`）：空值不补单位、单位贴数字、状态标记留在最外层。
+// 「— kg」是把没称过的东西说成称过了；「181.6（预估） kg」这种顺序，磅房对着票念出来就是另一句话。
+// 第四条是这一代新出现的形状：一格也可以只有固定文字（「签字：」），它不跟任何取值走，永远照印。
+const kg = (v: string) => renderContent("{{gross_weight}} kg", "gross_weight", () => v);
 ok(
-  "T4 导出再导入保住这个开关（schema 漏一项就是静默丢掉）",
+  "T4 空值不补单位、（预估）留在最外层（单位紧跟数字）、纯固定文字不受取值影响",
+  kg("—") === "—" &&
+    renderContent("¥{{goods_amount}}", "goods_amount", () => "") === "" &&
+    kg("181.6") === "181.6 kg" &&
+    kg(`181.6${EST_SUFFIX}`) === "181.6 kg（预估）" &&
+    renderContent("签字：", "gross_weight", () => "—") === "签字：" &&
+    renderContent(undefined, "gross_weight", () => "181.6") === "181.6",
+  [kg("—"), kg(`181.6${EST_SUFFIX}`), renderContent("签字：", "gross_weight", () => "—")],
+);
+// 内容串里再夹一个 {{字段}} 是"最大自由度"那半句的落点：字段区认本场景字段，表格列认**本行**的列
+// （质检的水分 % 与容重 g/L 就在同一列里，一行一种量纲才印得对）。
+const tplWithFill = structuredClone(defaultTemplate("weigh_order", "thermal80"));
+tplWithFill.sections = tplWithFill.sections.map((sec) =>
+  sec.kind === "kv" ? { ...sec, fieldContents: { ...sec.fieldContents, gross_weight: "{{gross_weight}} kg（{{variety_name}}）" } } : sec,
+);
+const filledRow = kvClusters(SCENARIOS.weigh_order, ["gross_weight"], ctx, tplWithFill.sections.find((s) => s.kind === "kv")!.fieldContents)[0]?.rows[0];
+// 表格列的 {{字段}} 取**本行**那一格：质检的水分是 %、容重是 g/L，同一列里一行一种量纲才印得对。
+// 顺带钉住这次顺手修掉的 bug——1.2.9 对任何指标都走 percent()，于是容重 760 g/L 印成「7.60 %」、
+// 国标基准 720 印成「7.20 %」（`QcDetailPage` 上明明按 g/L 显示）。这里直接喂一张只含指标表的票。
+const qcCtx = SCENARIOS.quality_report.sampleContext();
+const qcTableTpl: ReceiptTemplate = {
+  ...defaultTemplate("quality_report", "thermal80"),
+  sections: [{ id: "qc-table", kind: "table", dataset: "indicators", columns: ["name", "value", "std", "over", "note"], columnContents: { value: "{{value}}{{unit}}", std: "{{std}}{{unit}}" } }],
+};
+const qcLines = receiptLines(qcTableTpl, qcCtx);
+const lineOf = (label: string) => qcLines.find((l) => l.kind === "kv" && l.label === label);
+ok(
+  "T5 内容串里的 {{字段}} 会解析：字段区取本场景字段，表格列取本行的列",
+  filledRow?.value === "6,123.4 kg（晚粳稻）",
+  filledRow?.value,
+);
+ok(
+  "T5b 同一列按行给量纲：容重「760 g/L / 720 g」（1.2.9 把它当百分比印成「7.60 %」「7.20 %」），水分照旧是 %，文字项不硬凑单位",
+  lineOf("容重")?.value === "760 g/L  720 g/L  合格  按 GB 2715 限量" &&
+    lineOf("水分")?.value === "14.00 %  14.00 %  合格  按 GB 2715 限量" &&
+    lineOf("气味")?.value === "正常无异味  —  合格  正常无异味",
+  { 容重: lineOf("容重"), 水分: lineOf("水分"), 气味: lineOf("气味") },
+);
+
+// 分享 JSON 的三代写法：v1（单位还在数据层，文件里一格内容都没有）读进来要按当年口径补上，
+// 否则导出者票面带 kg、导进来变成裸数字；v2（「值前 / 值后」两个框）折成一格一串但一个都不补
+// （作者写什么就是什么）；本版 v3 原样通过。没有信封的裸对象按 v3 处理，同理不补。
+const acqThermal = defaultTemplate("weigh_order", "thermal80");
+/** 1.2.9 那份形状：格子只有 `key`、一格内容都没写（单位当时拼在数据层） */
+const v1AcqThermal = stripContents(acqThermal);
+const wrap = (version: number, template: unknown) => JSON.stringify({ format: "banghe.receipt-template", version, template });
+const fromV1 = parseTemplateJson(wrap(1, v1AcqThermal));
+const plainObject = parseTemplateJson(JSON.stringify(v1AcqThermal));
+// v2 = 这版开发期间存的那一代：格子还是 `key`，单位分「值前 / 值后」两个框
+const v2AcqThermal = structuredClone(v1AcqThermal);
+(v2AcqThermal.sections as Record<string, unknown>[]).find((sec) => sec.kind === "kv")!.fieldAffixes = { gross_weight: { suffix: " 公斤" } };
+const fromV2 = parseTemplateJson(wrap(2, v2AcqThermal));
+ok(
+  "T6 v1 老文件回读补回当年的单位（与出厂同形）；v3 与无信封裸对象一个都不补",
+  fingerprint(fromV1) === fingerprint(acqThermal) &&
+    fingerprint(stripContents(plainObject)) === fingerprint(v1AcqThermal) &&
+    plainObject.sections.every((s) => !s.fieldContents) &&
+    fromV1.sections.some((s) => s.kind === "kv" && !!s.fieldContents),
+  { v1: fromV1.sections.filter((s) => s.kind === "kv").map((s) => s.fieldContents), 裸对象: plainObject.sections.filter((s) => s.kind === "kv").map((s) => s.fieldContents) },
+);
+ok(
+  "T6b 旧写法折成一格一串：v2 的前后缀并进内容、出厂单位一个都不补、旧键不留在对象里",
+  fromV2.sections.some((s) => s.fieldContents?.gross_weight === "{{gross_weight}} 公斤") &&
+    fromV2.sections.every((s) => !oldShape(s).fieldAffixes && !oldShape(s).columnAffixes) &&
+    fromV2.sections.filter((s) => s.kind === "kv").every((s) => Object.keys(s.fieldContents ?? {}).length <= 1),
+  fromV2.sections.filter((s) => s.kind === "kv").map((s) => s.fieldContents),
+);
+ok(
+  "T6c 版本号不认就报错（不猜未来格式），单格内容超长也挡得住（81 字那条走不到票面上）",
   (() => {
-    const back = parseTemplateJson(serializeTemplateJson(rawWeighImport));
-    const cells = back.sections.flatMap((s) => (s.kind === "grid" ? (s.rows ?? []).flatMap((r) => r.cells) : []));
-    return rawWeighWeightKeys.every((k) => cells.find((c) => c.key === k)?.showUnit === false);
+    const tooLong = () =>
+      parseTemplateJson(wrap(3, { sections: [{ kind: "kv", fields: ["gross_weight"], fieldContents: { gross_weight: "元".repeat(81) } }] }));
+    const throws = (fn: () => unknown) => {
+      try {
+        fn();
+        return "";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    return /当前版本无法读取/.test(throws(() => parseTemplateJson(wrap(4, acqThermal)))) && /格式有误|content/.test(throws(tooLong));
   })(),
 );
+// 用户自己拼的组合过一遍导出导入：zod 的对象 schema 默认剥掉未声明的键，漏一项就是"分享出去的票回来单位自己没了"，
+// 而本机 localStorage 那份还是好的——预览里根本看不出来。三处（格子 / 字段行 / 表格列）各验一份。
+const customKv = structuredClone(acqThermal);
+customKv.sections = customKv.sections.map((sec) => (sec.kind === "kv" ? { ...sec, fieldContents: { gross_weight: "毛={{gross_weight}} kg" } } : sec));
+const customGrid = structuredClone(rawWeighImport);
+customGrid.sections = customGrid.sections.map((sec) => ({
+  ...sec,
+  rows: sec.rows?.map((r) => ({ cells: r.cells.map((c) => (ownKey(c) === "net_weight" ? { ...c, content: "{{net_weight}} 元/公斤" } : c)) })),
+}));
+const customTable = structuredClone(defaultTemplate("settlement_voucher", "thermal80"));
+customTable.sections = customTable.sections.map((sec) => (sec.kind === "table" ? { ...sec, columnContents: { price: "{{price}} 元/公斤" } } : sec));
+const roundTrip = (t: ReceiptTemplate) => parseTemplateJson(serializeTemplateJson(t));
 ok(
-  "T5 编辑器的格子属性里接了这个开关（只加类型不加控件，站点永远关不掉它）",
-  /showUnit/.test(readFileSync("src/components/print/receipt/TemplateEditor.tsx", "utf8")),
+  "T6d 内容串过导出导入不丢（grid 格 / kv 行 / table 列三处都验；schema 漏一项就是静默丢掉）",
+  roundTrip(customKv).sections.some((s) => s.kind === "kv" && s.fieldContents?.gross_weight === "毛={{gross_weight}} kg") &&
+    roundTrip(customGrid).sections.some((s) => s.rows?.some((r) => r.cells.some((c) => ownKey(c) === "net_weight" && c.content === "{{net_weight}} 元/公斤"))) &&
+    roundTrip(customTable).sections.some((s) => s.kind === "table" && s.columnContents?.price === "{{price}} 元/公斤"),
+  {
+    kv: roundTrip(customKv).sections.filter((s) => s.kind === "kv").map((s) => s.fieldContents),
+    grid: roundTrip(customGrid).sections.flatMap((s) => s.rows ?? []).flatMap((r) => r.cells).filter((c) => ownKey(c) === "net_weight"),
+    table: roundTrip(customTable).sections.filter((s) => s.kind === "table").map((s) => s.columnContents),
+  },
+);
+// 落盘前清的是"整串空白"，串里的空格留着：「 kg」靠那个空格才与数字分开。
+ok(
+  "T6e 整串空白当作没写（不落键）、与「只印裸值」等价的串也不留，串里那个空格原样保留",
+  (() => {
+    const saved = sanitizeContents(customGrid);
+    const cell = saved.sections.flatMap((s) => s.rows ?? []).flatMap((r) => r.cells).find((c) => ownKey(c) === "net_weight");
+    const cleared = sanitizeContents({ ...acqThermal, sections: [{ kind: "kv", fields: ["tare_weight"], fieldContents: { tare_weight: "   ", net_weight: "{{net_weight}}" } }] } as unknown as ReceiptTemplate);
+    return cell?.content === "{{net_weight}} 元/公斤" && cleared.sections[0].fieldContents === undefined &&
+      sanitizeContents(customKv).sections.find((s) => s.kind === "kv")?.fieldContents?.gross_weight === "毛={{gross_weight}} kg";
+  })(),
+);
+// 接线守卫：内容模板这个机制必须同时挂在预览、241 静默直打、热敏降级三条路上，少一条就是"预览有纸上没有"。
+const contentSrc = readFileSync("src/components/print/receipt/content.ts", "utf8");
+const escposSrc = readFileSync("src/components/print/receipt/escpos.ts", "utf8");
+const typesSrc = readFileSync("src/components/print/receipt/types.ts", "utf8");
+const editorUnitSrc = readFileSync("src/components/print/receipt/TemplateEditor.tsx", "utf8");
+// 注释里提一句「取代从前的 showUnit」是交代来历，不算还在用；要禁的是**字段声明与读取**——
+// 两套单位口径同时在场，下一版改版就没人记得哪一个说了算。`content.ts::stripContents` 是**擦除器**，
+// 它读 showUnit 与 prefix/suffix 正是为了把老存储里的这几键抹掉，所以不在这份名单里。
+// `docs/templates/历史版式/` 那份是 1.2.8 出厂原样快照（登记表要能还原当年那张票），里面留着 showUnit 才对，
+// 所以只扫在用的出厂 JSON。
+const noShowUnitFiles = ["types.ts", "render.tsx", "escpos.ts", "scenarios.tsx", "defaults.ts", "TemplateEditor.tsx", "store.ts", "preset-refresh.ts"];
+const staleShowUnit = noShowUnitFiles.filter((f) =>
+  /showUnit/.test(readFileSync(join("src/components/print/receipt", f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, "")),
+);
+const staleFactoryJson = readdirSync("docs/templates").filter((f) => f.endsWith(".json") && /showUnit/.test(readFileSync(join("docs/templates", f), "utf8")));
+// 「值前 / 值后」那一代（这版开发期间的 v2）也一并退场：只有 `content.ts` 作为**擦除器**读它们，
+// 别处再出现就是同一件事有了两套口径，下一版改版没人记得哪一个说了算。
+const noAffixFiles = ["types.ts", "render.tsx", "escpos.ts", "defaults.ts", "TemplateEditor.tsx", "store.ts", "preset-refresh.ts", "template-json.ts"];
+const noAffixRe = (f: string) =>
+  !/fieldAffixes|columnAffixes|AffixInputs|interface Affix/.test(
+    readFileSync(join("src/components/print/receipt", f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, ""),
+  );
+const staleAffix = noAffixFiles.filter((f) => !noAffixRe(f));
+ok(
+  "T7 旧开关 showUnit 与「值前/值后」那一代的控件都从类型 / 三条渲染路 / 编辑器 / 在用出厂 JSON 里退掉",
+  staleShowUnit.length === 0 && staleFactoryJson.length === 0 && staleAffix.length === 0 && !existsSync("src/components/print/receipt/affix.ts"),
+  { 源码: staleShowUnit, 旧单位控件: staleAffix, 出厂JSON: staleFactoryJson },
+);
+/** `GridCell` 那段声明的原文（要单独看它有没有留下第二根真值 `key`） */
+const gridCellSrc = (typesSrc.match(/export interface GridCell \{[\s\S]*?\n\}/) ?? [""])[0];
+ok(
+  "T7b 三条打印路都过 renderContent，内容表都在类型上，且格子上没有第二根真值（`key` 与 `content` 并存 = 谁说了算没人记得）",
+  /renderContent/.test(renderSrc) && /fieldContents/.test(renderSrc) && /columnContents/.test(renderSrc) &&
+    /renderContent/.test(escposSrc) && /fieldContents/.test(escposSrc) && /columnContents/.test(escposSrc) &&
+    /fieldContents\?: Record<string, string>/.test(typesSrc) && /columnContents\?: Record<string, string>/.test(typesSrc) &&
+    /content\?: string/.test(gridCellSrc) && !/^\s+key\?:/m.test(gridCellSrc),
+  { 渲染: /contentNode\(/.test(renderSrc), GridCell: gridCellSrc.split("\n").filter((l) => /^\s+(key|content)\?:/.test(l)) },
+);
+ok(
+  "T7c 编辑器里三处都是同一个内容框（格子 / 字段行 / 表格列），拆块与换占位符只在 content.ts 发生一处",
+  (editorUnitSrc.match(/<ContentInput/g) ?? []).length === 3 &&
+    /fieldContents/.test(editorUnitSrc) && /columnContents/.test(editorUnitSrc) && /patchCell\(\{[\s\S]{0,24}content[,}]/.test(editorUnitSrc) &&
+    /insertMention\(/.test(editorUnitSrc) && /parseDisplay\(/.test(editorUnitSrc) && /displaySegments\(/.test(editorUnitSrc) &&
+    !/function mentionAt|function fromDisplay|function parseDisplay|const BINDING/.test(editorUnitSrc) &&
+    /export function fromDisplay/.test(contentSrc) && /export function toDisplay/.test(contentSrc) &&
+    /export function mentionAt/.test(contentSrc) && /export function insertMention/.test(contentSrc) &&
+    /export function parseDisplay/.test(contentSrc) && /export function mapCaret/.test(contentSrc),
+  {
+    ContentInput: (editorUnitSrc.match(/<ContentInput/g) ?? []).length,
+    框里另起的口径: editorUnitSrc.match(/function (mentionAt|fromDisplay|parseDisplay)|const BINDING/g) ?? [],
+  },
+);
+
+/* -------- T'. 单位搬家怎么落到存量站点已经存着的那份覆盖上（一次性的存储迁移 → v4） */
+const acqFactory = defaultTemplate("weigh_order", "thermal80");
+// ① 照出厂存的、一格没改（存的时候单位还在数据层，所以那一格里什么内容都没有）→ 整份换成当前出厂。
+const unt = upgradeStoredContents({ weigh_order: { thermal80: asSavedForUnits(stripContents(acqFactory)) } } as TemplateBuckets);
+ok(
+  "T8 照出厂存的 1.2.9 覆盖（没写单位）换成当前出厂版式，单位该不该有由出厂自己说",
+  fingerprint(unt.weigh_order!.thermal80!) === fingerprint(acqFactory) && unt.weigh_order!.thermal80!.sections.some((s) => s.kind === "kv" && !!s.fieldContents),
+  unt.weigh_order?.thermal80?.sections.filter((s) => s.kind === "kv").map((s) => s.fieldContents),
+);
+// ①b 两种旧写法折成一格一串（`content.ts::liftLegacyContents`，存储迁移与老分享 JSON 都走它）：
+//     1.2.9 的格子只有 `key`、开发期间的格子带「值前/值后」；已是本版写法的格子一概不动。
+//     用 241 那张固定表格做样本（热敏那份没有格子，查不到这条链）。
+const v1Grid = stripContents(rawWeighImport);
+const v2Grid = structuredClone(v1Grid);
+ok(
+  "T8a 两代旧写法都折进内容模板：key → 裸串、前后缀 → 夹着取值的串、旧键一个不剩",
+  (() => {
+    const rows = (v2Grid.sections as Record<string, unknown>[]).find((sec) => sec.rows)!.rows as { cells: Record<string, unknown>[] }[];
+    const target = rows.flatMap((r) => r.cells).find((c) => typeof c.key === "string")!;
+    const picked = String(target.key);
+    target.prefix = "约 ";
+    target.suffix = " 公斤";
+    const lifted129 = liftLegacyContents(v1Grid);
+    const lifted2 = liftLegacyContents(v2Grid);
+    const cells129 = lifted129.sections.flatMap((s) => s.rows ?? []).flatMap((r) => r.cells);
+    const cells2 = lifted2.sections.flatMap((s) => s.rows ?? []).flatMap((r) => r.cells);
+    const hit = cells2.find((c) => ownKey(c) === picked);
+    return cells129.filter((c) => ownKey(c)).length >= 10 &&
+      cells129.every((c) => (ownKey(c) ? c.content === `{{${ownKey(c)}}}` : !c.content) && oldShape(c).key === undefined) &&
+      hit?.content === `约 {{${picked}}} 公斤` &&
+      cells2.every((c) => oldShape(c).prefix === undefined && oldShape(c).suffix === undefined && oldShape(c).key === undefined) &&
+      // 折完与当年那份出厂同形 → 迁移把它认成"照出厂存的"，整份换成当前版式
+      fingerprint(stripContents(lifted2)) === fingerprint(stripContents(rawWeighImport));
+  })(),
+  {
+    折前: (v1Grid.sections as Record<string, unknown>[]).flatMap((sec) => (sec.rows as { cells: Record<string, unknown>[] }[] | undefined) ?? []).flatMap((r) => r.cells).filter((c) => c.key).slice(0, 2),
+    折后: liftLegacyContents(v1Grid).sections.flatMap((s) => s.rows ?? []).flatMap((r) => r.cells).filter((c) => c.content).slice(0, 2),
+  },
+);
+// ①c 存的是开发期间那代（kv 行带前后缀）且一格没改 → 同样认成"照出厂存的"，换成当前出厂版式
+ok(
+  "T8b 开发期间那代的热敏覆盖也换成当前出厂（迁移不漏中间那一代）",
+  fingerprint(upgradeStoredContents({ weigh_order: { thermal80: asSavedForUnits(v2AcqThermal) } } as TemplateBuckets).weigh_order!.thermal80!) === fingerprint(acqFactory),
+  upgradeStoredContents({ weigh_order: { thermal80: asSavedForUnits(v2AcqThermal) } } as TemplateBuckets).weigh_order?.thermal80?.sections
+    .filter((s) => s.kind === "kv")
+    .map((s) => s.fieldContents),
+);
+// ② 站点自己动过版式（这一格改成 20 号字）→ 不背着人改版式，只按字段名把当年数据层自动带的那些串补成内容模板，
+//    票面与升级前逐字相同，不会一夜之间满纸变成裸数字。
+const tweakedUnits = stripContents(acqFactory);
+const touchedKv = tweakedUnits.sections.find((s) => s.kind === "kv")!;
+touchedKv.title = "磅单信息（自定）";
+const own = upgradeStoredContents({ weigh_order: { thermal80: asSavedForUnits(tweakedUnits) } } as TemplateBuckets).weigh_order!.thermal80!;
+ok(
+  "T8c 自己改过版式的：版式一格不动，只按字段名补回当年的单位",
+  own.sections.find((s) => s.kind === "kv")?.title === "磅单信息（自定）" &&
+    fingerprint(stripContents(own)) === fingerprint(tweakedUnits) &&
+    touchedKv.fields!.filter((k) => golden.weigh_order.fields[k] !== undefined).every((k) => {
+      const [row] = kvClusters(SCENARIOS.weigh_order, [k], ctx, own.sections.find((s) => s.kind === "kv")?.fieldContents).flatMap((c) => c.rows);
+      return typeof row?.value === "string" && row.value === golden.weigh_order.fields[k];
+    }),
+  own.sections.find((s) => s.kind === "kv")?.fieldContents,
+);
+// ③ 241 那张固定表格：照出厂存的那份换完出厂版式之后仍然一格单位都没有（补单位补到固定表格上 = 又回到投诉现场）
+const unt241 = upgradeStoredContents({ weigh_order: { dot241: asSavedForUnits(rawWeighImport) } } as TemplateBuckets).weigh_order!.dot241!;
+ok(
+  "T8d 迁移不许把单位补到固定表格上（那张纸的单位在表头里）",
+  cellsOf(unt241).every((c) => bareContent(c.content)) && unt241.sections.every((s) => !s.fieldContents && !s.columnContents),
+  cellsOf(unt241).filter((c) => !bareContent(c.content)).map((c) => c.label ?? ownKey(c)),
+);
+ok(
+  "T8e 迁移幂等：补过一次再跑，一个字节都不动（每次启动都跑也不会反复改数据）",
+  fingerprint(upgradeStoredContents(unt).weigh_order!.thermal80!) === fingerprint(unt.weigh_order!.thermal80!) &&
+    fingerprint(upgradeStoredContents({ weigh_order: { thermal80: own } }).weigh_order!.thermal80!) === fingerprint(own),
+);
+ok(
+  "T8f 迁移挂在存储版本 4 的 migrate 上，不挂在每次载入都跑的 merge 上（否则永远不许人删单位），保存时先清空白内容",
+  /STORE_VERSION = 4/.test(storeSrc) &&
+    /migrate:[\s\S]{0,900}?upgradeStoredContents\(/.test(storeSrc) &&
+    !/merge:[\s\S]{0,400}?upgradeStoredContents/.test(storeSrc) &&
+    /sanitizeContents\(/.test(storeSrc),
+  { migrate: /migrate:[\s\S]{0,900}?upgradeStoredContents/.test(storeSrc), merge: /merge:[\s\S]{0,400}?upgradeStoredContents/.test(storeSrc) },
+);
+
+/* ---------------- T''. `@字段` 只是输入框里的写法：存的一直是 {{字段}}，别添第二套机制 */
+// 用户要的是「输入 @ 选字段，底层自动换成占位符」，所以 `@` 与 `{{}}` 必须严格互转：
+// 转错一个字段，票面上就是**别的字段**的值——比没单位严重得多。三条钉住：
+//  ① 认得全：中文名与 key 都能插，目录里没有的 `@xxx`（邮箱、句子里的 @）原样留着；
+//  ② 不抢：一个字段名是另一个的前缀时（@净重 / @净重率），长的那个先试；
+//  ③ 往返一致：存出去的串再显示回输入框，与用户当初打的字一模一样。
+const weighDict = bindDict(SCENARIOS.weigh_order.fields);
+const weighLabel = (k: string) => SCENARIOS.weigh_order.fields.find((f) => f.key === k)?.label;
+ok(
+  "T9a @ 认中文名也认 key，目录里没有的原样留着（邮箱、句子里的 @ 都不该被改写）",
+  fromDisplay("@毛重 kg", weighDict) === "{{gross_weight}} kg" &&
+    fromDisplay("@gross_weight kg", weighDict) === "{{gross_weight}} kg" &&
+    fromDisplay("抄送 zhang@example.com", weighDict) === "抄送 zhang@example.com" &&
+    fromDisplay("@不存在的字段", weighDict) === "@不存在的字段" &&
+    fromDisplay("{{gross_weight}} kg", weighDict) === "{{gross_weight}} kg",
+  [fromDisplay("@毛重 kg", weighDict), fromDisplay("抄送 zhang@example.com", weighDict)],
+);
+// 真实词表里挑不出前缀套前缀的名字（下面 T9b2 钉住这件事），所以这一条只能喂一张人造词表：
+// 「按最长先试」的实现细节一旦回退成正则替换，@净重率 会被拆成「@净重 + 率」——插进去的是净重，印出来还是净重。
+const ambDict: [string, string][] = [["净重", "net_weight"], ["净重率", "net_rate"]];
+ok(
+  "T9b 一个字段名是另一个的前缀时长的那个先试（@净重率 不被 @净重 抢走前半截）",
+  fromDisplay("@净重率", ambDict) === "{{net_rate}}" && fromDisplay("@净重", ambDict) === "{{net_weight}}" &&
+    fromDisplay("约@净重率公斤", ambDict) === "约{{net_rate}}公斤",
+  [fromDisplay("@净重率", ambDict), fromDisplay("约@净重率公斤", ambDict)],
+);
+// 词表里确实有前缀套前缀的名字（「毛重」与「毛重时间」、「应付」与「应付大写」），所以这条查的是
+// 插完之后绑的是不是**打字那一串**对应的字段：整名打完必须命中它自己，不能被长的或短的抢走。
+ok(
+  "T9b2 真实字段表里每个 @字段名 都命中自己（毛重 ≠ 毛重时间，应付 ≠ 应付大写）",
+  scenarioKeys.every((s) => {
+    const dict = bindDict(SCENARIOS[s].fields);
+    return SCENARIOS[s].fields.every((f) => fromDisplay(`@${f.label}`, dict) === `{{${f.key}}}` &&
+      fromDisplay(`@${f.label} kg`, dict) === `{{${f.key}}} kg`);
+  }),
+  scenarioKeys.map((s) => {
+    const dict = bindDict(SCENARIOS[s].fields);
+    return SCENARIOS[s].fields.filter((f) => fromDisplay(`@${f.label}`, dict) !== `{{${f.key}}}`).map((f) => [f.label, fromDisplay(`@${f.label}`, dict)]);
+  }).filter((x) => x.length),
+);
+ok(
+  "T9c 存出去的串显示回输入框与打的字一致（来回一次不漂移），目录里没有的旧 key 露出 {{}} 而不是被吞成文字",
+  (() => {
+    const typed = `约@计价净重公斤（@品种）`;
+    const stored = fromDisplay(typed, weighDict);
+    return toDisplay(stored, weighLabel) === typed &&
+      toDisplay("{{no_such_key}} kg", weighLabel) === "{{no_such_key}} kg" &&
+      toDisplay(undefined, weighLabel) === "" &&
+      bindingsOf("{{a}} 与 {{ b }} 与 {{a}}").join(",") === "a,b";
+  })(),
+  toDisplay(fromDisplay("约@计价净重公斤（@品种）", weighDict), weighLabel),
+);
+// `@` 只是写法，落盘与渲染认的仍是那一个 `{{字段}}`：编辑器里打的字过一遍存储链路，回来还是那串占位符。
+ok(
+  "T9d 编辑器里 @毛重 kg 存成 {{gross_weight}} kg，导出导入原样，未知字段照样被绑不上清单挑出来",
+  (() => {
+    const t = structuredClone(acqThermal);
+    const typed = fromDisplay("@毛重 kg（@品种）", weighDict);
+    t.sections = t.sections.map((sec) => (sec.kind === "kv" ? { ...sec, fieldContents: { ...sec.fieldContents, gross_weight: typed } } : sec));
+    const back = roundTrip(t).sections.find((s) => s.kind === "kv")?.fieldContents?.gross_weight;
+    return typed === "{{gross_weight}} kg（{{variety_name}}）" && back === typed && unavailableTemplateBindings(t).length === 0 &&
+      unavailableTemplateBindings({ ...t, sections: [{ kind: "kv", fields: ["gross_weight"], fieldContents: { gross_weight: "{{no_such}}" } }] } as unknown as ReceiptTemplate).join() === "no_such";
+  })(),
+);
+
+/* ---------------- T9e/T9f. 清单选中那一下：换掉整截 @xxx，不是在 @ 后面再插一个 @ */
+// start 少算一格时框里看着仍是「@毛重 kg」、票面却印成「@@毛重 kg」，而且落盘的是认不出的
+// `{{@gross_weight}}`——只有真打一遍键才露得出来，所以这里把下标口径本身钉死。
+ok(
+  "T9e 选中一项：正在写的 @xxx 整截换成 @中文名，前后写好的字原样留着，绝不多出第二个 @",
+  insertMention("@毛", 2, "毛重时间").text === "@毛重时间" && insertMention("@毛", 2, "毛重时间").caret === 5 &&
+    insertMention("约@毛", 3, "毛重").text === "约@毛重" && insertMention("约@毛", 3, "毛重").caret === 4 &&
+    insertMention("@毛 kg", 2, "毛重").text === "@毛重 kg" && insertMention("@毛 kg", 2, "毛重").caret === 3 &&
+    insertMention("约@毛 公斤", 3, "毛重").text === "约@毛重 公斤",
+  [insertMention("@毛", 2, "毛重时间"), insertMention("@毛 kg", 2, "毛重")],
+);
+ok(
+  "T9f mentionAt 的 start 就是 @ 的下标；邮箱里那截不算 token（选中也不动它）",
+  mentionAt("@毛", 2)?.start === 0 && mentionAt("约@毛", 3)?.start === 1 && mentionAt("@毛重", 3)?.start === 0 &&
+    mentionAt("@毛重 kg", 6) === null && mentionAt("抄送 zhang@ma", 12) === null &&
+    insertMention("抄送 zhang@ma", 12, "毛重").text === "抄送 zhang@ma" &&
+    fromDisplay(insertMention("@毛 kg", 2, "毛重").text, weighDict) === "{{gross_weight}} kg",
+  [mentionAt("约@毛", 3), mentionAt("抄送 zhang@ma", 12)],
+);
+
+/* ---------------- T10. 框里的 @字段 是一整块：与固定文字分得开、进不到中间、删就是一整块 */
+// 「值」那一格里两种东西必须一眼分得开，也要在编辑时就不是同一种东西：固定文字照常打，绑哪个字段
+// 是一颗整块。拆块（displaySegments）、把框里的字合成块（parseDisplay）、两侧光标互算（mapCaret）
+// 都在 content.ts，编辑器只画不判——判据写两份的话，改一处绑定语法就会让某一边偷偷漏出半截名字。
+const weighFields = SCENARIOS.weigh_order.fields;
+const blockSegs = displaySegments("约{{net_weight}}公斤", weighFields);
+ok(
+  "T10a 拆块：前后是普通文字、中间那一块认得出是哪个字段，显示串与 toDisplay 逐字相同",
+  blockSegs.length === 3 && blockSegs[0].kind === "text" && blockSegs[0].text === "约" &&
+    blockSegs[1].kind === "bind" && blockSegs[1].key === "net_weight" && blockSegs[1].known === true &&
+    blockSegs[2].kind === "text" && blockSegs[2].text === "公斤" &&
+    segmentsToDisplay(blockSegs) === toDisplay("约{{net_weight}}公斤", weighLabel) &&
+    segmentDisplay(blockSegs[1]) === "@净重",
+  blockSegs,
+);
+ok(
+  "T10b 认不出的旧 key 也成块，但露出 {{key}} 而不是被吞成中文名——票面会原样印它，得让人看见",
+  JSON.stringify(displaySegments("{{legacy_box}} 元", weighFields)) ===
+    JSON.stringify([{ kind: "bind", key: "legacy_box", label: "legacy_box", known: false }, { kind: "text", text: " 元" }]) &&
+    segmentsToDisplay(displaySegments("{{legacy_box}} 元", weighFields)) === "{{legacy_box}} 元",
+  displaySegments("{{legacy_box}} 元", weighFields),
+);
+// 三条来源合成同一种东西：清单选的块、手打的 @中文名、手写的 {{key}}。哪一路漏了都会出现「框里看着
+// 一样、票面印出来的不一样」，而落盘串是唯一真值，所以这里两头都核。
+ok(
+  "T10c 框里的字合成块：手打的 @中文名 与手写的 {{key}} 都成整块，落盘串与当年 fromDisplay 逐字相同",
+  parseDisplay("约@净重公斤", weighFields).stored === "约{{net_weight}}公斤" &&
+    JSON.stringify(parseDisplay("约@净重公斤", weighFields).segs) === JSON.stringify(blockSegs) &&
+    parseDisplay("{{unit}} 元", weighFields).stored === "{{unit}} 元" &&
+    parseDisplay("{{unit}} 元", weighFields).segs.length === 2 &&
+    parseDisplay("约@净 公斤", weighFields).stored === "约@净 公斤" &&
+    parseDisplay("约@净 公斤", weighFields).segs.every((s) => s.kind === "text") &&
+    parseDisplay("抄送 a@b.com", weighFields).stored === "抄送 a@b.com",
+  [parseDisplay("约@净重公斤", weighFields), parseDisplay("约@净 公斤", weighFields)],
+);
+// 块中间的落点必须夹到块的某一侧：光标掉进 `{{` 与 `}}` 之间，再打一个字就把占位符劈成两半，
+// 那一格从此既不取值也不印文字，而且票面上看着只是"少了个数字"。
+ok(
+  "T10d 光标两侧互算：落盘 14 个字的占位符在框里只占 3 格，块内部没有可落脚的位置",
+  mapCaret(blockSegs, "display", "stored", 1) === 1 &&
+    mapCaret(blockSegs, "display", "stored", 2) === 1 &&
+    mapCaret(blockSegs, "display", "stored", 3) === 1 &&
+    mapCaret(blockSegs, "display", "stored", 4) === 15 &&
+    mapCaret(blockSegs, "display", "stored", 6) === 17 &&
+    mapCaret(blockSegs, "stored", "display", 15) === 4 &&
+    mapCaret(blockSegs, "stored", "display", 8) === 1 &&
+    mapCaret(blockSegs, "stored", "display", 17) === 6,
+  [2, 3, 4].map((n) => [n, mapCaret(blockSegs, "display", "stored", n)]),
+);
+ok(
+  "T10e 防呆只挑真会印歪的：没选完的 @、没闭合的 {{；正常绑定和邮箱都不报",
+  suspiciousParts("{{net_weight}} 元").length === 0 &&
+    JSON.stringify(suspiciousParts("约@ 公斤")) === JSON.stringify(["@"]) &&
+    JSON.stringify(suspiciousParts("{{unit 元")) === JSON.stringify(["{{"]) &&
+    JSON.stringify(suspiciousParts("单位 元}}")) === JSON.stringify(["}}"]) &&
+    suspiciousParts("抄送 a@b.com").length === 0 &&
+    JSON.stringify(suspiciousParts("签字 @张三")) === JSON.stringify(["@张三"]),
+  ["约@ 公斤", "{{unit 元", "抄送 a@b.com"].map((s) => [s, suspiciousParts(s)]),
+);
+const chipCss = readFileSync("src/App.css", "utf8");
+ok(
+  "T10f 块在框里画成 contenteditable=false 的整块并有独立样式（进不到中间，也与固定文字一眼分得开）",
+  /contentEditable = "false"/.test(editorUnitSrc) && /dataset\.bind/.test(editorUnitSrc) &&
+    /receipt-token/.test(editorUnitSrc) && /\.receipt-token \{/.test(chipCss) &&
+    /\.receipt-token\[data-unknown\]/.test(chipCss) &&
+    /\.receipt-content-input\[data-placeholder\]:empty::before/.test(chipCss),
+  { 样式: (chipCss.match(/receipt-token|receipt-content-input/g) ?? []).length },
+);
+ok(
+  "T10g 那一格的标题就叫「值」（用户要的口径），旧说法「这一格印什么」不再出现在面板上",
+  !/这一格印什么/.test(editorUnitSrc) && /上限同值|MAX_CONTENT_CHARS/.test(editorUnitSrc) &&
+    /export const MAX_CONTENT_CHARS = 80/.test(readFileSync("src/components/print/receipt/template-json.ts", "utf8")),
+  { 上限: (editorUnitSrc.match(/MAX_CONTENT_CHARS/g) ?? []).length },
+);
+ok(
+  "T10h 重画按 DOM 现况判定，选中态只改属性：每敲一个字就重建节点会把刚打的空格吞掉（落盘少个空格），点块时焦点一跑清单就被自己关掉",
+  /domSignature\(root\)/.test(editorUnitSrc) && !/dataset\.sig/.test(editorUnitSrc) &&
+    /function markPick|const markPick/.test(editorUnitSrc) &&
+    /boxRef\.current\?\.contains\(e\.relatedTarget\)/.test(editorUnitSrc) &&
+    (editorUnitSrc.match(/paintEditor\(/g) ?? []).length === 3,
+  { 重画处: (editorUnitSrc.match(/paintEditor\(/g) ?? []).length },
+);
+ok(
+  "T10i 清单那几枚键的开合只认 keydown：keyup 再按光标算一次会把刚收起的清单弹回来（回车选完、Esc 收起都不生效）",
+  /listKey\.current = true/.test(editorUnitSrc) && /if \(listKey\.current\)/.test(editorUnitSrc) &&
+    !/open && \["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"\]\.includes\(e\.key\)\)\s*return/.test(editorUnitSrc),
+  { 交接: (editorUnitSrc.match(/listKey/g) ?? []).length },
 );
 
 /* ---------------- U. 原料称重结算单的紧凑版式（行距收住，省下来的高度还给字号） */
@@ -1060,24 +1601,24 @@ const detailCells = (detailSec?.rows ?? []).flatMap((r) => r.cells);
 ok(
   "U1 每一格都写死行距 1.3、明细表内边距收到 2px（漏一格那一行就退回 1.6，行高地板又起来）",
   rawWeighCells.every((c) => c.lineHeight === 1.3) && detailCells.every((c) => c.padding === 2),
-  rawWeighCells.filter((c) => c.lineHeight !== 1.3).map((c) => c.label || c.key),
+  rawWeighCells.filter((c) => c.lineHeight !== 1.3).map((c) => c.label || ownKey(c)),
 );
 const bigKeys = ["settlement_weight", "payable_amount"];
 ok(
   "U2 省下来的高度确实花在字号上：明细表标签 14px、取值 16px、结算重量与金额 18px，编号行与提示行 14px",
-  detailCells.every((c) => c.fontSize === (c.key ? (bigKeys.includes(c.key) ? 18 : 16) : 14)) &&
+  detailCells.every((c) => { const k = ownKey(c); return c.fontSize === (k ? (bigKeys.includes(k) ? 18 : 16) : 14); }) &&
     rawWeighCells.filter((c) => !detailCells.includes(c)).every((c) => c.fontSize === 14),
-  [...detailCells.map((c) => [c.key ?? c.label, c.fontSize]), ...rawWeighCells.filter((c) => !detailCells.includes(c)).map((c) => [c.label ?? c.key, c.fontSize])],
+  [...detailCells.map((c) => [ownKey(c) ?? c.label, c.fontSize]), ...rawWeighCells.filter((c) => !detailCells.includes(c)).map((c) => [c.label ?? ownKey(c), c.fontSize])],
 );
-// 「结算重量（kg）」这一格在 14px 下要 102px，「单价（元/kg）」的值「2.86 元/公斤」要 116px，
+// 「结算重量（kg）」这一格在 14px 下要 102px，「单价」那列的表头「单价（元/kg）」比取值宽得多，
 // 「王强（磅员）」要 100px——列宽按这三处最紧的格重排过（宽裕的车号、扣重值各让出 2 份）。总和仍是 100 份，S9 那条行宽规矩没被撬动。
+// 1.3.0 把单价的取值从「2.86 元/公斤」变成裸「2.86」，最紧的那处仍是表头那一格，所以列宽一个没动。
 ok(
   "U3 明细表列宽跟着新字号重排过，且仍是 100 份",
   JSON.stringify(detailSec?.colWidths) === JSON.stringify([14, 11, 13, 14, 13, 13, 11, 11]) &&
     (detailSec?.colWidths ?? []).reduce((a, b) => a + b, 0) === 100,
   detailSec?.colWidths,
 );
-const renderSrc = readFileSync("src/components/print/receipt/render.tsx", "utf8");
 ok(
   "U4 渲染侧真的按格子行距走：写了行距就不再叠取值格那条 leading-[1.35]（两处任一漏掉，这版式就是个摆设）",
   /lineHeight: lh/.test(renderSrc) && /\$\{lh \? "" : "leading-\[1\.35\]"\}/.test(renderSrc),
@@ -1163,7 +1704,6 @@ ok(
 // 存下来但一格没动的（按版式指纹判，不看名字与存盘时刻）自动换成新版式；真动过的不背着人改，给一键提示。
 const oldRawWeigh = JSON.parse(readFileSync("docs/templates/历史版式/原料称重结算单-241针式-1.2.8.json", "utf8")).template as ReceiptTemplate;
 const newRawWeigh = presetsFor("weigh_order", "dot241").find((p) => p.name === oldRawWeigh.name)!;
-const cellsOf = (t: ReceiptTemplate) => t.sections.flatMap((s) => (s.kind === "grid" ? (s.rows ?? []).flatMap((r) => r.cells) : []));
 /** 存盘形状：编辑器保存时会盖 updatedAt、区块 id 是载入时现生成的随机值，名字还可能被站点改过 */
 function asSaved(t: ReceiptTemplate, renamed?: string): ReceiptTemplate {
   const clone = structuredClone(t);
@@ -1194,7 +1734,7 @@ ok(
   v2.custom.weigh_order?.dot241?.name,
 );
 const tweaked = asSaved(oldRawWeigh);
-const tweakedTarget = cellsOf(tweaked).find((c) => c.key === "settlement_weight")!;
+const tweakedTarget = cellsOf(tweaked).find((c) => cellKey(c) === "settlement_weight")!;
 tweakedTarget.fontSize = 20;
 const v3 = refreshUntouchedOverrides({ weigh_order: { dot241: tweaked } } as TemplateBuckets);
 ok("V3 真动过一格的原样保留，一个字节都不动", v3.refreshed.length === 0 && v3.custom.weigh_order!.dot241 === tweaked);
@@ -1217,11 +1757,14 @@ ok(
   refreshHintKey(oldRawWeigh) !== refreshHintKey(newRawWeigh),
 );
 // storeSrc 在 R 段已经读过一次 store.ts，这里直接复用
+// 单位搬家那次顺手把这条口径也钉牢了：`refreshUntouchedOverrides` 既挂在每次载入都跑的 merge 上
+// （将来往登记表加改版记录不必记得 bump 存储版本），也挂在 migrate 里、且排在 `upgradeStoredContents` 之前
+// （补完单位就再也不会撞上"照出厂存过"那条指纹，顺序倒了等于白刷）。
 ok(
-  "V8 刷新挂在每次载入存储都跑的 merge 上，不是只在版本变化时跑的 migrate（将来改版不必记得 bump 版本）",
+  "V8 认领旧出厂版式挂在每次载入都跑的 merge 上；migrate 里也在，且跑在补单位之前",
   /merge:[\s\S]{0,400}?refreshUntouchedOverrides\(state\.custom/.test(storeSrc) &&
-    !/migrate:[\s\S]{0,300}?refreshUntouchedOverrides/.test(storeSrc),
-  { merge: /refreshUntouchedOverrides/.test(storeSrc), migrate段: /migrate:[\s\S]{0,300}?refreshUntouchedOverrides/.test(storeSrc) },
+    /migrate:[\s\S]{0,900}?refreshUntouchedOverrides\(migrateCustom[\s\S]{0,300}?upgradeStoredContents/.test(storeSrc),
+  { merge: /refreshUntouchedOverrides/.test(storeSrc), migrate段: /migrate:[\s\S]{0,900}?refreshUntouchedOverrides/.test(storeSrc) },
 );
 ok(
   "V9 编辑器那条提示两个按钮都接上了：换成新版式走的是与「载入预设…」同一条覆盖路径，保留我这版有落盘",
@@ -1230,6 +1773,203 @@ ok(
     /writeRefreshDismissal\(refreshHintKey\(freshLayout\)\)/.test(editorSrc) &&
     /换成新版式/.test(editorSrc) &&
     /保留我这版/.test(editorSrc),
+);
+
+/* ---------------- W. 预览里的纸边（内容比这一张纸长时，白纸不能一路画下去） */
+
+const appCssSrc = readFileSync("src/App.css", "utf8");
+const sheetEdgeCss = appCssSrc.match(/\.receipt-sheet-edge\s*\{[^}]*\}/)?.[0] ?? "";
+const previewCallerSrc = previewSrc; // R11 读过的那个文件就是打印弹窗，这里只是给下面的语义起个名字
+ok(
+  "W1 纸边落在真实纸高上：托架按 sheetMm 换算像素定位，卷纸（null）算不出纸边",
+  /sheetMm == null \? 0 : mmToPx\(sheetMm\)/.test(renderSrc) && /className="receipt-sheet-edge" style=\{\{ top: `\$\{sheetPx\}px` \}\}/.test(renderSrc),
+  renderSrc.match(/sheetMm == null[^;]*|receipt-sheet-edge[^\n]*/g),
+);
+ok(
+  "W2 只标不裁：盖层吃不到指针、也不给纸面加 overflow（藏起来就没法调超出去的那几行）",
+  /pointer-events: none/.test(sheetEdgeCss) && /bottom: 0/.test(sheetEdgeCss) && !/overflow: hidden/.test(sheetEdgeCss) && !/\.receipt-fit[^-][^{]*\{[^}]*overflow: hidden/.test(appCssSrc),
+  sheetEdgeCss.trim() || "App.css 里找不到 .receipt-sheet-edge 规则",
+);
+// 托架测的是纸盒自身高度：一旦有人把它换成 getBoundingClientRect，zoom 之下的读数就跟着缩放走，
+// 和按 mm 算的 sheetPx 就不是同一把尺子了
+ok("W3 量高度用的是布局像素（offsetHeight），不随显示比例缩放", /fitRef\.current[\s\S]{0,200}?box\.offsetHeight/.test(renderSrc));
+ok(
+  "W4 两个入口都接上了纸边：编辑器与打印弹窗谁漏一个，那一处就仍旧不截断",
+  (editorSrc.match(/<PaperFrame[\s\S]*?>/)?.[0] ?? "").includes("sheetMm=") &&
+    (previewCallerSrc.match(/<PaperFrame[\s\S]*?>/)?.[0] ?? "").includes("sheetMm=") &&
+    /overflowTip=\{[\s\S]{0,220}?请减少行[\s\S]{0,60}?请减少行/.test(editorSrc),
+  { 编辑器: (editorSrc.match(/<PaperFrame[\s\S]*?>/)?.[0] ?? "").includes("sheetMm="), 弹窗: (previewCallerSrc.match(/<PaperFrame[\s\S]*?>/)?.[0] ?? "").includes("sheetMm=") },
+);
+ok("W5 热敏卷纸永远不画纸边（纸型表里那两档本来就没有纸高）", (["thermal58", "thermal80"] as const).every((p) => PAPER_SPEC[p].heightMm == null && effectivePaperSpec(p, "half").heightMm == null));
+// 打印通道搬走的是 #print-root 那一块纸；盖层是托架里它的兄弟节点。挪进 ReceiptDocument 就会被
+// 一起搬进打印文档，纸上多出一条谁都没要的虚线——所以这条按源码位置钉住，不接受"看着没问题"
+ok(
+  "W6 纸边进不了打印通道：盖层只由托架渲染（在 #print-root 之外），两个入口克隆的仍是那块纸",
+  renderSrc.indexOf("receipt-sheet-edge") > renderSrc.indexOf("export const MAX_FIT") &&
+    (renderSrc.match(/receipt-sheet-edge/g)?.length ?? 0) === 1 &&
+    /getElementById\("print-root"\)/.test(previewCallerSrc) &&
+    /getElementById\("print-root"\)/.test(editorSrc),
+  renderSrc.match(/receipt-sheet-edge/g),
+);
+
+/* ---------------- X. 预览里直接拖格线改列宽 */
+
+const printBaseSrc = readFileSync("src/components/print/printPage.ts", "utf8");
+ok(
+  "X1 拖第 edge 条线只在这一对相邻列之间搬份数：总份数不变、左右邻列一个字节都不动",
+  (() => {
+    const got = dragColWidths([1, 1, 1, 1], 1, 0.1);
+    return got[0] === 1 && got[3] === 1 && Math.abs(got.reduce((a, b) => a + b, 0) - 4) < 0.002;
+  })(),
+  dragColWidths([1, 1, 1, 1], 1, 0.1),
+);
+// 位移换算成"占整张表宽的比例"而不是像素减份数：预览整张纸被 zoom 缩过，比值才与显示比例无关
+ok(
+  "X2 拖 1/4 张表宽 = 左列多 total/4 份（这里 total=6，所以 2 份变 3.5 份，与显示缩放无关）",
+  (() => {
+    const got = dragColWidths([2, 2, 1, 1], 0, 0.25);
+    return Math.abs(got[0] - 3.5) < 0.002 && Math.abs(got[1] - 0.5) < 0.002;
+  })(),
+  dragColWidths([2, 2, 1, 1], 0, 0.25),
+);
+ok(
+  "X3 往任一侧拖到底都不把一列拖没：两列各自封在 0.2 份以上，和仍是原来那两份",
+  JSON.stringify(dragColWidths([1, 1], 0, -9)) === JSON.stringify([0.2, 1.8]) && JSON.stringify(dragColWidths([1, 1], 0, 9)) === JSON.stringify([1.8, 0.2]),
+  { 拖到左: dragColWidths([1, 1], 0, -9), 拖到右: dragColWidths([1, 1], 0, 9) },
+);
+ok(
+  "X4 最右那条线（纸边）与越界下标原样返回：写不出 undefined 权重，也就不会把 colgroup 撑歪",
+  JSON.stringify(dragColWidths([1, 1, 1], 2, 0.3)) === JSON.stringify([1, 1, 1]) && JSON.stringify(dragColWidths([1, 1, 1], -1, 0.3)) === JSON.stringify([1, 1, 1]),
+);
+ok(
+  "X5 拖拽柄只在编辑器给了回写口时才出现，最右一列不给，纸面也只在有柄时才加 relative（打印弹窗那张纸一个字节不变）",
+  /const edge = onColWidths && at \? colEdgeAtRight/.test(renderSrc) &&
+    /edge != null \? "relative" : ""/.test(renderSrc) &&
+    (renderSrc.match(/receipt-col-resizer/g)?.length ?? 0) === 1,
+  renderSrc.match(/const edge = [^\n]*|receipt-col-resizer/g),
+);
+ok(
+  "X6 按下即拖（无长按、无位移阈值），但拖完这一下不顺手选中格子",
+  /onPointerDown=\{\(e\) => beginDrag\(e, edge\)\}/.test(renderSrc) &&
+    /onClick=\{\(e\) => e\.stopPropagation\(\)\}/.test(renderSrc) &&
+    !/Math\.abs\(e\.clientX - /.test(renderSrc),
+  renderSrc.match(/onPointerDown=[^\n]*|onClick=[^\n]*/g),
+);
+// 拖拽柄在 #print-root 之内（它必须长在格子上才拖得准），所以靠 printPage 的基础样式在量高度之前就藏掉
+ok(
+  "X7 拖拽柄进不了纸：printPage 基础样式里 display:none，和占位行同一处口径",
+  /\.receipt-col-resizer \{ display: none !important; \}/.test(printBaseSrc),
+  printBaseSrc.match(/\.receipt-[a-z-]+ \{ display: none[^}]*\}/g),
+);
+ok(
+  "X8 编辑器把回写接到 updateSection 的 colWidths 上（拖完改的是那一段表格，不是整张模板）",
+  /onColWidths=\{\(id, w\) => updateSection\(id, \{ colWidths: w \}\)\}/.test(editorSrc) && !/onColWidths/.test(previewCallerSrc),
+  { 编辑器: /onColWidths=/.test(editorSrc), 弹窗里出现: /onColWidths/.test(previewCallerSrc) },
+);
+
+// 用户实测报的那一条：拖这条线，动的却是后面那一列。柄与线只差一个下标，所以拿真出厂版式逐格打：
+// 每一格的右边线必须落在「本格最后一列」与「下一列」之间，而且拖它只有这一对的份数变。
+// 合并格（width>1）是这条规则最容易露馅的地方，出厂固定表格里就有跨列格。
+const x9Grids = factoryTemplates.flatMap((t) => t.sections.filter((s) => s.kind === "grid").map((s) => [`${t.name}/${t.paper}`, s] as const));
+const x9Drift: string[] = [];
+let x9Merged = 0;
+for (const [who, sec] of x9Grids) {
+  const layout = placeGridCells(sec.rows ?? []);
+  const base = Array.from({ length: layout.width }, () => 1);
+  for (const cell of layout.cells) {
+    const edge = colEdgeAtRight(cell.col, cell.width, layout.width);
+    if (edge === undefined) continue;
+    if (cell.width > 1) x9Merged++;
+    if (edge !== cell.col + cell.width - 1) x9Drift.push(`${who} 线错位 @行${cell.row}列${cell.col}宽${cell.width} → edge=${edge}`);
+    const changed = dragColWidths(base, edge, 0.1).map((w, i) => (w === base[i] ? -1 : i)).filter((i) => i >= 0);
+    if (changed.join() !== [edge, edge + 1].join()) x9Drift.push(`${who} @行${cell.row}列${cell.col}宽${cell.width} 拖 edge=${edge} 却动了列 ${changed.join("/")}`);
+  }
+}
+ok(
+  "X9 拖柄落在格子右边那条线上（本格最后一列与下一列之间），跨列格也算对；写成 col+width 就是拖这条线动后面那列",
+  x9Grids.length > 0 &&
+    x9Merged > 0 &&
+    x9Drift.length === 0 &&
+    colEdgeAtRight(0, 2, 4) === 1 &&
+    colEdgeAtRight(0, 4, 4) === undefined &&
+    /const edge = onColWidths && at \? colEdgeAtRight\(at\.col, at\.width, cols\)/.test(renderSrc),
+  { 固定表格数: x9Grids.length, 跨列格: x9Merged, 越界样例: colEdgeAtRight(0, 4, 4), 偏差: x9Drift.slice(0, 8) },
+);
+
+/* ---------------------------------------------------------------- 票面字体（F 段） */
+// 字体这一维只有一个真值来源：`types.ts::FONT_LABEL`（中文名给编辑器、代号给存储与分享 JSON、
+// 字体栈给渲染器）。第二份清单一旦出现，就是「下拉里有、导出去认不出」或「栈里有、选不到」那一类
+// 只在现场出纸时才暴露的分叉。
+const templateJsonSrc = readFileSync("src/components/print/receipt/template-json.ts", "utf8");
+const queuePrintSrc = readFileSync("src-tauri/src/queue_print.rs", "utf8");
+ok(
+  "F1 字体只有一张表：编辑器选项与分享 JSON 的取值范围都由 FONT_LABEL 推出，渲染器里不再留第二串宋体",
+  /options=\{\(Object\.keys\(FONT_LABEL\)/.test(editorUnitSrc) &&
+    /font: z\.enum\(Object\.keys\(FONT_LABEL\)/.test(templateJsonSrc) &&
+    !/SimSun/.test(renderSrc) &&
+    /fontStack\(template\.font\)/.test(renderSrc),
+  { 编辑器列了硬编码字体: /"(微软雅黑|黑体|仿宋|楷体)"/.test(editorUnitSrc), 渲染器仍写死: /SimSun/.test(renderSrc) },
+);
+ok(
+  "F2 缺省与兜底都不许换字：不填=出厂那串宋体，填了个认不出的代号也回宋体（回 undefined 会让票面掉进界面默认雅黑，等于悄悄改版）",
+    fontStack().fontFamily === '"SimSun", "宋体", "NSimSun", serif' &&
+    fontStack("song").fontFamily === fontStack().fontFamily &&
+    fontStack("华文中宋" as never).fontFamily === fontStack().fontFamily &&
+    (Object.keys(FONT_LABEL) as (keyof typeof FONT_LABEL)[]).every((k) => /^"[A-Za-z ]+", /.test(fontStack(k).fontFamily)),
+  { 缺省: fontStack().fontFamily, 乱填: fontStack("华文中宋" as never).fontFamily },
+);
+{
+  // 真跑一遍导出→导入：字体这一项在分享文件里必须活着回来，不带这一项的老文件必须仍是「没填」
+  const base = defaultTemplate("weigh_order", "A4");
+  const roundTrip = parseTemplateJson(serializeTemplateJson({ ...base, font: "yahei" })).font;
+  const untouched = parseTemplateJson(serializeTemplateJson(base)).font;
+  ok(
+    "F3 分享 JSON 往返带着字体走：导出设了微软雅黑再导进来还是微软雅黑；没填过的照旧没填（不许被补成默认值以外的东西）",
+    roundTrip === "yahei" && untouched === undefined,
+    { 往返: roundTrip, 未填: String(untouched) },
+  );
+}
+ok(
+  "F4 通道口径不许半接：热敏（ESC/POS）与 GDI 队列机都不读这一项——机头字库和宋体位图是硬件定的。所以 ESC/POS 与 Rust 那侧必须干净，编辑器说明必须写明只管预览与窗口打印",
+  !/template\.font|fontStack/.test(escposSrc) &&
+    !/font_stack|yahei/i.test(queuePrintSrc) &&
+    /to_nul_wide\("宋体"\)/.test(queuePrintSrc) &&
+    /热敏小票机打的是机头自带字库/.test(editorUnitSrc) &&
+    /只管 A4 \/ 241 的预览与出纸/.test(editorUnitSrc),
+  { escpos读了字体: /template\.font/.test(escposSrc), Rust里出现别的字面: /yahei/i.test(queuePrintSrc) },
+);
+
+const f5Base = defaultTemplate("weigh_order", "A4");
+ok(
+  "F5 存盘侧不吃字体：落盘前唯一的改写是 sanitizeContents，它必须原样带着 font（丢了就是「屏上换了、下次打开又回宋体」）",
+  sanitizeContents({ ...f5Base, font: "yahei" }).font === "yahei" &&
+    normalizeTemplate({ ...f5Base, font: "yahei" }).font === "yahei",
+  { 存盘: sanitizeContents({ ...f5Base, font: "yahei" }).font, 取用: normalizeTemplate({ ...f5Base, font: "yahei" }).font },
+);
+{
+  // 只改字体也算「这一格我动过」：版式指纹必须认这一项，否则下次预设刷新会把它悄悄换回出厂那份
+  const f6Presets = presetsFor("weigh_order", "dot241");
+  const f6Preset = f6Presets.find((p) => p.name.includes("原料称重结算单")) ?? f6Presets[1];
+  const f6Untouched = matchPreset(f6Preset, f6Presets);
+  const f6FontOnly = matchPreset({ ...f6Preset, font: "yahei" as const }, f6Presets);
+  ok(
+    "F6 字体进版式指纹：原样撞预设（能被静默升级），只改字体就不撞（预设再改版也不许把人家选的字体换回去）",
+    f6Untouched >= 0 && f6FontOnly === -1 && fingerprint(f6Preset) !== fingerprint({ ...f6Preset, font: "yahei" }),
+    { 原样撞第几项: f6Untouched, 只改字体撞第几项: f6FontOnly },
+  );
+}
+ok(
+  "F7 宋体加粗那句提示挂在字体上：勾了加粗且当前是宋体（含没填）才出现，且字体得真从整张模板传到手格面板——漏传这一项 font 恒为 undefined，那句提示就变成永远在说宋体",
+  /\{!!current\.bold && \(font \?\? "song"\) === "song" &&/.test(editorUnitSrc) &&
+    /宋体是合成粗体/.test(editorUnitSrc) &&
+    /「票面字体」换成黑体/.test(editorUnitSrc) &&
+    /font=\{draft\.font\}/.test(editorUnitSrc) &&
+    /<GridEditor[^>]*font=\{font\}/.test(editorUnitSrc),
+  {
+    有判据: /\(font \?\? "song"\) === "song"/.test(editorUnitSrc),
+    有文案: /宋体是合成粗体/.test(editorUnitSrc),
+    传了字体: /font=\{draft\.font\}/.test(editorUnitSrc),
+  },
 );
 
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 条不通过`);

@@ -11,7 +11,8 @@
  * 除本文件外，任何组件与页面都不允许出现 `/10`、`*100` 之类的散落换算。
  */
 
-const EMPTY = "—";
+/** 取不到数据时票面与界面统一的占位符（打印版式靠它判断「这一格没值，别补单位」） */
+export const EMPTY = "—";
 
 function group(n: number, digits: number): string {
   return n.toLocaleString("zh-CN", {
@@ -119,10 +120,10 @@ export function fromPercent(pct: number | string): number {
   return Math.round(n * 100);
 }
 
-/** g/L 直接展示 */
-export function density(gL: number | null | undefined): string {
+/** g/L 直接展示；`withUnit=false` 只给数字（票面单位写在表头/格子后缀里时） */
+export function density(gL: number | null | undefined, withUnit = true): string {
   if (nil(gL)) return EMPTY;
-  return `${group(gL, 0)} g/L`;
+  return `${group(gL, 0)}${withUnit ? " g/L" : ""}`;
 }
 
 /* ------------------------------------------------------------------ 大写金额 */

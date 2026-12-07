@@ -13,18 +13,17 @@
  * 页面几何（纸宽 mm、页边距 mm）只写在这里，打印通道（`../printPage.ts`）直接把这块 DOM
  * 克隆进打印文档，因此屏幕与纸张是同一份排版，不存在"预览一套、打印一套"。
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { PaperKind } from "@/lib/constants";
 import { getSpec } from "./scenarios";
-import { placeGridCells, type GridPosition } from "./grid-layout";
-import { PAPER_SPEC, defaultLayout, isRollPaper, mmToPx, type ReceiptLayout } from "./paper";
+import { colEdgeAtRight, dragColWidths, placeGridCells, type GridPosition } from "./grid-layout";
+import { PAPER_SPEC, MM_TO_PX, defaultLayout, isRollPaper, mmToPx, type ReceiptLayout } from "./paper";
 import { QrGraphic } from "./QrGraphic";
 import { BarcodeGraphic } from "./BarcodeGraphic";
 import { measureCode128 } from "./code128";
 import { printableDots, scaleOf } from "./code-size";
-import { BLOCK_LABEL, gridValueLines, type CodeStyle, type FieldKind, type ReceiptContext, type ReceiptScenario, type ReceiptSection, type ReceiptTemplate, type ScenarioSpec } from "./types";
-
-const SONG = { fontFamily: '"SimSun", "宋体", "NSimSun", serif' } as const;
+import { BLOCK_LABEL, fontStack, gridValueLines, isValueCell, type CodeStyle, type FieldKind, type ReceiptContext, type ReceiptScenario, type ReceiptSection, type ReceiptTemplate, type ScenarioSpec } from "./types";
+import { fillContent, hasContent, primaryBinding, renderContent } from "./content";
 
 interface EditorSelection {
   sectionId?: string;
@@ -108,9 +107,28 @@ function asPlainText(v: unknown): string {
   return "";
 }
 
-/** 只做 {{key}} 替换、返回字符串（二维码载荷要的是字符串，不是节点） */
-function fillPlaceholders(tpl: string, resolve: (key: string) => string): string {
-  return tpl.replace(/\{\{(.+?)\}\}/g, (_, key: string) => resolve(key.trim()));
+/**
+ * 只做 {{key}} 替换、返回字符串（二维码载荷要的是字符串，不是节点）。
+ *
+ * 占位符语法与「内容模板」共用同一份实现，别再留第二套正则——两处认的写法一旦分叉，
+ * 票面上就会出现"预览有、纸上没有"的那类占位符。
+ */
+const fillPlaceholders = fillContent;
+
+/**
+ * 一处内容解析成票面节点（`content.ts::renderContent`，三个通道同一个拼法）。
+ *
+ * `own` = 这一处自己那个字段（kv 行是行字段、表格列是本行的列、格子是模板里第一个绑定），
+ * 它取不到值时整串不印，别印成「— kg」。
+ * 没写内容模板时原样交取值节点；写了模板却取不到纯文本的节点也原样留着——
+ * 宁可少一段拼法，也不把节点吞成空串。
+ */
+function contentNode(tpl: string | undefined, own: string | undefined, raw: ReactNode, resolve: (key: string) => string): ReactNode {
+  if (!hasContent(tpl)) return raw;
+  // 主字段是真空值或本来就是个节点（字段解析器目前一律给字符串，真出现节点时别硬塞进字符串里拼）：
+  // 交给 renderContent 也只会原样返回，不如把节点留着。
+  if (own && !asPlainText(raw)) return raw;
+  return renderContent(tpl, own, resolve);
 }
 
 /**
@@ -146,11 +164,23 @@ export interface KvCluster {
  * 编辑器里看到的顺序和纸上印出来的顺序不是一回事。段的顺序由字段顺序决定，
  * `escpos.ts` 调的就是本函数，热敏纸与预览一起跟着这条规则走。
  */
-export function kvClusters(spec: ScenarioSpec, fields: string[], ctx: ReceiptContext): KvCluster[] {
+export function kvClusters(
+  spec: ScenarioSpec,
+  fields: string[],
+  ctx: ReceiptContext,
+  contents?: Record<string, string>,
+): KvCluster[] {
   const clusters: KvCluster[] = [];
+  // 内容模板里的 {{字段}} 认本场景字段，与区块正文/二维码同一套解析
+  const resolve = (key: string) => asPlainText(spec.resolveField(key, ctx));
   for (const key of fields) {
     const def = spec.fields.find((f) => f.key === key);
-    const row = { key, label: def?.label ?? key, kind: def?.kind ?? ("text" as FieldKind), value: spec.resolveField(key, ctx) };
+    const row = {
+      key,
+      label: def?.label ?? key,
+      kind: def?.kind ?? ("text" as FieldKind),
+      value: contentNode(contents?.[key], key, spec.resolveField(key, ctx), resolve),
+    };
     const group = def?.group ?? "";
     const prev = clusters[clusters.length - 1];
     if (prev && prev.group === group) prev.rows.push(row);
@@ -173,7 +203,7 @@ function KVBlock({
   const spec = getSpec(scenario);
   const fields = section.fields ?? [];
   if (fields.length === 0) return null;
-  const clusters = kvClusters(spec, fields, ctx);
+  const clusters = kvClusters(spec, fields, ctx, section.fieldContents);
   // 只有一段时不必再叠一层标题：区块标题本身就是那一段的名字
   const titled = clusters.length > 1;
 
@@ -237,6 +267,14 @@ function TableBlock({
   const rows = spec.tableRows?.(table.dataset, ctx) ?? [];
   if (cols.length === 0) return null;
 
+  // 每列的内容单独拼：{{字段}} 认**本行的列**，所以质检那张表能让水分那行印 %、容重那行印 g/L
+  const view = rows.map((r) =>
+    cols.map((c) => {
+      const cellText = (key: string) => asPlainText(r[key] ?? "—");
+      return contentNode(section.columnContents?.[c.key], c.key, r[c.key] ?? "—", cellText);
+    }),
+  );
+
   // 小票风格：不要方格网（热敏纸上没有格子，画出来也只是糊成一片灰），
   // 表头一条实线 + 数值列右对齐即可，窄纸上反而更好读。
   if (layout === "receipt") {
@@ -254,16 +292,15 @@ function TableBlock({
             </tr>
           </thead>
           <tbody>
-            {rows.map((r, i) => (
+            {view.map((cells, i) => (
               <tr key={i} className="break-inside-avoid">
                 {cols.map((c, j) => (
                   <td
                     key={c.key}
                     className={`py-0.5 align-top ${j > 0 && isNumericField(c.kind) ? `text-right ${valueClass(c.kind)}` : "text-left"}`}
                   >
-                    {r[c.key] ?? "—"}
-                  </td>
-                ))}
+                    {cells[j]}
+                  </td>                ))}
               </tr>
             ))}
             {rows.length === 0 && (
@@ -293,11 +330,11 @@ function TableBlock({
           </tr>
         </thead>
         <tbody>
-          {rows.map((r, i) => (
+          {view.map((cells, i) => (
             <tr key={i} className="break-inside-avoid">
-              {cols.map((c) => (
+              {cols.map((c, j) => (
                 <td key={c.key} className={`border border-black px-2 py-1 ${c.kind === "money" || c.kind === "weight" ? "text-right font-mono" : ""}`}>
-                  {r[c.key] ?? "—"}
+                  {cells[j]}
                 </td>
               ))}
             </tr>
@@ -376,15 +413,23 @@ function GridBlock({
   scenario,
   layout,
   editorSelection,
+  onColWidths,
 }: {
   section: ReceiptSection;
   ctx: ReceiptContext;
   scenario: ReceiptScenario;
   layout: ReceiptLayout;
   editorSelection?: EditorSelection;
+  /** 编辑器预览里拖格线改列宽的落点（不传就没有拖拽柄） */
+  onColWidths?: (sectionId: string, weights: number[]) => void;
 }) {
   const spec = getSpec(scenario);
   const rows = section.rows ?? [];
+  // 钩子一律在早退之前：删到一行不剩时，这里不能变成"上一次有 hook 这一次没有"
+  const tableRef = useRef<HTMLTableElement>(null);
+  const dragRef = useRef<{ x: number; base: number[]; edge: number; px: number } | null>(null);
+  // 格子的内容模板里 {{字段}} 认本场景字段（与热敏降级那条同一个解析）
+  const resolveCell = (key: string) => asPlainText(spec.resolveField(key, ctx));
   if (rows.length === 0) return null;
 
   if (layout === "receipt") {
@@ -393,14 +438,17 @@ function GridBlock({
     return (
       <div className="mt-1.5">
         {section.title && <p className="font-bold">{section.title}</p>}
-        {lines.map((c, i) => (
-          <div key={i} className="flex items-baseline justify-between gap-2">
-            <span className="shrink-0">{c.label}</span>
-            <span className={`min-w-0 text-right font-medium ${valueClass(c.kind ?? "text")}`}>
-              {spec.resolveField(c.key!, ctx, { showUnit: c.showUnit !== false })}
-            </span>
-          </div>
-        ))}
+        {lines.map((c, i) => {
+          const own = primaryBinding(c.content);
+          return (
+            <div key={i} className="flex items-baseline justify-between gap-2">
+              <span className="shrink-0">{c.label}</span>
+              <span className={`min-w-0 text-right font-medium ${valueClass(c.kind ?? "text")}`}>
+                {contentNode(c.content, own, own ? spec.resolveField(own, ctx) : "", resolveCell)}
+              </span>
+            </div>
+          );
+        })}
       </div>
     );
   }
@@ -409,17 +457,45 @@ function GridBlock({
   // 用 colgroup 而不是给某个 td 写 width——后者在跨列格上会被浏览器重新分配，
   // 同一列在别行就跟着歪；colgroup 是所有行共用的列定义，站长把「入库仓号」那列调宽，
   // 上下格线仍然对齐。
-  const { width: cols } = placeGridCells(rows);
+  const grid = placeGridCells(rows);
+  const cols = grid.width;
   const weights = Array.from({ length: cols }, (_, i) => {
     const w = section.colWidths?.[i];
     return typeof w === "number" && w > 0 ? w : 1;
   });
   const totalWeight = weights.reduce((a, b) => a + b, 0);
   const selected = editorSelection?.sectionId === section.id ? editorSelection.cell : undefined;
+
+  /**
+   * 拖格线：按下就算开始（不等阈值、不长按），移动按**屏幕位移 / 表格屏宽**换算成占总宽的比，
+   * 再交给 `dragColWidths` 只在这一对相邻列之间搬份数。用比值而不是像素减份数，是因为预览整张纸
+   * 被 `zoom` 缩过——比值与缩放无关，纸上 1 份就是眼里那 1 份。
+   */
+  function beginDrag(e: ReactPointerEvent<HTMLSpanElement>, edge: number) {
+    const table = tableRef.current;
+    if (!onColWidths || !table) return;
+    e.stopPropagation();
+    e.preventDefault();
+    // 抓在拖拽柄自己手上：指针滑出这一格、滑出纸面也继续收得到 move，松手才放
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.currentTarget.dataset.dragging = "";
+    dragRef.current = { x: e.clientX, base: weights.slice(), edge, px: table.getBoundingClientRect().width };
+  }
+  function moveDrag(e: ReactPointerEvent<HTMLSpanElement>) {
+    const d = dragRef.current;
+    if (!d || !onColWidths || !d.px) return;
+    onColWidths(section.id, dragColWidths(d.base, d.edge, (e.clientX - d.x) / d.px));
+  }
+  function endDrag(e: ReactPointerEvent<HTMLSpanElement>) {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    delete e.currentTarget.dataset.dragging;
+  }
+
   return (
     <div className="mt-2">
       {section.title && <p className="mb-0.5 text-[11px] font-bold">{section.title}</p>}
-      <table className="w-full table-fixed border-collapse text-[11px]">
+      <table ref={tableRef} className="w-full table-fixed border-collapse text-[11px]">
         <colgroup>
           {weights.map((w, i) => (
             <col key={i} style={{ width: `${((w / totalWeight) * 100).toFixed(4)}%` }} />
@@ -429,6 +505,12 @@ function GridBlock({
           {rows.map((row, i) => (
             <tr key={i} style={{ height: section.rowHeights?.[i] ? `${section.rowHeights[i]}px` : undefined }}>
               {row.cells.map((c, j) => {
+                const at = grid.rows[i][j];
+                // 这一格取哪个值 = 内容里第一个绑定；没写绑定就是纯固定文字（own 为空，不取值）
+                const own = primaryBinding(c.content);
+                // 拖拽柄挂在格子右边缘那条线上；线对应哪一列由 `colEdgeAtRight` 一处说了算
+                // （表格总宽由纸宽定死，最右那条线就是纸边，不给柄）
+                const edge = onColWidths && at ? colEdgeAtRight(at.col, at.width, cols) : undefined;
                 // 表头格与不写标签的值格都只有一样内容，居中排；标签在上那一格照旧顶对齐
                 const single = c.head || !c.label;
                 // 格子里的行距只有这一处入口：写了就用它（表头格的文字直接落在 td 上、取值格的内层
@@ -454,15 +536,27 @@ function GridBlock({
                       // 关掉本格框线：相邻格仍有线时，collapse 下按同宽谁先谁算，透明色才不会冒出黑边
                       borderColor: c.border === false ? "transparent" : undefined,
                     }}
-                    className={`border border-black px-1.5 py-0.5 break-inside-avoid ${single ? "text-center" : "align-top"}`}
+                    className={`border border-black px-1.5 py-0.5 break-inside-avoid ${edge != null ? "relative" : ""} ${single ? "text-center" : "align-top"}`}
                   >
+                    {edge != null && (
+                      <span
+                        className="receipt-col-resizer"
+                        title="拖动改这一列的宽度"
+                        onPointerDown={(e) => beginDrag(e, edge)}
+                        onPointerMove={moveDrag}
+                        onPointerUp={endDrag}
+                        onPointerCancel={endDrag}
+                        // 拖完这一下不该顺手选中格子：那是"我按住了格线"，不是"我要改这一格"
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    )}
                     {c.head ? (
                       c.label
-                    ) : c.key != null ? (
+                    ) : isValueCell(c) ? (
                       <>
                         {c.label && <p className="text-[10px] leading-[1.2] text-black/60">{c.label}</p>}
                         <p className={`${c.label ? "mt-0.5" : ""} min-h-[1.3em] ${lh ? "" : "leading-[1.35]"} ${valueClass(c.kind ?? "text")}`}>
-                          {spec.resolveField(c.key, ctx, { showUnit: c.showUnit !== false })}
+                          {contentNode(c.content, own, own ? spec.resolveField(own, ctx) : "", resolveCell)}
                         </p>
                       </>
                     ) : (
@@ -547,7 +641,14 @@ function TextBlock({
  */
 function sectionBody(
   sec: ReceiptSection,
-  a: { ctx: ReceiptContext; scenario: ReceiptScenario; layout: ReceiptLayout; paper: PaperKind; editorSelection?: EditorSelection },
+  a: {
+    ctx: ReceiptContext;
+    scenario: ReceiptScenario;
+    layout: ReceiptLayout;
+    paper: PaperKind;
+    editorSelection?: EditorSelection;
+    onColWidths?: (sectionId: string, weights: number[]) => void;
+  },
 ): ReactNode {
   switch (sec.kind) {
     case "kv":
@@ -556,7 +657,7 @@ function sectionBody(
       return <TableBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} />;
     case "grid":
       return sec.rows?.some((row) => row.cells.length)
-        ? <GridBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} editorSelection={a.editorSelection} />
+        ? <GridBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} editorSelection={a.editorSelection} onColWidths={a.onColWidths} />
         : null;
     case "sign":
       return <SignBlock section={sec} layout={a.layout} />;
@@ -583,6 +684,7 @@ export function ReceiptDocument({
   heightMmOverride,
   markEmptySections,
   editorSelection,
+  onColWidths,
 }: {
   template: ReceiptTemplate;
   context: ReceiptContext;
@@ -594,6 +696,8 @@ export function ReceiptDocument({
   markEmptySections?: boolean;
   /** 编辑器预览里的定位与高亮。 */
   editorSelection?: EditorSelection;
+  /** 编辑器预览里拖格线改列宽的落点；不传就没有拖拽柄（打印弹窗、静默出纸都不传）。 */
+  onColWidths?: (sectionId: string, weights: number[]) => void;
 }) {
   const station = context.station;
   const { docNo, dateText } = docMeta(context, template.scenario);
@@ -618,7 +722,7 @@ export function ReceiptDocument({
       id="print-root"
       className={`receipt-paper relative text-black ${receipt ? "text-[12px] leading-[1.45] [overflow-wrap:anywhere]" : "text-[12px] leading-[1.6]"}`}
       style={{
-        ...SONG,
+        ...fontStack(template.font),
         width: `${spec.widthMm}mm`,
         minHeight: spec.heightMm == null ? undefined : `${spec.heightMm}mm`,
         padding: `${m.top}mm ${m.right}mm ${m.bottom}mm ${m.left}mm`,
@@ -693,7 +797,7 @@ export function ReceiptDocument({
           data-receipt-section={sec.id}
           className={sec.id === editorSelection?.sectionId ? "receipt-sec receipt-sec-active" : "receipt-sec"}
         >
-          {sectionBody(sec, { ctx: context, scenario: template.scenario, layout, paper, editorSelection }) ??
+          {sectionBody(sec, { ctx: context, scenario: template.scenario, layout, paper, editorSelection, onColWidths }) ??
             (markEmptySections ? (
               // 空的这一段不打印，但必须在预览里站住一个位置：否则"左栏第 3 块"到票上成了第 2 样，
               // 站长对着预览找不到自己刚点的那格，看起来就是"排序和预览不一致"。
@@ -733,20 +837,34 @@ export const MAX_FIT = 2.5;
  *
  * CSS zoom 让浏览器按显示比例布局和绘制小字，滚动区也按缩放后的尺寸计算。
  * 打印通道克隆纸面（#print-root），缩放留在外层托架上。
+ *
+ * `sheetMm` 还负责一件托架才管得了的事：**把纸边画出来**。纸面用 `minHeight` 撑高，
+ * 内容一超出这一张纸，白纸就一路长下去（实测 241 三等分上排到 143.3mm 时，纸盒画到
+ * 156mm，祖先链上没有任何一层把它裁掉），站点看到的是"排得下"，而针打实际会另起一张。
+ * 所以这里在真实纸高处画一条纸边，纸边以下标成纸外——不藏：要调的正是那几行，藏起来
+ * 就只剩一句"超了 50mm"，反而没法改。
  */
 export function PaperFrame({
   paper,
   zoom = "fit",
+  sheetMm,
+  overflowTip,
   children,
 }: {
   paper: PaperKind;
   /** "fit" 适应容器宽度（允许放大到 MAX_FIT）；或给具体比例（1 = 实际大小） */
   zoom?: number | "fit";
+  /** 这一张纸的真实高度（241 按当前等分）；卷纸传 null —— 没有纸边可画 */
+  sheetMm?: number | null;
+  /** 超出纸边之后该怎么改，由调用方补一句（只有它知道这张纸有哪些选择） */
+  overflowTip?: string;
   children: ReactNode;
 }) {
   const paperPx = mmToPx(PAPER_SPEC[paper].widthMm);
   const hostRef = useRef<HTMLDivElement>(null);
+  const fitRef = useRef<HTMLDivElement>(null);
   const [hostW, setHostW] = useState(0);
+  const [contentPx, setContentPx] = useState(0);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -766,20 +884,50 @@ export function PaperFrame({
     };
   }, []);
 
-  const fit = hostW > 0 ? Math.min(MAX_FIT, hostW / paperPx) : 1;
-  const scale = zoom === "fit" ? fit : zoom;
+  // 编辑时改一行、调一次行高，纸面长度当场就变，所以量的是持续观察而不是挂载时一次
+  useEffect(() => {
+    const box = fitRef.current;
+    if (!box) return;
+    const measure = () => setContentPx(box.offsetHeight);
+    let frame = 0;
+    measure();
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    ro.observe(box);
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, []);
+
+  const fitScale = hostW > 0 ? Math.min(MAX_FIT, hostW / paperPx) : 1;
+  const scale = zoom === "fit" ? fitScale : zoom;
   // 比栏还宽就别居中：居多的那一半会溢出到滚动区左侧，滚不回来
   const overflowX = paperPx * scale > hostW;
+  // 卷纸传 null，没有纸边可画；纸边以下那一截，打印时是被推到下一张的内容
+  const sheetPx = sheetMm == null ? 0 : mmToPx(sheetMm);
+  const overMm = (contentPx - sheetPx) / MM_TO_PX;
+  const offSheet = sheetPx > 0 && overMm > 0.5;
 
   return (
     <div ref={hostRef} className={`receipt-fit-host flex w-full flex-col ${overflowX ? "items-start" : "items-center"}`}>
-      <div className="receipt-fit" style={{ width: paperPx, zoom: scale === 1 ? undefined : scale }}>
+      <div ref={fitRef} className="receipt-fit relative" style={{ width: paperPx, zoom: scale === 1 ? undefined : scale }}>
         {children}
+        {/* 绝对定位，不参与排版，所以量到的仍是纸面本身的高度；不吃指针，编辑器点格子照旧 */}
+        {offSheet && <div className="receipt-sheet-edge" style={{ top: `${sheetPx}px` }} />}
       </div>
       {/* 放大过就报一句真实尺寸：预览是为了看清，不是为了让人误以为票有这么宽 */}
       {scale > 1.02 && (
         <p className="mt-1.5 text-[10px] text-muted-foreground">
           按 {Math.round(scale * 100)}% 显示，实际纸宽 {PAPER_SPEC[paper].widthMm} mm
+        </p>
+      )}
+      {offSheet && (
+        <p className="mt-1.5 text-[11px] text-destructive">
+          版式排到 {(contentPx / MM_TO_PX).toFixed(1)} mm，比这一张纸（{sheetMm} mm）长出约 {overMm.toFixed(1)} mm：
+          虚线以下打印时会另起一张。{overflowTip}
         </p>
       )}
     </div>

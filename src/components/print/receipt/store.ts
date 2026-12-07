@@ -13,11 +13,19 @@ import { persist } from "zustand/middleware";
 import type { PaperKind } from "@/lib/constants";
 import type { ReceiptScenario, ReceiptTemplate } from "./types";
 import { defaultTemplate, normalizeTemplate } from "./defaults";
+import { sanitizeContents } from "./content";
 import { migrateCustom, type TemplateBuckets } from "./migrate";
-import { refreshUntouchedOverrides } from "./preset-refresh";
+import { refreshUntouchedOverrides, upgradeStoredContents } from "./preset-refresh";
 
-/** 存储结构版本：v1 只按场景存，v2 按场景 × 纸型存（迁移见 migrate.ts） */
-const STORE_VERSION = 2;
+/**
+ * 存储结构版本：v1 只按场景存，v2 按场景 × 纸型存（迁移见 migrate.ts），
+ * v3 起单位写在版式上而不是拼在数据层里，v4 把那层单位改成「一格一串」的内容模板
+ * （迁移见 preset-refresh.ts::upgradeStoredContents，两代旧写法一起折进来）。
+ *
+ * v3 从没发到过任何真实站点，但跑过开发版的机器上确实躺着带 `prefix`/`suffix` 的那份——
+ * 不 bump 这一号，那些站点的单位会在下一次存盘时被静默清掉。
+ */
+const STORE_VERSION = 4;
 
 interface ReceiptStore {
   /** 用户保存过的覆盖模板（场景 → 纸型 → 模板） */
@@ -45,7 +53,8 @@ export const useReceiptStore = create<ReceiptStore>()(
         set((s) => ({
           custom: {
             ...s.custom,
-            [t.scenario]: { ...s.custom[t.scenario], [t.paper]: { ...t, updatedAt: new Date().toISOString() } },
+            // 内容是编辑器里边打边存的，空白那种类"没写"的一律在落盘这一刻清掉（理由见 content.ts::sanitizeContents）
+            [t.scenario]: { ...s.custom[t.scenario], [t.paper]: sanitizeContents({ ...t, updatedAt: new Date().toISOString() }) },
           },
         })),
       // 只摘这一张纸上的覆盖，别的纸照旧用自己存的那份
@@ -61,7 +70,10 @@ export const useReceiptStore = create<ReceiptStore>()(
       version: STORE_VERSION,
       migrate: (persisted) => {
         const state = (persisted ?? {}) as Partial<ReceiptStore>;
-        return { ...state, custom: migrateCustom(state.custom) };
+        // 顺序不能倒：先按历史版式原文认领「一格没动过」的那几格（那时存的那份还是数据层那一代的原样），
+        // 再把剩下的覆盖按字段名补上版式单位——补完就跟出厂一个形状，认领那条路以后再也走不到
+        const { custom } = refreshUntouchedOverrides(migrateCustom(state.custom));
+        return { ...state, custom: upgradeStoredContents(custom) };
       },
       /**
        * 出厂版式改版后，把「存过但一格没改」的那几格换成新版式（判据与理由见 `preset-refresh.ts`）。
