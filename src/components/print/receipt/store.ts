@@ -14,6 +14,7 @@ import type { PaperKind } from "@/lib/constants";
 import type { ReceiptScenario, ReceiptTemplate } from "./types";
 import { defaultTemplate, normalizeTemplate } from "./defaults";
 import { migrateCustom, type TemplateBuckets } from "./migrate";
+import { refreshUntouchedOverrides } from "./preset-refresh";
 
 /** 存储结构版本：v1 只按场景存，v2 按场景 × 纸型存（迁移见 migrate.ts） */
 const STORE_VERSION = 2;
@@ -61,6 +62,20 @@ export const useReceiptStore = create<ReceiptStore>()(
       migrate: (persisted) => {
         const state = (persisted ?? {}) as Partial<ReceiptStore>;
         return { ...state, custom: migrateCustom(state.custom) };
+      },
+      /**
+       * 出厂版式改版后，把「存过但一格没改」的那几格换成新版式（判据与理由见 `preset-refresh.ts`）。
+       * 挂在 `merge` 而不是 `migrate`：`migrate` 只在存储版本变化那一次跑，将来往登记表加一条改版记录
+       * 还得记得再 bump `STORE_VERSION`——忘了就静默不生效，这种靠人记住的口子正是这次要堵的。
+       * `merge` 每次载入存储都跑，判定本身幂等且便宜（换过一次就不再命中），存储里留着旧原文也不影响结果。
+       */
+      merge: (persisted, current) => {
+        const state = (persisted ?? {}) as Partial<ReceiptStore>;
+        return {
+          ...current,
+          custom: refreshUntouchedOverrides(state.custom ?? current.custom).custom,
+          thermalCols: state.thermalCols ?? current.thermalCols,
+        };
       },
     },
   ),

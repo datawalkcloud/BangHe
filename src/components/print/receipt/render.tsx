@@ -396,7 +396,9 @@ function GridBlock({
         {lines.map((c, i) => (
           <div key={i} className="flex items-baseline justify-between gap-2">
             <span className="shrink-0">{c.label}</span>
-            <span className={`min-w-0 text-right font-medium ${valueClass(c.kind ?? "text")}`}>{spec.resolveField(c.key!, ctx)}</span>
+            <span className={`min-w-0 text-right font-medium ${valueClass(c.kind ?? "text")}`}>
+              {spec.resolveField(c.key!, ctx, { showUnit: c.showUnit !== false })}
+            </span>
           </div>
         ))}
       </div>
@@ -429,6 +431,9 @@ function GridBlock({
               {row.cells.map((c, j) => {
                 // 表头格与不写标签的值格都只有一样内容，居中排；标签在上那一格照旧顶对齐
                 const single = c.head || !c.label;
+                // 格子里的行距只有这一处入口：写了就用它（表头格的文字直接落在 td 上、取值格的内层
+                // `<p>` 也一起跟着），没写就照历史——表头格吃票面 1.6，取值格用 1.35。
+                const lh = c.lineHeight != null ? String(c.lineHeight) : undefined;
                 return (
                   <td
                     key={j}
@@ -439,6 +444,7 @@ function GridBlock({
                     style={{
                       textAlign: c.align ?? (single ? "center" : undefined),
                       fontSize: c.fontSize ? `${c.fontSize}px` : undefined,
+                      lineHeight: lh,
                       fontWeight: c.bold ? 700 : undefined,
                       fontStyle: c.italic ? "italic" : undefined,
                       verticalAlign: c.valign ?? (single ? "middle" : "top"),
@@ -455,12 +461,12 @@ function GridBlock({
                     ) : c.key != null ? (
                       <>
                         {c.label && <p className="text-[10px] leading-[1.2] text-black/60">{c.label}</p>}
-                        <p className={`${c.label ? "mt-0.5" : ""} min-h-[1.3em] leading-[1.35] ${valueClass(c.kind ?? "text")}`}>
-                          {spec.resolveField(c.key, ctx)}
+                        <p className={`${c.label ? "mt-0.5" : ""} min-h-[1.3em] ${lh ? "" : "leading-[1.35]"} ${valueClass(c.kind ?? "text")}`}>
+                          {spec.resolveField(c.key, ctx, { showUnit: c.showUnit !== false })}
                         </p>
                       </>
                     ) : (
-                      <p className="min-h-[1.3em] leading-[1.35]">{c.label || "\u00A0"}</p>
+                      <p className={`min-h-[1.3em] ${lh ? "" : "leading-[1.35]"}`}>{c.label || "\u00A0"}</p>
                     )}
                   </td>
                 );
@@ -599,6 +605,13 @@ export function ReceiptDocument({
   const layout = template.layout ?? defaultLayout(paper);
   const receipt = layout === "receipt";
   const previewHeader = editorSelection ? (editorSelection.sectionId ? "" : "active") : undefined;
+  // 票头那一行附属信息（单号/日期/地址/电话）有没有东西可印。全关时整行不要渲染：
+  // 空的一行仍然带着 4px 上边距占住票头底部，241 上就是标题与表格之间那条莫名其妙的空档。
+  const hasMetaLine =
+    template.showDocNo !== false ||
+    template.showDocDate !== false ||
+    (template.showStationAddress !== false && !!station.address) ||
+    (template.showStationPhone !== false && !!station.phone);
 
   return (
     <div
@@ -652,15 +665,23 @@ export function ReceiptDocument({
           {showReprint && (
             <span className="absolute top-2 right-3 border border-black px-1.5 py-0.5 text-[11px] font-bold">补 打</span>
           )}
-          <header className="text-center" data-receipt-header={previewHeader}>
+          <header
+            className="text-center"
+            data-receipt-header={previewHeader}
+            // 票头两行的行距：不写就照历史吃票面根上的 1.6（别的票一张不变），
+            // 写了就把站名与标题那两行的空隙一起收住——省出来的高度是留给表格行高的。
+            style={template.headerLeading != null ? { lineHeight: String(template.headerLeading) } : undefined}
+          >
             {template.showStationName !== false && <h1 className="text-[19px] font-bold tracking-[0.12em]">{station.name}</h1>}
             {template.showTitle !== false && <p className="mt-0.5 text-[15px] font-bold tracking-[0.3em]">{template.title}</p>}
-            <p className="mt-1 flex flex-wrap items-center justify-center gap-x-4 gap-y-0.5 text-[11px]">
-              {template.showDocNo !== false && <span>单据号：{docNo}</span>}
-              {template.showDocDate !== false && <span>业务日期：{dateText}</span>}
-              {template.showStationAddress !== false && station.address && <span>地址：{station.address}</span>}
-              {template.showStationPhone !== false && station.phone && <span>电话：{station.phone}</span>}
-            </p>
+            {hasMetaLine && (
+              <p className="mt-1 flex flex-wrap items-center justify-center gap-x-4 gap-y-0.5 text-[11px]">
+                {template.showDocNo !== false && <span>单据号：{docNo}</span>}
+                {template.showDocDate !== false && <span>业务日期：{dateText}</span>}
+                {template.showStationAddress !== false && station.address && <span>地址：{station.address}</span>}
+                {template.showStationPhone !== false && station.phone && <span>电话：{station.phone}</span>}
+              </p>
+            )}
           </header>
           {template.showHeaderRule !== false && <div className="mt-3 border-t-2 border-black" />}
         </>
@@ -710,66 +731,50 @@ export const MAX_FIT = 2.5;
 /**
  * 屏幕上的"纸张托架"：把按真实 mm 排版的票据缩放到容器宽度内显示。
  *
- * 只缩屏幕、不缩纸：缩放只发生在外层 `transform`，纸面自身始终是 `Wmm` 宽、mm 级内边距，
- * 打印通道克隆的是纸面那一层（#print-root），因此纸上就是 1:1 的真实毫米。
+ * CSS zoom 让浏览器按显示比例布局和绘制小字，滚动区也按缩放后的尺寸计算。
+ * 打印通道克隆纸面（#print-root），缩放留在外层托架上。
  */
 export function PaperFrame({
   paper,
   zoom = "fit",
-  onFitChange,
   children,
 }: {
   paper: PaperKind;
   /** "fit" 适应容器宽度（允许放大到 MAX_FIT）；或给具体比例（1 = 实际大小） */
   zoom?: number | "fit";
-  /** 回传量到的适应宽度比例，供外部缩放控件显示当前档位 */
-  onFitChange?: (ratio: number) => void;
   children: ReactNode;
 }) {
   const paperPx = mmToPx(PAPER_SPEC[paper].widthMm);
   const hostRef = useRef<HTMLDivElement>(null);
-  const innerRef = useRef<HTMLDivElement>(null);
-  const fitCb = useRef(onFitChange);
-  fitCb.current = onFitChange;
-  const [fit, setFit] = useState(1);
-  // 未缩放的纸面排版高度：缩放比例随时会由外部指定，所以只存原值，渲染时才乘
-  const [innerH, setInnerH] = useState<number>();
   const [hostW, setHostW] = useState(0);
 
   useEffect(() => {
     const host = hostRef.current;
-    const inner = innerRef.current;
-    if (!host || !inner) return;
-    const measure = () => {
-      const avail = host.clientWidth;
-      // offsetHeight 不受祖先 transform 影响，量到的始终是未缩放的真实排版高度
-      const s = avail > 0 ? Math.min(MAX_FIT, avail / paperPx) : 1;
-      setFit(s);
-      setHostW(avail);
-      setInnerH(inner.offsetHeight);
-      fitCb.current?.(s);
-    };
+    if (!host) return;
+    const measure = () => setHostW(host.clientWidth);
+    let frame = 0;
     measure();
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(() => {
+      // 比例变化也会改变托架高度，放到下一帧更新，避免在本轮 ResizeObserver 里再触发布局。
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
     ro.observe(host);
-    ro.observe(inner);
-    return () => ro.disconnect();
-  }, [paperPx, children]);
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, []);
 
+  const fit = hostW > 0 ? Math.min(MAX_FIT, hostW / paperPx) : 1;
   const scale = zoom === "fit" ? fit : zoom;
   // 比栏还宽就别居中：居多的那一半会溢出到滚动区左侧，滚不回来
   const overflowX = paperPx * scale > hostW;
 
   return (
     <div ref={hostRef} className={`receipt-fit-host flex w-full flex-col ${overflowX ? "items-start" : "items-center"}`}>
-      <div className="receipt-fit" style={{ height: innerH == null ? undefined : innerH * scale, width: paperPx * scale }}>
-        <div
-          ref={innerRef}
-          className="receipt-fit-inner"
-          style={{ width: paperPx, transform: `scale(${scale})`, transformOrigin: "top left" }}
-        >
-          {children}
-        </div>
+      <div className="receipt-fit" style={{ width: paperPx, zoom: scale === 1 ? undefined : scale }}>
+        {children}
       </div>
       {/* 放大过就报一句真实尺寸：预览是为了看清，不是为了让人误以为票有这么宽 */}
       {scale > 1.02 && (

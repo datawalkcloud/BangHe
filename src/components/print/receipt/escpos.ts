@@ -193,7 +193,7 @@ export function receiptLines(
       if (lines.length === 0) continue;
       if (sec.title) out.push({ kind: "text", text: sec.title, bold: true });
       for (const c of lines) {
-        out.push({ kind: "kv", label: c.label, value: asText(spec.resolveField(c.key!, ctx)) });
+        out.push({ kind: "kv", label: c.label, value: asText(spec.resolveField(c.key!, ctx, { showUnit: c.showUnit !== false })) });
       }
     }
   }

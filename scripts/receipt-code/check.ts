@@ -25,12 +25,13 @@ import { kvClusters } from "../../src/components/print/receipt/render";
 import { measureQr, qrSideDots } from "../../src/components/print/receipt/QrGraphic";
 import { receiptLines } from "../../src/components/print/receipt/escpos";
 import { defaultTemplate, normalizeTemplate, acquisitionVoucherTemplate, acquisitionSheetTemplate, outboundWeighTicketTemplate, presetsFor } from "../../src/components/print/receipt/defaults";
-import { migrateCustom } from "../../src/components/print/receipt/migrate";
+import { migrateCustom, type TemplateBuckets } from "../../src/components/print/receipt/migrate";
 import { PAPER_KINDS } from "../../src/lib/constants";
+import { newerFactoryLayoutFor, refreshHintKey, refreshUntouchedOverrides } from "../../src/components/print/receipt/preset-refresh";
 import { fingerprint, matchPreset } from "../../src/components/print/receipt/preset-match";
 import { activePaper, supportedPapers } from "../../src/components/print/receipt/silent";
 import { SCENARIOS } from "../../src/components/print/receipt/scenarios";
-import { parseTemplateJson } from "../../src/components/print/receipt/template-json";
+import { parseTemplateJson, serializeTemplateJson } from "../../src/components/print/receipt/template-json";
 import { DOC_KIND_BY_CODE, encodeOrderCode, encodeTicketCode, parseScannedCode, searchKeyword, settleable } from "../../src/lib/ticket-code";
 import type { ReceiptSection, ReceiptTemplate } from "../../src/components/print/receipt/types";
 import type { NativePrintLine } from "../../src/lib/native";
@@ -1006,6 +1007,229 @@ ok(
     rawWeighPresets[rawWeighIndex].name === rawWeighImport.name &&
     PAPER_KINDS.filter((paper) => paper !== "dot241").every((paper) => presetsFor("weigh_order", paper).every((preset) => preset.name !== rawWeighImport.name)) &&
     signatureCell?.label === "" && !signatureCell.key,
+);
+
+/* ---------------- T. 格子级「重量单位」开关（表头写着（kg），值上再重复一遍就白挤窄列） */
+// 单位只发生在 format.ts 的 weight/ton 那一处拼接，所以开关必须一路传到 resolveField：
+// 关掉的格子在 A4/241 预览、241 静默直打、热敏降级三条路上都得是纯数字，漏一条就是纸上多个 kg。
+const rawWeighWeightKeys = ["gross_weight", "tare_weight", "net_weight", "deduct_total", "settlement_weight"];
+const rawWeighCells = rawWeighImport.sections.flatMap((s) => (s.kind === "grid" ? (s.rows ?? []).flatMap((r) => r.cells) : []));
+ok(
+  "T1 原料称重结算单出厂就把这五个重量格的单位关掉（每列表头都写着（kg））",
+  rawWeighWeightKeys.every((k) => rawWeighCells.find((c) => c.key === k)?.showUnit === false),
+  rawWeighWeightKeys.map((k) => [k, rawWeighCells.find((c) => c.key === k)?.showUnit]),
+);
+const rawWeighHeads = ["毛重（kg）", "皮重（kg）", "净重（kg）", "扣重（kg）", "结算重量（kg）"];
+const rawWeighLines = receiptLines(rawWeighImport, ctx).filter((l) => l.kind === "kv" && rawWeighHeads.includes(l.label));
+ok(
+  "T2 关掉单位的格打出来是纯数字，kg 与 t 两种后缀都不留",
+  rawWeighLines.length === rawWeighHeads.length && rawWeighLines.every((l) => !/( kg| t)$/.test(l.value)),
+  rawWeighLines.map((l) => [l.label, l.value]),
+);
+// 反向那一半：没打标记的格子行为一字不变——老站点存过的模板、别的预设都不该因为这次改动少印单位
+const acqGross = String(SCENARIOS.weigh_order.resolveField("gross_weight", ctx));
+const acqGrossOff = String(SCENARIOS.weigh_order.resolveField("gross_weight", ctx, { showUnit: true }));
+const acqLine = receiptLines(acqA4, ctx).find((l) => l.kind === "kv" && l.label === "毛重");
+ok(
+  "T3 没关单位的照旧带 kg（不传第三参与显式传 true 同值，收购磅单那份一格未变）",
+  / kg$/.test(acqGross) && acqGross === acqGrossOff && acqLine?.kind === "kv" && / kg$/.test(acqLine.value),
+  { acqGross, 降级行: acqLine?.kind === "kv" ? acqLine.value : undefined },
+);
+// zod 的对象默认剥掉未声明的键：cell schema 漏加这一项时，分享出去的 JSON 回来单位又自己冒出来，
+// 且预览里看不出来（存 localStorage 那份是好的）
+ok(
+  "T4 导出再导入保住这个开关（schema 漏一项就是静默丢掉）",
+  (() => {
+    const back = parseTemplateJson(serializeTemplateJson(rawWeighImport));
+    const cells = back.sections.flatMap((s) => (s.kind === "grid" ? (s.rows ?? []).flatMap((r) => r.cells) : []));
+    return rawWeighWeightKeys.every((k) => cells.find((c) => c.key === k)?.showUnit === false);
+  })(),
+);
+ok(
+  "T5 编辑器的格子属性里接了这个开关（只加类型不加控件，站点永远关不掉它）",
+  /showUnit/.test(readFileSync("src/components/print/receipt/TemplateEditor.tsx", "utf8")),
+);
+
+/* ---------------- U. 原料称重结算单的紧凑版式（行距收住，省下来的高度还给字号） */
+// 241 那张表的行高地板从来不是 rowHeights，而是表头格继承票面根上的 leading-[1.6]：
+// 字号一调大行高就跟着长，整张单子顶出纸，于是站长只能反过来把字调小。
+// 所以这一版把每格行距写成 1.3、内边距 3/4 收到 2，省出的高度全花在字号上：
+// 标签 13→14、取值 14→16、结算重量与金额 16→18、编号行与提示行 13→14（都取编辑器下拉里选得到的档位）。
+const detailSec = rawWeighImport.sections.find((s) => s.id === "raw-weigh-detail");
+const detailCells = (detailSec?.rows ?? []).flatMap((r) => r.cells);
+ok(
+  "U1 每一格都写死行距 1.3、明细表内边距收到 2px（漏一格那一行就退回 1.6，行高地板又起来）",
+  rawWeighCells.every((c) => c.lineHeight === 1.3) && detailCells.every((c) => c.padding === 2),
+  rawWeighCells.filter((c) => c.lineHeight !== 1.3).map((c) => c.label || c.key),
+);
+const bigKeys = ["settlement_weight", "payable_amount"];
+ok(
+  "U2 省下来的高度确实花在字号上：明细表标签 14px、取值 16px、结算重量与金额 18px，编号行与提示行 14px",
+  detailCells.every((c) => c.fontSize === (c.key ? (bigKeys.includes(c.key) ? 18 : 16) : 14)) &&
+    rawWeighCells.filter((c) => !detailCells.includes(c)).every((c) => c.fontSize === 14),
+  [...detailCells.map((c) => [c.key ?? c.label, c.fontSize]), ...rawWeighCells.filter((c) => !detailCells.includes(c)).map((c) => [c.label ?? c.key, c.fontSize])],
+);
+// 「结算重量（kg）」这一格在 14px 下要 102px，「单价（元/kg）」的值「2.86 元/公斤」要 116px，
+// 「王强（磅员）」要 100px——列宽按这三处最紧的格重排过（宽裕的车号、扣重值各让出 2 份）。总和仍是 100 份，S9 那条行宽规矩没被撬动。
+ok(
+  "U3 明细表列宽跟着新字号重排过，且仍是 100 份",
+  JSON.stringify(detailSec?.colWidths) === JSON.stringify([14, 11, 13, 14, 13, 13, 11, 11]) &&
+    (detailSec?.colWidths ?? []).reduce((a, b) => a + b, 0) === 100,
+  detailSec?.colWidths,
+);
+const renderSrc = readFileSync("src/components/print/receipt/render.tsx", "utf8");
+ok(
+  "U4 渲染侧真的按格子行距走：写了行距就不再叠取值格那条 leading-[1.35]（两处任一漏掉，这版式就是个摆设）",
+  /lineHeight: lh/.test(renderSrc) && /\$\{lh \? "" : "leading-\[1\.35\]"\}/.test(renderSrc),
+);
+ok(
+  "U5 导出再导入保住行距（schema 漏一项就是静默丢掉，分享出去的 JSON 回来又变回 1.6）",
+  parseTemplateJson(serializeTemplateJson(rawWeighImport))
+    .sections.flatMap((s) => (s.kind === "grid" ? (s.rows ?? []).flatMap((r) => r.cells) : []))
+    .every((c) => c.lineHeight === 1.3),
+);
+// 票头那行附属信息（单号/日期/地址/电话）四项全关时，空的 <p> 仍带着 4px 上边距——
+// 241 上就是标题与表格之间那条说不清来源的空档。有内容时一行照旧要印，别的票一张不许少。
+ok(
+  "U6 票头四项全关时不再留那一行空档，有内容时照旧印",
+  [rawWeighImport.showDocNo, rawWeighImport.showDocDate, rawWeighImport.showStationAddress, rawWeighImport.showStationPhone]
+    .every((v) => v === false) &&
+    /\{hasMetaLine && \(\s*<p className="mt-1 flex flex-wrap/.test(renderSrc) &&
+    /const hasMetaLine =[\s\S]*?showDocNo !== false[\s\S]*?showStationPhone !== false && !!station\.phone/.test(renderSrc),
+);
+// 反向那一半：行距与票头行距都是新口子，除这份预设之外，出厂的其它票一格、一行都没写——别的纸高都没变。
+const lineHeightLeak: string[] = [];
+for (const s of Object.keys(SCENARIOS) as (keyof typeof SCENARIOS)[]) {
+  for (const paper of PAPER_KINDS) {
+    for (const p of presetsFor(s, paper)) {
+      if (p.name === rawWeighImport.name) continue;
+      if (p.headerLeading != null) lineHeightLeak.push(`${s}/${paper}/${p.name} 票头`);
+      for (const sec of p.sections.filter((x) => x.kind === "grid")) {
+        for (const r of sec.rows ?? []) for (const c of r.cells) if (c.lineHeight != null) lineHeightLeak.push(`${s}/${paper}/${p.name}`);
+      }
+    }
+  }
+}
+ok("U7 除这份预设外，出厂的其它票都没写格子行距或票头行距（别的纸一行高都没变）", lineHeightLeak.length === 0, lineHeightLeak);
+// 抬字号的账必须当场结清：行高地板 = max(字号 × 行距, 取值格 min-h 1.3em) + 2×内边距 + 1px 边框（border-collapse 合一条）。
+// rowHeights 写了但比这个地板小，浏览器就把格子撑高、下一行往下挪——241 三等分上第一行没纸接住，就是打印时缺一行。
+const rowFloor = (cells: { fontSize?: number; lineHeight?: number; padding?: number }[]) =>
+  Math.max(0, ...cells.map((c) => (c.fontSize ?? 12) * (c.lineHeight ?? 1.6) + 2 * (c.padding ?? 0))) + 1;
+const gridSecs = rawWeighImport.sections.filter((s) => s.kind === "grid");
+ok(
+  "U8 每一行的 rowHeights 都托得住该行最大字号（抬了字号忘了行高＝叠字/掉行）",
+  gridSecs.every((s) => (s.rows ?? []).every((r, i) => (s.rowHeights?.[i] ?? rowFloor(r.cells)) >= rowFloor(r.cells) - 0.01)),
+  gridSecs.flatMap((s) => (s.rows ?? []).map((r, i) => [s.id, i, s.rowHeights?.[i] ?? null, Math.round(rowFloor(r.cells) * 10) / 10])),
+);
+// 整张单子的竖向花销（不含运行时才知道的东西）：票头 =（站名 19 + 标题 15）×票头行距 + 标题那 2px 上边距
+// + 每块 8px 间隙 + 各表行高。票头行距从模板取，不写死 56.4——这份预设把它收到 1.2，省出的 13.6px 就是给行高用的。
+// 上限是 241 三等分那档：93.1mm 减上下各 6mm 边距 = 81.1mm。这条掐住"越调越大、最后顶出纸"的滑坡。
+const headerPx = (19 + 15) * (rawWeighImport.headerLeading ?? 1.6) + 2;
+const ticketPx =
+  headerPx +
+  gridSecs.length * 8 +
+  gridSecs.reduce((a, s) => a + (s.rows ?? []).reduce((x, r, i) => x + Math.max(s.rowHeights?.[i] ?? 0, rowFloor(r.cells)), 0), 0);
+ok(
+  "U9 整票按行高地板算下来仍装得进 241 三等分（81.1mm），留得出最后一行",
+  ticketPx <= 81.1 * 3.7795,
+  { px: Math.round(ticketPx), mm: Math.round((ticketPx / 3.7795) * 10) / 10 },
+);
+// 票头行距这个口子：预设写了值、渲染真的按它走、schema 传得出收得回、编辑器有控件——少一环就是这份版式落不了地
+// （控件那半边尤其：只加类型不加控件，站点想调回来只能改 JSON）。
+ok(
+  "U10 票头行距四处都接通：预设 1.2、渲染套在 <header> 上、schema 认这个键、编辑器有「标题行距」控件",
+  rawWeighImport.headerLeading === 1.2 &&
+    /style=\{template\.headerLeading != null \? \{ lineHeight: String\(template\.headerLeading\) \}/.test(renderSrc) &&
+    parseTemplateJson(serializeTemplateJson(rawWeighImport)).headerLeading === 1.2 &&
+    /headerLeading/.test(editorSrc) &&
+    /aria-label="标题行距"/.test(editorSrc),
+  {
+    预设: rawWeighImport.headerLeading,
+    渲染: /lineHeight: String\(template\.headerLeading\)/.test(renderSrc),
+    往返: parseTemplateJson(serializeTemplateJson(rawWeighImport)).headerLeading,
+    控件: /aria-label="标题行距"/.test(editorSrc),
+  },
+);
+// 票头省出来的高度确实进了行高，不是凭空多出一页：明细表每行都比上一版（26/29）高，整票仍在一页内。
+ok(
+  "U11 票头收到 1.2 后，省出的空间确实加到明细表行高上（26/29 → 32/35）",
+  (detailSec?.rowHeights ?? []).join() === [32, 32, 32, 32, 35, 32].join() && headerPx < 43,
+  { detailSec: detailSec?.rowHeights, headerPx: Math.round(headerPx * 10) / 10 },
+);
+
+
+/* ---------------- V. 出厂版式改版怎么落到存量站点（没改过的自动换，改过的给提示） */
+// 升级只换程序、不动站点存的那份覆盖，所以改版式对老站点默认等于没改。这里的口径是：
+// 存下来但一格没动的（按版式指纹判，不看名字与存盘时刻）自动换成新版式；真动过的不背着人改，给一键提示。
+const oldRawWeigh = JSON.parse(readFileSync("docs/templates/历史版式/原料称重结算单-241针式-1.2.8.json", "utf8")).template as ReceiptTemplate;
+const newRawWeigh = presetsFor("weigh_order", "dot241").find((p) => p.name === oldRawWeigh.name)!;
+const cellsOf = (t: ReceiptTemplate) => t.sections.flatMap((s) => (s.kind === "grid" ? (s.rows ?? []).flatMap((r) => r.cells) : []));
+/** 存盘形状：编辑器保存时会盖 updatedAt、区块 id 是载入时现生成的随机值，名字还可能被站点改过 */
+function asSaved(t: ReceiptTemplate, renamed?: string): ReceiptTemplate {
+  const clone = structuredClone(t);
+  return {
+    ...clone,
+    name: renamed ?? t.name,
+    updatedAt: "2026-12-07T03:00:00.000Z",
+    sections: clone.sections.map((s) => ({ ...s, id: `sec${Math.random().toString(36).slice(2, 9)}` })),
+  };
+}
+const sameLayout = (a: ReceiptTemplate, b: ReceiptTemplate) => fingerprint(normalizeTemplate(a)) === fingerprint(normalizeTemplate(b));
+ok(
+  "V1 登记表里那条旧出厂版式与现役那份真的不一样（登记一条一样的等于每次载入白跑一遍）",
+  !sameLayout(oldRawWeigh, newRawWeigh),
+  { 旧格子: cellsOf(oldRawWeigh).length, 新格子: cellsOf(newRawWeigh).length },
+);
+const v2 = refreshUntouchedOverrides({ weigh_order: { dot241: asSaved(oldRawWeigh, "滨和自用改名版") } } as TemplateBuckets);
+ok(
+  "V2 存过但一格没改的（连名字都改过）自动换成当前出厂版式",
+  v2.refreshed.join() === "weigh_order/dot241" && sameLayout(v2.custom.weigh_order!.dot241!, newRawWeigh),
+  { refreshed: v2.refreshed, 换后: v2.custom.weigh_order?.dot241?.name },
+);
+// 这一条钉的是我差点踩进去的坑：这份预设是 241 收购磅单的**附加预设**，那张纸的出厂默认是收购磅单本身。
+// 「摘掉覆盖回退出厂」看着更干净，实际会把站点的原料结算单悄悄换成另一张票。
+ok(
+  "V2b 刷新是写入新版式，不是删掉那一格（删了会掉回出厂默认那张收购磅单）",
+  !!v2.custom.weigh_order?.dot241 && v2.custom.weigh_order.dot241.name === oldRawWeigh.name,
+  v2.custom.weigh_order?.dot241?.name,
+);
+const tweaked = asSaved(oldRawWeigh);
+const tweakedTarget = cellsOf(tweaked).find((c) => c.key === "settlement_weight")!;
+tweakedTarget.fontSize = 20;
+const v3 = refreshUntouchedOverrides({ weigh_order: { dot241: tweaked } } as TemplateBuckets);
+ok("V3 真动过一格的原样保留，一个字节都不动", v3.refreshed.length === 0 && v3.custom.weigh_order!.dot241 === tweaked);
+ok("V4 刷新过的桶再跑一遍不再命中（幂等，每次启动都跑才不会留脏数据）", refreshUntouchedOverrides(v2.custom).refreshed.length === 0);
+// 认领按「场景 × 纸型」，两个维度都要认：`migrateCustom` 保证桶键与模板自带的 paper 一致，
+// 所以这里把键和字段一起换，测的是"同一份版式属于别的纸/别的票"而不是自相矛盾的脏数据。
+ok(
+  "V5 同一份旧版式换张纸、换票种都不算命中（登记表按场景 × 纸型认领）",
+  refreshUntouchedOverrides({ weigh_order: { A4: { ...asSaved(oldRawWeigh), paper: "A4" } } } as TemplateBuckets).refreshed.length === 0 &&
+    refreshUntouchedOverrides({ outbound_voucher: { dot241: { ...asSaved(oldRawWeigh), scenario: "outbound_voucher" } } } as TemplateBuckets)
+      .refreshed.length === 0,
+);
+ok(
+  "V6 提示侧：动过的拿到该换的新版式，已经换成新版式的不再纠缠",
+  newerFactoryLayoutFor(tweaked)?.name === newRawWeigh.name && newerFactoryLayoutFor(newRawWeigh) === null,
+  { 动过的: newerFactoryLayoutFor(tweaked)?.name, 新版式: newerFactoryLayoutFor(newRawWeigh) },
+);
+ok(
+  "V7 「保留我这版」的记账键跟着版式走（下次出厂再改版，键变了会重新提醒一次）",
+  refreshHintKey(oldRawWeigh) !== refreshHintKey(newRawWeigh),
+);
+// storeSrc 在 R 段已经读过一次 store.ts，这里直接复用
+ok(
+  "V8 刷新挂在每次载入存储都跑的 merge 上，不是只在版本变化时跑的 migrate（将来改版不必记得 bump 版本）",
+  /merge:[\s\S]{0,400}?refreshUntouchedOverrides\(state\.custom/.test(storeSrc) &&
+    !/migrate:[\s\S]{0,300}?refreshUntouchedOverrides/.test(storeSrc),
+  { merge: /refreshUntouchedOverrides/.test(storeSrc), migrate段: /migrate:[\s\S]{0,300}?refreshUntouchedOverrides/.test(storeSrc) },
+);
+ok(
+  "V9 编辑器那条提示两个按钮都接上了：换成新版式走的是与「载入预设…」同一条覆盖路径，保留我这版有落盘",
+  /newerFactoryLayoutFor\(draft\)/.test(editorSrc) &&
+    /setDraft\(structuredClone\(freshLayout\)\)/.test(editorSrc) &&
+    /writeRefreshDismissal\(refreshHintKey\(freshLayout\)\)/.test(editorSrc) &&
+    /换成新版式/.test(editorSrc) &&
+    /保留我这版/.test(editorSrc),
 );
 
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 条不通过`);

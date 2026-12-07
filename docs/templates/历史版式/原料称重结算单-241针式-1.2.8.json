@@ -1,0 +1,454 @@
+{
+  "format": "banghe.receipt-template",
+  "version": 1,
+  "template": {
+    "scenario": "weigh_order",
+    "name": "原料称重结算单（241 针式）",
+    "paper": "dot241",
+    "layout": "sheet",
+    "title": "原料称重结算单",
+    "copyNote": "",
+    "showReprintBadge": false,
+    "showStationName": true,
+    "showStationAddress": false,
+    "showStationPhone": false,
+    "showTitle": true,
+    "showCopyNote": false,
+    "showDocNo": false,
+    "showDocDate": false,
+    "showHeaderRule": false,
+    "showFooter": false,
+    "sections": [
+      {
+        "id": "raw-weigh-meta",
+        "kind": "grid",
+        "rows": [
+          {
+            "cells": [
+              {
+                "label": "称重编号：",
+                "head": true,
+                "align": "left",
+                "fontSize": 12,
+                "border": false,
+                "valign": "middle",
+                "padding": 0
+              },
+              {
+                "key": "ticket_code",
+                "label": "",
+                "align": "left",
+                "fontSize": 12,
+                "border": false,
+                "valign": "middle",
+                "padding": 0
+              },
+              {
+                "label": "打印时间：",
+                "head": true,
+                "align": "right",
+                "fontSize": 12,
+                "border": false,
+                "valign": "middle",
+                "padding": 0
+              },
+              {
+                "key": "print_at",
+                "label": "",
+                "align": "right",
+                "fontSize": 12,
+                "border": false,
+                "valign": "middle",
+                "nowrap": true,
+                "padding": 0
+              }
+            ]
+          }
+        ],
+        "colWidths": [
+          11,
+          45,
+          12,
+          22
+        ]
+      },
+      {
+        "id": "raw-weigh-detail",
+        "kind": "grid",
+        "rows": [
+          {
+            "cells": [
+              {
+                "label": "交货人",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "party_name",
+                "label": "",
+                "colspan": 3,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "身份证号码",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "id_card_masked",
+                "label": "",
+                "colspan": 3,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              }
+            ]
+          },
+          {
+            "cells": [
+              {
+                "label": "联系方式",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "party_phone",
+                "label": "",
+                "colspan": 3,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "地址",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "party_address",
+                "label": "",
+                "colspan": 3,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              }
+            ]
+          },
+          {
+            "cells": [
+              {
+                "label": "货物类别",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "goods_type",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "名称",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "variety_name",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "等级",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "grade",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "车号",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "vehicle_no",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              }
+            ]
+          },
+          {
+            "cells": [
+              {
+                "label": "毛重（kg）",
+                "head": true,
+                "align": "center",
+                "fontSize": 12,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "gross_weight",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "皮重（kg）",
+                "head": true,
+                "align": "center",
+                "fontSize": 12,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "tare_weight",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "净重（kg）",
+                "head": true,
+                "align": "center",
+                "fontSize": 12,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "net_weight",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "扣重（kg）",
+                "head": true,
+                "align": "center",
+                "fontSize": 12,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "deduct_total",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              }
+            ]
+          },
+          {
+            "cells": [
+              {
+                "label": "结算重量（kg）",
+                "head": true,
+                "align": "center",
+                "fontSize": 12,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "settlement_weight",
+                "label": "",
+                "align": "center",
+                "fontSize": 14,
+                "bold": true,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "单价（元/kg）",
+                "head": true,
+                "align": "center",
+                "fontSize": 12,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "price_per_kg",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "金额（元）",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "payable_amount",
+                "label": "",
+                "colspan": 3,
+                "align": "right",
+                "fontSize": 14,
+                "bold": true,
+                "valign": "middle",
+                "padding": 4
+              }
+            ]
+          },
+          {
+            "cells": [
+              {
+                "label": "称重时间",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "weigh_at",
+                "label": "",
+                "colspan": 3,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "称重员",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "key": "weigher",
+                "label": "",
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "收款人",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              },
+              {
+                "label": "",
+                "head": true,
+                "align": "center",
+                "fontSize": 13,
+                "valign": "middle",
+                "padding": 3
+              }
+            ]
+          }
+        ],
+        "colWidths": [
+          11,
+          13,
+          13,
+          13,
+          12,
+          11,
+          13,
+          14
+        ],
+        "rowHeights": [
+          26,
+          26,
+          26,
+          27,
+          30,
+          27
+        ]
+      },
+      {
+        "id": "raw-weigh-notes",
+        "kind": "grid",
+        "rows": [
+          {
+            "cells": [
+              {
+                "label": "*** 请妥善保管，遗失不补 ***",
+                "head": true,
+                "align": "left",
+                "fontSize": 12,
+                "border": false,
+                "valign": "middle",
+                "padding": 0
+              },
+              {
+                "key": "print_number",
+                "label": "",
+                "align": "right",
+                "fontSize": 12,
+                "border": false,
+                "valign": "middle",
+                "padding": 0
+              }
+            ]
+          }
+        ],
+        "colWidths": [
+          7,
+          3
+        ]
+      }
+    ],
+    "updatedAt": ""
+  }
+}

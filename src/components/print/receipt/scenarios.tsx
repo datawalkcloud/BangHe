@@ -683,10 +683,12 @@ const WEIGH_SPEC: ScenarioSpec = {
   fields: WEIGH_FIELDS,
   groups: WEIGH_GROUPS,
   sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, order: SAMPLE_ORDER, qc: SAMPLE_QC, party: SAMPLE_PARTY, printNumber: 1 }),
-  resolveField: (key, ctx) => {
+  resolveField: (key, ctx, opts) => {
     const o = ctx.order;
     if (!o) return "—";
     const qc = ctx.qc;
+    // 格子关了单位时只印数字（见 types.ts::GridCell.showUnit）
+    const unit = opts?.showUnit !== false;
     switch (key) {
       case "party_name": return o.party_name;
       case "id_card_masked": return maskIdCard(o.id_card_no);
@@ -715,20 +717,20 @@ const WEIGH_SPEC: ScenarioSpec = {
       case "weight_source_label": return o.weight_source === "scale" ? "地磅读数" : "人工手录";
       // 超容差皮重：捕获仍有效，但票面必须把提醒印出来（与详情页醒目条同源，读 tare_override_reason）
       case "tare_warning": return o.tare_override_reason ?? "—";
-      case "gross_weight": return weight(o.gross_weight_01kg);
-      case "tare_weight": return weight(o.tare_weight_01kg);
-      case "net_weight": return weight(o.net_weight_01kg);
+      case "gross_weight": return weight(o.gross_weight_01kg, unit);
+      case "tare_weight": return weight(o.tare_weight_01kg, unit);
+      case "net_weight": return weight(o.net_weight_01kg, unit);
       // 袋重与其他扣没有第二个来源（结算那一刻由人当场填），票面照磅单现值印，不标预估
-      case "package_deduct": return weight(o.package_deduct_01kg);
+      case "package_deduct": return weight(o.package_deduct_01kg, unit);
       // 扣水/扣杂在未结算时磅单那两列还是 0，而真实会扣的是**化验建议**（`settleDefaults` 的
       // 兜底顺序就是"磅单值优先、化验建议其次"）。若不印化验建议，票面会出现"扣水 0.0kg
       // 却按 12.5kg 扣了钱"——预估应付与扣重栏当场自相矛盾，所以整组一起走预估。
-      case "moisture_deduct": return settledOrPreview(o, qc, weight(o.moisture_deduct_01kg), (p) => weight(p.moisture_deduct_01kg));
-      case "impurity_deduct": return settledOrPreview(o, qc, weight(o.impurity_deduct_01kg), (p) => weight(p.impurity_deduct_01kg));
-      case "other_deduct": return weight(o.other_deduct_01kg);
-      case "deduct_total": return settledOrPreview(o, qc, weight(o.deduct_total_01kg), (p) => weight(p.deduct_total_01kg));
-      case "settlement_weight": return settledOrPreview(o, qc, weight(o.settlement_weight_01kg), (p) => weight(p.settlement_weight_01kg));
-      case "settlement_weight_ton": return settledOrPreview(o, qc, ton(o.settlement_weight_01kg), (p) => ton(p.settlement_weight_01kg));
+      case "moisture_deduct": return settledOrPreview(o, qc, weight(o.moisture_deduct_01kg, unit), (p) => weight(p.moisture_deduct_01kg, unit));
+      case "impurity_deduct": return settledOrPreview(o, qc, weight(o.impurity_deduct_01kg, unit), (p) => weight(p.impurity_deduct_01kg, unit));
+      case "other_deduct": return weight(o.other_deduct_01kg, unit);
+      case "deduct_total": return settledOrPreview(o, qc, weight(o.deduct_total_01kg, unit), (p) => weight(p.deduct_total_01kg, unit));
+      case "settlement_weight": return settledOrPreview(o, qc, weight(o.settlement_weight_01kg, unit), (p) => weight(p.settlement_weight_01kg, unit));
+      case "settlement_weight_ton": return settledOrPreview(o, qc, ton(o.settlement_weight_01kg, unit), (p) => ton(p.settlement_weight_01kg, unit));
       // 单价是**确定值**：制单那一刻就按价目表落过价，磅房事后改的也落在这同一列上
       // （见 `orders.rs::create_order` / `set_price`）。所以票面这一栏不再是"—"。
       case "price_per_kg": return price(o.price_fen_per_ton);
@@ -777,9 +779,10 @@ const QC_SPEC: ScenarioSpec = {
   groups: ["基本信息", "判定", "留样", "署名"],
   tables: QC_TABLES,
   sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, qc: SAMPLE_QC, order: SAMPLE_ORDER }),
-  resolveField: (key, ctx) => {
+  resolveField: (key, ctx, opts) => {
     const r = ctx.qc;
     if (!r) return "—";
+    const unit = opts?.showUnit !== false;
     switch (key) {
       case "order_no": return r.order_no;
       case "party_name": return r.party_name;
@@ -787,8 +790,8 @@ const QC_SPEC: ScenarioSpec = {
       case "test_method_label": return TEST_METHOD[r.test_method];
       case "grade": return r.grade ? (GRADES.includes(r.grade) ? r.grade : "—") : "未定级";
       case "decision_label": return QC_DECISION[r.decision].label;
-      case "moisture_deduct": return weight(r.moisture_deduct_01kg);
-      case "impurity_deduct": return weight(r.impurity_deduct_01kg);
+      case "moisture_deduct": return weight(r.moisture_deduct_01kg, unit);
+      case "impurity_deduct": return weight(r.impurity_deduct_01kg, unit);
       case "reject_reason": return r.reject_reason ?? "—";
       case "retention_no": return r.retention_no ?? "—";
       case "retention_until": return r.retention_until ?? "—";
@@ -896,9 +899,10 @@ const OUTBOUND_SPEC: ScenarioSpec = {
   fields: OUTBOUND_FIELDS,
   groups: ["基本信息", "重量", "金额", "署名"],
   sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, outbound: SAMPLE_OUTBOUND }),
-  resolveField: (key, ctx) => {
+  resolveField: (key, ctx, opts) => {
     const o = ctx.outbound;
     if (!o) return "—";
+    const unit = opts?.showUnit !== false;
     switch (key) {
       case "order_no": return o.order_no;
       case "business_date": return o.business_date;
@@ -914,10 +918,10 @@ const OUTBOUND_SPEC: ScenarioSpec = {
       // 超库存不拦车（03 §9.28），但这句话必须跟着粮出门：账面不够这一格是服务端复算写进去的，
       // 票上印出来，事后对账的人才知道这一车出的是"未结算入仓量不算数"的那部分
       case "stock_warning": return o.stock_warning ?? "—";
-      case "gross_weight": return o.gross_weight_01kg == null ? "—" : weight(o.gross_weight_01kg);
-      case "tare_weight": return o.tare_weight_01kg == null ? "—" : weight(o.tare_weight_01kg);
-      case "net_weight": return o.net_weight_01kg == null ? "—" : weight(o.net_weight_01kg);
-      case "net_weight_ton": return o.net_weight_01kg == null ? "—" : ton(o.net_weight_01kg);
+      case "gross_weight": return o.gross_weight_01kg == null ? "—" : weight(o.gross_weight_01kg, unit);
+      case "tare_weight": return o.tare_weight_01kg == null ? "—" : weight(o.tare_weight_01kg, unit);
+      case "net_weight": return o.net_weight_01kg == null ? "—" : weight(o.net_weight_01kg, unit);
+      case "net_weight_ton": return o.net_weight_01kg == null ? "—" : ton(o.net_weight_01kg, unit);
       case "weight_source_label": return o.weight_source === "scale" ? "地磅读数" : "人工手录";
       // 「这重量怎么来的」整句给迎检看：两次称重 / 只称了一项 / 压根没上磅，三种情形分开说
       case "weigh_note": {
@@ -962,9 +966,10 @@ const VOUCHER_SPEC: ScenarioSpec = {
   fields: VOUCHER_FIELDS,
   groups: ["基本信息", "重量", "金额", "车辆", "箱封", "备注"],
   sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, outbound: SAMPLE_VOUCHER_OUTBOUND }),
-  resolveField: (key, ctx) => {
+  resolveField: (key, ctx, opts) => {
     const o = ctx.outbound;
     if (!o) return "—";
+    const unit = opts?.showUnit !== false;
     switch (key) {
       case "order_no": return o.order_no;
       case "business_date": return o.business_date;
@@ -976,9 +981,9 @@ const VOUCHER_SPEC: ScenarioSpec = {
       case "receiver": return o.party_name ?? o.counterparty_label ?? "";
       case "contract_no": return "";
       case "warehouse": return `${o.warehouse_name}${o.slot_label ? ` / ${o.slot_label}` : ""}`;
-      case "gross_weight": return weight(o.gross_weight_01kg);
-      case "tare_weight": return weight(o.tare_weight_01kg);
-      case "net_weight": return weight(o.net_weight_01kg);
+      case "gross_weight": return weight(o.gross_weight_01kg, unit);
+      case "tare_weight": return weight(o.tare_weight_01kg, unit);
+      case "net_weight": return weight(o.net_weight_01kg, unit);
       case "gross_at": return voucherWeighTime(o, "gross");
       case "tare_at": return voucherWeighTime(o, "tare");
       case "price_per_kg": return price(o.price_fen_per_ton);
@@ -1011,14 +1016,15 @@ const LEDGER_SPEC: ScenarioSpec = {
   groups: ["汇总"],
   tables: LEDGER_TABLES,
   sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, ledgerRows: SAMPLE_LEDGER }),
-  resolveField: (key, ctx) => {
+  resolveField: (key, ctx, opts) => {
     const rows = ctx.ledgerRows ?? [];
     const sum = (f: (r: LedgerRow) => number) => rows.reduce((n, r) => n + f(r), 0);
+    const unit = opts?.showUnit !== false;
     switch (key) {
       case "period": return rows.length ? `${rows[0].business_date} 起` : "—";
       case "row_count": return `${rows.length} 行`;
-      case "sum_net": return weight(sum((r) => r.net_weight_01kg ?? 0));
-      case "sum_settle": return weight(sum((r) => r.settlement_weight_01kg ?? 0));
+      case "sum_net": return weight(sum((r) => r.net_weight_01kg ?? 0), unit);
+      case "sum_settle": return weight(sum((r) => r.settlement_weight_01kg ?? 0), unit);
       case "sum_goods": return money(sum((r) => r.goods_amount_fen ?? 0));
       case "sum_payable": return money(sum((r) => r.payable_amount_fen ?? 0));
       case "sum_paid": return money(sum((r) => r.paid_amount_fen ?? 0));
@@ -1049,16 +1055,17 @@ const DAILY_SPEC: ScenarioSpec = {
   groups: ["汇总"],
   tables: DAILY_TABLES,
   sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, daily: SAMPLE_DAILY }),
-  resolveField: (key, ctx) => {
+  resolveField: (key, ctx, opts) => {
     const d = ctx.daily;
     if (!d) return "—";
     const t = d.total;
+    const unit = opts?.showUnit !== false;
     switch (key) {
       case "date": return d.date;
       case "orders": return `${t.orders} 单`;
       case "parties": return `${t.parties} 人`;
-      case "net": return weight(t.net_01kg);
-      case "settle": return weight(t.settle_01kg);
+      case "net": return weight(t.net_01kg, unit);
+      case "settle": return weight(t.settle_01kg, unit);
       case "goods": return money(t.goods_fen);
       case "payable": return money(t.payable_fen);
       case "paid": return money(t.paid_fen);

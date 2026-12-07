@@ -130,12 +130,30 @@ export interface GridCell {
   rowspan?: number;
   /** 数值类用等宽，便于一列对齐 */
   kind?: FieldKind;
+  /**
+   * 重量类（`weight` / `ton`）这一格印不印数值后面的单位后缀（" kg" / " t"）。
+   *
+   * 缺省印（判 `!== false`，这个字段出现之前存下来的模板一律照旧带单位）。关掉它的用处是
+   * 票样在表头声明了单位口径（「单位：kg、元」或「毛重（kg）」）——那种纸上每格再补一个
+   * kg 既重复又占窄列的宽度，241 针式那几个重量列本来就差两三个字符就要折行。
+   * 只在重量类字段上有效：金额/百分数这些格式化出口本来就不带后缀，写了也不改变什么。
+   */
+  showUnit?: boolean;
   /** 表头格：只印标签、垂直居中，取值在它右边那一格（见上面的说明） */
   head?: boolean;
   /** 站长在编辑器里调的对齐；缺省按表头格居中、值格左对齐的历史行为 */
   align?: "left" | "center" | "right";
   /** 站长在编辑器里调的字号（px），缺省沿用票面 12px */
   fontSize?: number;
+  /**
+   * 这一格的行距（倍数，如 1.3）。缺省：表头格继承票面的 1.6，取值格用 1.35。
+   *
+   * 为什么要能调：表头格（`head`）的文字直接落在 `<td>` 里、吃票面根上的 `leading-[1.6]`，
+   * 取值格的内层 `<p>` 却是写死的 1.35——同一行两套行距，行高地板由表头格抬起来。
+   * 241 那种一行排四栏（标签｜值｜标签｜值）的表格，站长把字号从 13 调到 15，行高跟着
+   * 1.6 一起长，整张单子就顶出纸去；只能反过来把字号调小。有了这一项才能「字号加大、行距收住」。
+   */
+  lineHeight?: number;
   /** 加粗 / 斜体，缺省关闭 */
   bold?: boolean;
   italic?: boolean;
@@ -283,6 +301,15 @@ export interface ReceiptTemplate {
   /** 票头票据标题（如「收购码单（过磅单）」）是否展示。缺省视为展示（`!== false`）。 */
   showTitle?: boolean;
   /**
+   * 单据风格（A4 / 241）票头两行（站点名、票据标题）的行距倍数。缺省：继承票面根上的 1.6。
+   * 为什么要能调：这两行字本身只有 19px + 15px，但 1.6 的行距把它们撑成 30.4 + 24 = 54.4px，
+   * 241 三等分上光票头就吃掉 14.9mm——单子越排越挤，中间表格的行高反而不够。
+   * 调成 1.2 只压掉那两行多余的空隙，字号、字重、字距都不动，抬头照样显眼。
+   * 只管单据风格那两行；热敏票头的第一行本来就写死 `leading-[1.2]`（机头打的是点阵，不是这套 CSS），
+   * 和地址电话一样，这个开关不在小票上生效。
+   */
+  headerLeading?: number;
+  /**
    * 联次说明是否展示。小票风格票头与票尾各印一次、单据风格在票尾——那是同一句话的两处落点，
    * 算同一个东西，开关一起关。缺省视为展示。
    */
@@ -325,6 +352,18 @@ export interface ReceiptContext {
   daily?: DailyReport;
 }
 
+/**
+ * 解析一个格子时的版式选项。
+ *
+ * 为什么单开一个参数而不是塞进 `ReceiptContext`：这些是**这一格**的设置，而 ctx 是整张票的
+ * 数据载荷——一张固定表格里「毛重」不带单位、「结算重量」带单位是合法版式，ctx 装不下这个区分。
+ * 只有重量类字段读它，其它 kind 的格式化出口本来就不带后缀。
+ */
+export interface FieldRenderOpts {
+  /** 数值后面的单位后缀（" kg" / " t"）印不印，缺省印（见 `GridCell.showUnit`） */
+  showUnit?: boolean;
+}
+
 /** 场景规格：目录 + 解析器 + 样例，渲染器与编辑器都只认这个接口 */
 export interface ScenarioSpec {
   id: ReceiptScenario;
@@ -337,8 +376,8 @@ export interface ScenarioSpec {
   groups: string[];
   /** 表格型数据集（质检指标 / 结算磅单明细 / 台账行 / 日报表品种行） */
   tables?: TableDef[];
-  /** 按 key 把一条上下文数据解析成票面文本 */
-  resolveField: (key: string, ctx: ReceiptContext) => ReactNode;
+  /** 按 key 把一条上下文数据解析成票面文本；格子级版式选项走第三个参数 */
+  resolveField: (key: string, ctx: ReceiptContext, opts?: FieldRenderOpts) => ReactNode;
   /** 取某数据集的行（已解析为「列 key → 文本」），无该数据集返回空 */
   tableRows?: (dataset: string, ctx: ReceiptContext) => Array<Record<string, ReactNode>>;
   /** 编辑器实时预览用的样例上下文（不依赖接口） */

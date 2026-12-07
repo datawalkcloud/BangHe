@@ -33,6 +33,7 @@ import {
 import { Choose } from "@/components/business/Choose";
 import { CallOut, PageHeader } from "@/components/business/layout";
 import { defaultTemplate, normalizeTemplate, presetsFor, uid } from "./defaults";
+import { newerFactoryLayoutFor, refreshHintKey } from "./preset-refresh";
 import { canMoveGridRow, editGrid, gridCellNeighbors, placeGridCells, type GridOperation, type GridPosition } from "./grid-layout";
 import { fingerprint, matchPreset } from "./preset-match";
 import { MAX_TEMPLATE_JSON_BYTES, parseTemplateJson, serializeTemplateJson, unavailableTemplateBindings } from "./template-json";
@@ -53,6 +54,30 @@ import { BLOCK_LABEL, CODE_STYLE_LABEL } from "./types";
 const THERMAL: PaperKind[] = ["thermal80", "thermal58"];
 const BASE_SETTINGS = "";
 type TemplateImport = { filename: string; template: ReceiptTemplate };
+
+/**
+ * 「出厂版式已更新」这条提示的「保留我这版」记账。
+ * 键里带上当前出厂版式的指纹（`preset-refresh.refreshHintKey`），所以下次出厂再改版式，
+ * 键就变了、提示自动重新出现一次——不会因为上次点了「保留」就永远闭嘴。
+ */
+const REFRESH_DISMISS_KEY = "banghe-receipt-layout-refresh";
+function readRefreshDismissals(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(REFRESH_DISMISS_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function writeRefreshDismissal(key: string): string[] {
+  const next = [...new Set([...readRefreshDismissals(), key])];
+  try {
+    localStorage.setItem(REFRESH_DISMISS_KEY, JSON.stringify(next));
+  } catch {
+    // 存不下（隐私模式/配额）也只是这条提示会再出现一次，不影响任何数据
+  }
+  return next;
+}
 
 /**
  * 编辑器的场景标签页。
@@ -117,10 +142,20 @@ export function ReceiptTemplateEditor() {
   const [pendingImport, setPendingImport] = useState<TemplateImport | null>(null);
   const [templateIo, setTemplateIo] = useState<"import" | "export" | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
-  const [previewZoom, setPreviewZoom] = useState<"fit" | 1>("fit");
+  const [chosenPreviewZoom, setPreviewZoom] = useState<"fit" | 1>();
+  // 宽纸缩进侧栏后小字难以辨认，默认以实际字号编辑，整张版式可切到适应宽度。
+  const previewZoom = chosenPreviewZoom ?? (THERMAL.includes(draft.paper) ? "fit" : 1);
   const propertiesRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const presets = useMemo(() => presetsFor(scenario, paper), [scenario, paper]);
+  /**
+   * 出厂版式改版了、而这一份是站点自己动过的：给一条一键提示，不背着人覆盖。
+   * 「存过一次但一格没改」的那种在存储载入时就被换成新版式了（`preset-refresh`），
+   * 走到这里的必然撞得上新版式，所以这条提示只会在真有定制内容时出现。
+   */
+  const freshLayout = useMemo(() => newerFactoryLayoutFor(draft), [draft]);
+  const [refreshDismissals, setRefreshDismissals] = useState<string[]>(readRefreshDismissals);
+  const showRefreshHint = !!freshLayout && !refreshDismissals.includes(refreshHintKey(freshLayout));
   /** 241 各等分纸高是硬边界：内容高度超了就要在编辑器里说，别等打到纸上才发现 */
   const [fit, setFit] = useState<{ mm: number; usable: number } | null>(null);
   useEffect(() => {
@@ -169,7 +204,7 @@ export function ReceiptTemplateEditor() {
       : effectiveTemplate(scenario, paper));
     setSelection({ sectionId: BASE_SETTINGS });
     propertiesRef.current?.scrollTo({ top: 0 });
-    previewRef.current?.scrollTo({ top: 0 });
+    previewRef.current?.scrollTo({ top: 0, left: 0 });
   }, [scenario, paper]);
 
   function loadImportedTemplate({ template, filename }: TemplateImport) {
@@ -676,6 +711,25 @@ export function ReceiptTemplateEditor() {
             ) : (
               <section className="space-y-2">
                 <h3 className="text-sm font-semibold">基础设置</h3>
+                {showRefreshHint && freshLayout && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-black/15 bg-black/[0.03] px-2.5 py-2 text-xs">
+                    <span className="min-w-0 flex-1">出厂的「{freshLayout.name}」这轮改了版式。你这版自己动过，不替你覆盖。</span>
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setDraft(structuredClone(freshLayout));
+                        setImportedFile(null);
+                        setSelection({ sectionId: BASE_SETTINGS });
+                        toast.message(`已换成新版式「${freshLayout.name}」`, { description: "点「保存模板」后，该场景打印即用这份版式。" });
+                      }}
+                    >
+                      换成新版式
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => setRefreshDismissals(writeRefreshDismissal(refreshHintKey(freshLayout)))}>
+                      保留我这版
+                    </Button>
+                  </div>
+                )}
                 {presets.length > 1 && (
                   <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                     载入版式预设
@@ -758,6 +812,19 @@ export function ReceiptTemplateEditor() {
                     </span>
                   </Label>
                   <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                    标题行距
+                    <Choose
+                      value={String(draft.headerLeading ?? "")}
+                      onChange={(v) => patch({ headerLeading: v ? Number(v) : undefined })}
+                      options={[{ value: "", label: "自动" }, ...[1.2, 1.3, 1.4, 1.6].map((n) => ({ value: String(n), label: String(n) }))]}
+                      size="sm"
+                      aria-label="标题行距"
+                    />
+                    <span className="text-[10px] text-muted-foreground">
+                      只管 A4 / 241 票头那两行；自动=沿票面 1.6。字撑得高不等于字大，收到 1.2 省出来的高度够表格多排一行
+                    </span>
+                  </Label>
+                  <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                     联次说明
                     <span className="flex h-8 items-center gap-2">
                       <Switch checked={draft.showCopyNote !== false} onCheckedChange={(v) => patch({ showCopyNote: v })} />
@@ -829,7 +896,7 @@ export function ReceiptTemplateEditor() {
               <span className="text-[11px] text-muted-foreground">
                 {draft.paper === "dot241" ? DOT241_DIVISIONS[division].note : PAPER_SPEC[draft.paper].note}
               </span>
-              <Button size="xs" variant="outline" onClick={() => setPreviewZoom((zoom) => zoom === "fit" ? 1 : "fit")}>
+              <Button size="xs" variant="outline" onClick={() => setPreviewZoom(previewZoom === "fit" ? 1 : "fit")}>
                 {previewZoom === "fit" ? "实际大小" : "适应宽度"}
               </Button>
             </div>
@@ -840,14 +907,14 @@ export function ReceiptTemplateEditor() {
               请减少行、缩小字号或换更大的等分纸。
             </div>
           )}
-          <div ref={previewRef} className="min-h-0 flex-1 overflow-y-auto p-3">
+          <div ref={previewRef} className="min-h-0 flex-1 overflow-auto p-3">
             {/* 出纸去向：热敏走小票机（ESC/POS 直连），A4 / 针式走系统打印队列——打印测试据此分流 */}
             <p className="mb-2 text-[10px] text-muted-foreground">
               {THERMAL.includes(draft.paper)
                 ? printerNote
                 : `${PAPER[draft.paper]}不进小票机，「打印测试」将走窗口打印预览`}
             </p>
-            <div className="receipt-layout-preview" data-zoom={previewZoom} onClick={selectFromPreview}>
+            <div className="receipt-layout-preview" onClick={selectFromPreview}>
               <PaperFrame paper={draft.paper} zoom={previewZoom}>
                 <ReceiptDocument
                   template={draft}
@@ -1197,6 +1264,11 @@ function GridEditor({
     { value: "", label: "空白格（票面留空供手写）" },
     ...spec.fields.map((f) => ({ value: f.key, label: f.label })),
   ];
+  // 「重量单位」这一档只在重量类格子上出现：金额、百分数那些格式化出口本来就不带后缀，给了开关也没效果。
+  // 绑定的分享 JSON 里格子常常没写 kind，所以退回字段目录去认这一格是什么
+  const currentField = spec.fields.find((f) => f.key === current?.key);
+  const currentKind = current?.kind ?? currentField?.kind;
+  const weightCell = currentKind === "weight" || currentKind === "ton";
 
   function apply(operation: GridOperation, span?: number) {
     const edit = editGrid(sec, at, operation, span);
@@ -1360,6 +1432,16 @@ function GridEditor({
                 aria-label="字号"
               />
             </label>
+            <label className="flex items-center gap-1 text-[11px] text-muted-foreground" title="这一格的行距倍数。自动=表头格沿票面 1.6、取值格 1.35；241 那种一行四栏的表格把字号调大时，先收表头格的行距，行高才不会跟着字号一起顶出纸。">
+              行距
+              <Choose
+                value={String(current.lineHeight ?? "")}
+                onChange={(v) => patchCell({ lineHeight: v ? Number(v) : undefined })}
+                options={[{ value: "", label: "自动" }, ...[1.2, 1.3, 1.4, 1.6].map((n) => ({ value: String(n), label: String(n) }))]}
+                size="sm"
+                aria-label="行距"
+              />
+            </label>
             <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
               <Checkbox
                 checked={!!current.head}
@@ -1409,6 +1491,15 @@ function GridEditor({
               <Checkbox checked={!!current.nowrap} onCheckedChange={(v) => patchCell({ nowrap: v === true })} />
               不换行
             </label>
+            {weightCell && (
+              <label
+                className="flex items-center gap-1 text-[11px] text-muted-foreground"
+                title="关掉后这一格只印数字：单位写在表头那一格（如「单位：kg、元」「毛重（kg）」）时，值上再带一个 kg 既重复又挤窄列"
+              >
+                <Checkbox checked={current.showUnit !== false} onCheckedChange={(v) => patchCell({ showUnit: v === true })} />
+                重量单位
+              </label>
+            )}
             <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
               底色
               <input
