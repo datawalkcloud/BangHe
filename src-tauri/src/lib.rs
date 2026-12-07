@@ -195,6 +195,7 @@ pub fn run() {
             orders::party_list,
             orders::party_get,
             orders::party_save,
+            orders::party_delete,
             orders::party_verify_set,
             orders::party_phone_set,
             orders::party_photo_set,

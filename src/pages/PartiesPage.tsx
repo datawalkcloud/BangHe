@@ -35,7 +35,7 @@ import { WeightField } from "@/components/business/NumField";
 import { PlateField } from "@/components/business/PlateField";
 import { alnumKeys, digitKeys, KeypadInput } from "@/components/ui/keypad";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
-import { detailColumn } from "@/components/business/quickDetail";
+import { useQuickDetail } from "@/components/business/quickDetail";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -211,6 +211,7 @@ function DupAdoptHint({ text, canAdopt, onAdopt }: { text: string; canAdopt: boo
 
 export function PartiesPage() {
   const queryClient = useQueryClient();
+  const detailOpen = useQuickDetail((s) => s.open);
   const cardError = useDeviceStore((s) => s.reader.idcard.error);
   const lastCard = useDeviceStore((s) => s.reader.idcard.last);
   const { data: warehouses = [] } = useWarehouses();
@@ -221,6 +222,8 @@ export function PartiesPage() {
   /** 「读卡建档」的放卡监听弹窗：开着就一直寻卡，读到卡或被关掉才停 */
   const [scanOpen, setScanOpen] = useState(false);
   const [form, setForm] = useState<PartyForm>(emptyForm);
+  /** 待确认的删除对象：确认弹窗与品种删除同一形状 */
+  const [pendingDelete, setPendingDelete] = useState<Party | null>(null);
 
   const { data: rows = [], isPending } = useQuery({
     queryKey: ["parties", kw, type],
@@ -379,6 +382,19 @@ export function PartiesPage() {
     onError: (e: Error) => toast.error(`保存失败：${e.message}`),
   });
 
+  /** 删除走真库 `party_delete` 软删：有历史单据的档案由服务端拒删并点明引用数，前端只转述 */
+  const del = useMutation({
+    mutationFn: (id: number) => api.deleteParty({ party_id: id, operator_id: actorId() }),
+    onSuccess: (p) => {
+      toast.success(`已删除档案：${p.name}（${p.code}）`);
+      setPendingDelete(null);
+      void queryClient.invalidateQueries({ queryKey: ["parties"] });
+      void queryClient.invalidateQueries({ queryKey: ["party", p.id] });
+      void queryClient.invalidateQueries({ queryKey: ["audits"] });
+    },
+    onError: (e: Error) => toast.error(`删除失败：${e.message}`),
+  });
+
   /**
    * 自然人走 GB 11643 校验位；企业与合作社拿的是统一社会信用代码，
    * 校验规则不同（那是另一套模 31 校验），首版只校长度与字符集。
@@ -463,9 +479,54 @@ export function PartiesPage() {
         sortValue: (p) => p.credit_limit_fen,
       },
       { key: "account", header: "结算账户", cell: (p) => <span className="tnum text-xs">{orDash(p.bank_account)}</span> },
-      detailColumn("party", (p) => p.id),
+      {
+        key: "__actions",
+        header: "操作",
+        align: "right",
+        cell: (p) => (
+          <span className="flex items-center justify-end gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="text-xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                setForm(formOf(p));
+                setOpen(true);
+              }}
+            >
+              编辑
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="text-xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                detailOpen("party", p.id);
+              }}
+            >
+              详情
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="text-destructive hover:text-destructive"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPendingDelete(p);
+              }}
+            >
+              <Trash2Icon /> 删除
+            </Button>
+          </span>
+        ),
+      },
     ],
-    [],
+    [detailOpen],
   );
 
   return (
@@ -780,6 +841,36 @@ export function PartiesPage() {
             >
               <ContactIcon />
               {save.isPending ? "保存中…" : form.id == null ? "建档" : "保存修改"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pendingDelete !== null}
+        onOpenChange={(v) => {
+          if (!v) setPendingDelete(null);
+        }}
+      >
+        <DialogContent className="max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm">删除档案</DialogTitle>
+            <DialogDescription className="text-xs">
+              将从售粮人档案中移除
+              {pendingDelete ? <span className="font-medium"> {pendingDelete.name} · {pendingDelete.code}</span> : null}
+              。已被磅单、出库单或结算单引用过的档案不可删除，只能「停用」；历史磅单永不因删档而改动。此操作不可撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPendingDelete(null)}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={del.isPending}
+              onClick={() => pendingDelete && del.mutate(pendingDelete.id)}
+            >
+              {del.isPending ? "删除中…" : "确认删除"}
             </Button>
           </DialogFooter>
         </DialogContent>

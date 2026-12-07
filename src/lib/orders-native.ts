@@ -73,6 +73,7 @@ function a2args(cmd: string, a: unknown[]): Record<string, unknown> {
 }
 
 export type PartySaveInput = Parameters<typeof mock.saveParty>[0];
+export type PartyDeleteInput = Parameters<typeof mock.deleteParty>[0];
 export type PartyVerifyInput = Parameters<typeof mock.setPartyVerified>[0];
 export type PartyPhoneInput = Parameters<typeof mock.setPartyPhone>[0];
 export type PartyPhotoInput = Parameters<typeof mock.setPartyPhoto>[0];
@@ -91,6 +92,8 @@ export const ordersApi = {
   listParties: route1<[keyword: string, type?: Party["party_type"] | "all"], Party[]>("party_list", (kw, type) => mock.listParties(kw, type)),
   getParty: route1<[id: number], PartyDetail | null>("party_get", (id) => mock.getParty(id)),
   saveParty: routeSave<Party, PartySaveInput>("party_save", (i) => mock.saveParty(i)),
+  /** 删除档案（真库软删 `party_delete`）：被磅单/出库单/结算单挂过即拒删，服务端点明引用数 */
+  deleteParty: routeSave<Party, PartyDeleteInput>("party_delete", (i) => mock.deleteParty(i)),
   /**
    * 读卡核对通过 → 升级「已核验」，对应真库 `party_verify_set`。
    *

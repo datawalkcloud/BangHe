@@ -1628,6 +1628,81 @@ pub fn set_party_verified(
         .ok_or_else(|| "档案不存在".to_string())
 }
 
+// ------------------------------------------------------------ 档案删除（软删）
+//
+// 02 §F3.1 的口径是"被引用档案禁止删除只可停用"：这里只放开**从未挂过单**的档案
+// （错录、重复建的空档）。历史单据的售粮人不能凭空消失，判据是三张单据表逐个计数。
+// 落库走 `party.deleted_at` 软删（0001 §3.4：档案表带软删列，读写路径已全带
+// `deleted_at IS NULL` 闸门），并顺手 `status = 'disabled'`——即便有旁路按 id 直取，
+// 也不会把一张已删档案当成可制单状态。
+// 配套：0038 迁移把 `idx_party_fp` / `uk_party_phone` 改成带 `deleted_at IS NULL` 的
+// 部分索引，否则软删档仍占着唯一位，同证号重新建档会撞出裸 SQLite 错。
+
+#[derive(Debug, Deserialize)]
+pub struct PartyDeleteInput {
+    pub party_id: i64,
+    /// 前端仍会带 operator_id，一律忽略，以会话为准
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub operator_id: Option<i64>,
+}
+
+pub fn delete_party(conn: &Connection, actor: &AuthProfile, input: PartyDeleteInput) -> Result<Party, String> {
+    let party = conn
+        .query_row(
+            &format!("{PARTY_SELECT} WHERE id = ?1 AND deleted_at IS NULL"),
+            params![input.party_id],
+            map_party_row,
+        )
+        .optional()
+        .map_err(|e| format!("检查档案失败：{e}"))?
+        .ok_or_else(|| "该售粮人档案不存在或已删除".to_string())?;
+
+    let refs = |sql: &str| -> Result<i64, String> {
+        conn.query_row(sql, params![party.id], |r| r.get(0))
+            .map_err(|e| format!("检查档案引用失败：{e}"))
+    };
+    let in_order = refs("SELECT COUNT(*) FROM weigh_order WHERE party_id = ?1")?;
+    let in_outbound = refs("SELECT COUNT(*) FROM outbound_order WHERE party_id = ?1")?;
+    let in_settle = refs("SELECT COUNT(*) FROM settlement WHERE party_id = ?1")?;
+    if in_order > 0 || in_outbound > 0 || in_settle > 0 {
+        let mut parts: Vec<String> = Vec::new();
+        if in_order > 0 {
+            parts.push(format!("磅单 {in_order} 条"));
+        }
+        if in_outbound > 0 {
+            parts.push(format!("出库单 {in_outbound} 条"));
+        }
+        if in_settle > 0 {
+            parts.push(format!("结算单 {in_settle} 条"));
+        }
+        let reason = format!("仍被{}引用，已拒绝删除", parts.join("、"));
+        audit(conn, actor, "party.delete", "party", &party.code, Some(&reason), None);
+        return Err(format!(
+            "档案「{}」{}，不能删除；如不再使用请改为「停用」",
+            party.name,
+            reason.replace("，已拒绝删除", "")
+        ));
+    }
+    let at = now_iso();
+    conn.execute(
+        "UPDATE party SET deleted_at = ?1, status = 'disabled', updated_at = ?1, updated_by = ?2
+         WHERE id = ?3 AND deleted_at IS NULL",
+        params![at, actor.id, party.id],
+    )
+    .map_err(|e| format!("档案删除失败：{e}"))?;
+    audit(
+        conn,
+        actor,
+        "party.delete",
+        "party",
+        &party.code,
+        Some(&format!("删除档案 {}（{}）", party.name, party.code)),
+        None,
+    );
+    Ok(party)
+}
+
 // --------------------------------------------------------- 联系电话就地维护
 //
 // 身份卡上那一格电话原本只是住址后面的一段灰字尾巴（与住址同字号同灰度），而它正下方
@@ -3154,6 +3229,12 @@ pub async fn party_verify_set(app: AppHandle, input: PartyVerifyInput) -> Result
 #[tauri::command]
 pub async fn party_phone_set(app: AppHandle, input: PartyPhoneInput) -> Result<Party, String> {
     write_tx(&app, move |conn, actor| set_party_phone(conn, actor, input), FLOOR_ROLES, "维护档案联系电话").await
+}
+
+/// 删除售粮人档案（软删）。与建档同岗；有历史单据的档案由服务层拒删并引导停用。
+#[tauri::command]
+pub async fn party_delete(app: AppHandle, input: PartyDeleteInput) -> Result<Party, String> {
+    write_tx(&app, move |conn, actor| delete_party(conn, actor, input), FLOOR_ROLES, "删除售粮人档案").await
 }
 
 /// 数据目录：附件落盘与读回都以它为根（03 §9.15 的 `file_path` 就是相对它的路径）。

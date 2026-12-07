@@ -218,6 +218,10 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0037_dot241_division.sql",
         sql: include_str!("migrations/0037_dot241_division.sql"),
     },
+    Migration {
+        name: "0038_party_delete_indexes.sql",
+        sql: include_str!("migrations/0038_party_delete_indexes.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。

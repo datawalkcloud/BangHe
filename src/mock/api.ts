@@ -660,6 +660,32 @@ export const api = {
     return created;
   },
 
+  /**
+   * 删除档案，与真库 `party_delete` 同一套闸门口径：被磅单/出库单/结算单挂过即拒删、
+   * 引导停用。真库是软删（`party.deleted_at`），mock 不建模软删可见性，直接把行摘掉。
+   */
+  async deleteParty(input: { party_id: number; operator_id: number }): Promise<Party> {
+    await sleep(60);
+    const idx = parties.findIndex((p) => p.id === input.party_id);
+    if (idx < 0) throw new Error("该售粮人档案不存在");
+    const p = parties[idx];
+    const parts: string[] = [];
+    const nOrder = orders.filter((o) => o.party_id === input.party_id).length;
+    if (nOrder) parts.push(`磅单 ${nOrder} 条`);
+    const nOut = listOutbound({ page_size: Number.MAX_SAFE_INTEGER }).rows.filter((d) => d.party_id === input.party_id).length;
+    if (nOut) parts.push(`出库单 ${nOut} 条`);
+    const nSettle = settlements.filter((s) => s.party_id === input.party_id).length;
+    if (nSettle) parts.push(`结算单 ${nSettle} 条`);
+    if (parts.length) {
+      const refs = `仍被${parts.join("、")}引用`;
+      auditMaster("party.delete", "party", p.code, input.operator_id, `${refs}，已拒绝删除`);
+      throw new Error(`档案「${p.name}」${refs}，不能删除；如不再使用请改为「停用」`);
+    }
+    const [removed] = parties.splice(idx, 1);
+    auditMaster("party.delete", "party", removed.code, input.operator_id, `删除档案 ${removed.name}（${removed.code}）`);
+    return removed;
+  },
+
   async saveVariety(
     input: Partial<GrainVariety> & { code: string; name: string; operator_id: number; id?: number | null },
   ): Promise<GrainVariety> {

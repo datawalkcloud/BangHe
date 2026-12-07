@@ -25,8 +25,8 @@ use banghe_lib::auth::AuthProfile;
 use banghe_lib::cards::{issue, pool_register, pool_retire, IssueInput, RegisterInput, RetireInput};
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::orders::{
-    capture, create_order, get_party, list_orders, list_parties, list_qc, load_order_full, log_print, open_orders, save_party, save_qc, settlement_of, settle, set_price, void_order, assign_destination,
-    party_photo_view, capture_photo_view, set_party_photo, set_party_verified, set_party_phone, update_meta, set_variety, PII_ID_CARD_VIEW_REASON, party_id_card_view, CaptureInput, CreateOrderInput, OrderFilters, PartyPhotoInput, PartyPhoneInput, PartySaveInput, PartyVerifyInput, PrintLogInput, QcIndicatorInput, QcListOpts, PriceAdjustInput, SaveQcInput, SettleInput, VarietyAdjustInput, VoidOrderInput, AssignDestinationInput, UpdateOrderInput,
+    capture, create_order, delete_party, get_party, list_orders, list_parties, list_qc, load_order_full, log_print, open_orders, save_party, save_qc, settlement_of, settle, set_price, void_order, assign_destination,
+    party_photo_view, capture_photo_view, set_party_photo, set_party_verified, set_party_phone, update_meta, set_variety, PII_ID_CARD_VIEW_REASON, party_id_card_view, CaptureInput, CreateOrderInput, OrderFilters, PartyDeleteInput, PartyPhotoInput, PartyPhoneInput, PartySaveInput, PartyVerifyInput, PrintLogInput, QcIndicatorInput, QcListOpts, PriceAdjustInput, SaveQcInput, SettleInput, VarietyAdjustInput, VoidOrderInput, AssignDestinationInput, UpdateOrderInput,
 };
 use banghe_lib::settlements::{credits, record_payment, RecordPaymentInput};
 
@@ -1099,6 +1099,57 @@ fn card_verify_writes_the_flag_only_on_an_exact_id_match() {
     .unwrap_err();
     assert!(e.contains("没登记证件号"), "无证号的档案要拒得说出原因：{e}");
     assert_eq!(get_party(&conn, b).unwrap().unwrap().party.id_card_verified, 0);
+}
+
+/// 档案删除的三条口径：未挂单可软删（行留在库里、活档查询不再可见）；挂过磅单拒删并
+/// 点明引用数；软删档不再占用证号/电话唯一位（0038 部分索引，验收就在这一条）。
+#[test]
+fn party_delete_is_soft_and_refuses_referenced_archives() {
+    let conn = db();
+    let me = actor(1, "station_master");
+
+    let a = new_party(&conn, "删得掉的", "110101199001010011");
+    let gone = delete_party(&conn, &me, PartyDeleteInput { party_id: a, operator_id: None }).expect("从未挂单的档案应可删除");
+    assert_eq!(gone.id, a);
+    let live: i64 = conn.query_row("SELECT COUNT(*) FROM party WHERE id = ?1 AND deleted_at IS NULL", params![a], |r| r.get(0)).unwrap();
+    assert_eq!(live, 0, "软删后活档口径应查不到");
+    let kept: i64 = conn.query_row("SELECT COUNT(*) FROM party WHERE id = ?1 AND status = 'disabled'", params![a], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 1, "行应留在库里并置停用");
+    assert!(list_parties(&conn, "删得掉的", None).unwrap().iter().all(|p| p.id != a), "列表不该再看见删掉的档案");
+    assert!(get_party(&conn, a).unwrap().is_none(), "详情也不该再返回删掉的档案");
+
+    // 同证号同电话重新建档：唯一索引若没带 deleted_at IS NULL，这里会撞裸 SQLite 错
+    let mut again = empty_party_input();
+    again.name = Some("删得掉的".into());
+    again.party_type = Some("farmer".into());
+    again.id_card_no = Some("110101199001010011".into());
+    again.phone = Some("13900000001".into());
+    let reborn = save_party(&conn, &me, again).expect("软删后同证号应能重新建档");
+    assert_ne!(reborn.id, a);
+
+    // 挂过磅单的档案 → 拒删、行原样、报出引用数并引导停用
+    let b = new_party(&conn, "删不掉的", "11010119900101002X");
+    let variety: i64 = conn.query_row("SELECT id FROM grain_variety LIMIT 1", [], |r| r.get(0)).unwrap();
+    conn.execute(
+        "INSERT INTO weigh_order (order_no, station_id, business_date, status, party_id, variety_id, registered_by, registered_at, created_at, created_by)
+         VALUES ('B-DEL-REF', 1, '2026-01-01', 'draft', ?1, ?2, 1, '2026-01-01T00:00:00.000+08:00', '2026-01-01T00:00:00.000+08:00', 1)",
+        params![b, variety],
+    )
+    .unwrap();
+    let e = delete_party(&conn, &me, PartyDeleteInput { party_id: b, operator_id: None }).expect_err("挂过磅单的档案应拒删");
+    assert!(e.contains("磅单 1 条") && e.contains("停用"), "拒删要点名引用并引导停用：{e}");
+    let still: i64 = conn.query_row("SELECT COUNT(*) FROM party WHERE id = ?1 AND deleted_at IS NULL", params![b], |r| r.get(0)).unwrap();
+    assert_eq!(still, 1, "拒删后档案应原样");
+
+    // 成功与拒绝都留审计，拒绝那条带原因
+    let ok_audit: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log WHERE action = 'party.delete' AND entity_no = ?1 AND reason LIKE '删除档案%'", params![gone.code], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ok_audit, 1);
+    let rej_audit: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log WHERE action = 'party.delete' AND reason LIKE '%已拒绝删除%'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rej_audit, 1);
 }
 
 fn empty_party_input() -> PartySaveInput {

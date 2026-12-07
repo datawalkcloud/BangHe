@@ -56,7 +56,7 @@ index	idx_order_variety_date	CREATE INDEX idx_order_variety_date ON weigh_order(
 index	idx_outbound_date	CREATE INDEX idx_outbound_date ON outbound_order(business_date, status)
 index	idx_outbound_party	CREATE INDEX idx_outbound_party ON outbound_order(party_id, business_date)
 index	idx_outbound_wh	CREATE INDEX idx_outbound_wh ON outbound_order(warehouse_id, business_date)
-index	idx_party_fp	CREATE UNIQUE INDEX idx_party_fp ON party(id_card_no_fp) WHERE id_card_no_fp IS NOT NULL
+index	idx_party_fp	CREATE UNIQUE INDEX idx_party_fp ON party(id_card_no_fp) WHERE id_card_no_fp IS NOT NULL AND deleted_at IS NULL
 index	idx_party_name	CREATE INDEX idx_party_name ON party(name)
 index	idx_party_type	CREATE INDEX idx_party_type ON party(party_type, status)
 index	idx_pay_date	CREATE INDEX idx_pay_date ON payment_record(paid_at)
@@ -83,7 +83,7 @@ index	uk_order_no	CREATE UNIQUE INDEX uk_order_no ON weigh_order(order_no)
 index	uk_order_retention	CREATE UNIQUE INDEX uk_order_retention ON weigh_order(retention_no)
 index	uk_order_sample	CREATE UNIQUE INDEX uk_order_sample ON weigh_order(sample_no)
 index	uk_outbound_no	CREATE UNIQUE INDEX uk_outbound_no ON outbound_order(order_no)
-index	uk_party_phone	CREATE UNIQUE INDEX uk_party_phone ON party(phone_enc) WHERE phone_enc IS NOT NULL
+index	uk_party_phone	CREATE UNIQUE INDEX uk_party_phone ON party(phone_enc) WHERE phone_enc IS NOT NULL AND deleted_at IS NULL
 index	uk_pc_default	CREATE UNIQUE INDEX uk_pc_default ON party_contact(party_id, kind) WHERE is_default = 1
 index	uk_qc_effective	CREATE UNIQUE INDEX uk_qc_effective ON qc_report(order_id) WHERE is_effective = 1
 index	uk_record	CREATE UNIQUE INDEX uk_record ON weigh_record(doc_kind, order_id, seq)
