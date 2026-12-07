@@ -2266,4 +2266,23 @@ fn store_build_updater_channel_is_single_switch() {
         yml.contains("npx tauri build --no-bundle --features store-build"),
         "release.yml 的商店 job 必须用 --no-bundle --features store-build 构建——与本地同一开关"
     );
+
+    // 商店身份防复发（2026-11-28 包验证判红：靠环境变量注入，漏配一项就把测试身份的包
+    // 传了上去，报「PublisherDisplayName 是 BangheLocalTest，与发布者显示名称 Gui.H 不匹
+    // 配」）。四值必须单源写死在脚本里，且不允许只覆盖一部分。
+    assert!(
+        ps1.contains(r#"Name         = "Gui.H.2348438AA2266""#)
+            && ps1.contains(r#"Publisher    = "CN=E7BD05BA-1E13-4E50-B282-7F879D4F6958""#)
+            && ps1.contains(r#"PubDisplay   = "Gui.H""#)
+            && ps1.contains(r#"DisplayName  = "磅禾""#),
+        "build-msix.ps1 的 $STORE 四值必须逐字保留（Partner Center 产品标识页 + 保留名）——改任一值前先核对产品标识页，清单和账户对不上就是包验证判红"
+    );
+    assert!(
+        ps1.contains("[switch]$Smoke") && ps1.contains("只给了") && ps1.contains("throw"),
+        "build-msix.ps1 必须保留「MSSTORE_* 覆盖要么四个全给要么一个不给」的守卫，且测试身份只能由 -Smoke 显式触发——静默退回测试身份打出过判红的包"
+    );
+    assert!(
+        !re(r"(?m)^\s*-\s*Smoke\s*$").is_match(&yml) || yml.contains("vars.MSSTORE_SMOKE"),
+        "release.yml 的冒烟开关必须走 vars.MSSTORE_SMOKE，别改回按身份变量是否配齐来门控上传"
+    );
 }

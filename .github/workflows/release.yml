@@ -64,10 +64,13 @@ name: Release
 #     "商店负责更新"）。构建走 `npx tauri build --no-bundle --features store-build`
 #     ——Tauri bundler 不出 MSIX，清单与打包在 scripts/msix/build-msix.ps1。
 #   - 产物是**不签名裸包**：Partner Center 审核后由微软代签，这条路线不买代码签名证书。
-#   - 商店身份三值取 repo Variables（MSSTORE_PACKAGE_IDENTITY_NAME / MSSTORE_PUBLISHER /
-#     MSSTORE_PUBLISHER_DISPLAY_NAME，Partner Center「Product identity」页原样复制）；
-#     未配置时照常打「冒烟包」（测试身份，验证清单/MakeAppx/探针管线零回归），
-#     产物上传步骤门控跳过，不会把不可上架的包发到 Release。
+#   - 商店身份四个值（Name / Publisher CN / PublisherDisplayName / 保留的产品名「磅禾」）
+#     单源写死在 scripts/msix/build-msix.ps1 的 $STORE（2026-11-28 逐字核对，Store ID
+#     9NPR6LWCSGKH），CI 与本地不给变量即打可上架包。要换账户才用 MSSTORE_* 覆盖，且必须
+#     四个全给；设 repo Variable MSSTORE_SMOKE 非空则打「冒烟包」（测试身份，只验清单/
+#     MakeAppx/探针管线零回归），该产物不上传、不进 Release。
+#     ——1.2.7 首发就是靠环境变量注入，漏配 PublisherDisplayName 打出测试身份的包，被商店
+#     包验证判「与发布者显示名称 Gui.H 不匹配」；身份值不是机密，不该依赖每次手工注入。
 #   - 首发必须人工在 Partner Center 上传过审——官方前提「要更新的应用必须已在商店
 #     上架」，CLI/API 只做后续版本。首个过审拿到 Store product ID 后填进 repo
 #     Variable MSSTORE_PRODUCT_ID，本工作流末尾的 publish-store job 即自动把本次
@@ -203,23 +206,22 @@ jobs:
       - name: Tauri 构建（store-build feature，不出安装包）
         run: npx tauri build --no-bundle --features store-build
 
-      # makeappx 走 runner 自带的 Windows SDK；清单身份三值没配也不红——用测试身份打
-      # 冒烟包并跑解包探针（store-build 生效证明），只是产物不发布，见下一步门控。
+      # makeappx 走 runner 自带的 Windows SDK。商店身份四个值单源写死在
+      # scripts/msix/build-msix.ps1 的 $STORE 里，CI 不给任何变量也打得出可上架包；
+      # 只有把 repo Variable MSSTORE_SMOKE 设成非空才退回测试身份冒烟包（只验管线）。
       - name: 打包 MSIX + 解包探针
         shell: pwsh
         env:
           MSSTORE_PACKAGE_IDENTITY_NAME: ${{ vars.MSSTORE_PACKAGE_IDENTITY_NAME }}
           MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
           MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
-        run: ./scripts/msix/build-msix.ps1
+          MSSTORE_PACKAGE_DISPLAY_NAME: ${{ vars.MSSTORE_PACKAGE_DISPLAY_NAME }}
+          MSSTORE_SMOKE_FLAG: ${{ vars.MSSTORE_SMOKE != '' && '-Smoke' || '' }}
+        run: ./scripts/msix/build-msix.ps1 ${env:MSSTORE_SMOKE_FLAG}
 
-      # 身份没配齐 → 包是测试身份的冒烟产物，不该混进面向客户/商店的 Release。
-      # `vars` 在 GitHub Actions 里对未定义的变量求值为空串，所以"三者都有"要逐个判。
+      # 冒烟包是测试身份产物，不该混进面向客户/商店的 Release；默认真身份即上传。
       - name: 上传商店产物
-        if: >-
-          ${{ vars.MSSTORE_PACKAGE_IDENTITY_NAME != '' &&
-               vars.MSSTORE_PUBLISHER != '' &&
-               vars.MSSTORE_PUBLISHER_DISPLAY_NAME != '' }}
+        if: ${{ vars.MSSTORE_SMOKE == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: banghe-windows-x64-msix

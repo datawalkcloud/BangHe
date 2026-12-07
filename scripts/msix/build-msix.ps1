@@ -4,11 +4,10 @@
 #   2) 在仓库根目录跑 `./scripts/msix/build-msix.ps1` —— 组清单、MakeAppx 打包、解包探针。
 #
 # 设计（与仓库既有口径一致）：
-#   - Tauri CLI 不出 MSIX（bundles 只认 nsis/msi），清单在这里单源组装。身份三值
-#     经环境变量注入（Partner Center「Product identity」页原样复制，一个字符不许差）：
-#       MSSTORE_PACKAGE_IDENTITY_NAME / MSSTORE_PUBLISHER / MSSTORE_PUBLISHER_DISPLAY_NAME
-#     未配置时用本地测试身份打**冒烟包**——只验管线回归，不得上传商店；release.yml
-#     按身份是否配置来门控产物上传。
+#   - Tauri CLI 不出 MSIX（bundles 只认 nsis/msi），清单在这里单源组装。商店身份四个
+#     值（Name / Publisher CN / PublisherDisplayName / DisplayName）默认写死在本脚本的
+#     $STORE 里，见下方「商店身份」段——本地和 CI 直接跑就是可上架包，不依赖环境变量。
+#     -Smoke 才打测试身份冒烟包（验管线，禁止上传）；MSSTORE_* 要覆盖必须四个全给。
 #   - 上传的是不签名裸包：Partner Center 审核后由微软代签，这条路线不买代码签名证书。
 #   - 包内布局与 NSIS 的资源映射对齐：exe 与 `sdtapi/` 同级（idcard.rs 的候选路径
 #     就含这一种）。清单里 <Properties> 子元素顺序严格 DisplayName → PublisherDisplayName
@@ -19,7 +18,8 @@
 param(
   [string]$Exe = "",
   [string]$OutDir = "release",
-  [string]$MakeAppx = ""
+  [string]$MakeAppx = "",
+  [switch]$Smoke
 )
 $ErrorActionPreference = "Stop"
 
@@ -34,20 +34,46 @@ if (-not (Test-Path $Exe)) {
 $conf = [System.IO.File]::ReadAllText((Join-Path $root "src-tauri/tauri.conf.json"), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 $semver = $conf.version           # x.y.z（schema_contract 已保证三段）
 $pkgVer = "$semver.0"             # MSIX 清单吃四段 a.b.c.0
-# 商店要求清单 DisplayName 必须与 Partner Center 已保留的产品名逐字一致（实测不符会在
-# 「包验证」页报「使用了你未保留的显示名称」）。桌面 productName 常比保留名长（如
-# 「磅禾粮站收粮系统」 vs 保留名「磅禾」），故此处允许 MSSTORE_PACKAGE_DISPLAY_NAME 覆盖；
-# 未设时退回 productName（冒烟包/CI 未注入时行为不变）。
-$displayName = if ($env:MSSTORE_PACKAGE_DISPLAY_NAME) { $env:MSSTORE_PACKAGE_DISPLAY_NAME } else { $conf.productName }
-
-# 商店身份：三个值同时有才算真身份，否则退回测试身份（调用方按 vars 门控上传）
-$name = $env:MSSTORE_PACKAGE_IDENTITY_NAME
-$publisher = $env:MSSTORE_PUBLISHER
-$pubDisplay = $env:MSSTORE_PUBLISHER_DISPLAY_NAME
-$identityReal = [bool]($name -and $publisher -and $pubDisplay)
-if (-not $identityReal) {
+# ---- 商店身份：单源在仓库里，不在任何人的 shell 历史里 ------------------------------
+# 这四个值全部抄自 Partner Center「产品标识」页（Store ID 9NPR6LWCSGKH，产品名保留为
+# 「磅禾」），2026-11-28 逐字核对。它们本来就在商店产品页对外可见，不是机密；写进仓库
+# 才能让本地和 CI 每次默认打出可上架包——历史上靠环境变量注入，漏一个就判红：
+#   · 1.2.7 首发漏配 MSSTORE_PUBLISHER_DISPLAY_NAME → 清单留着测试身份 →「与发布者
+#     显示名称 Gui.H 不匹配」（错误）。
+#   · 证书 CN 是 GUID，账户显示名是 Gui.H，**两者不同名**——别想着从 CN 派生显示名。
+# 清单 DisplayName 必须逐字等于已保留的产品名（不符报「使用了你未保留的显示名称」）；
+# 本产品保留名「磅禾」比桌面 productName「磅禾粮站收粮系统」短，所以单列一个值。
+$STORE = [ordered]@{
+  Name         = "Gui.H.2348438AA2266"
+  Publisher    = "CN=E7BD05BA-1E13-4E50-B282-7F879D4F6958"
+  PubDisplay   = "Gui.H"
+  DisplayName  = "磅禾"
+}
+# 覆盖必须整组给（-Smoke 除外）：只改一半正是判红的成因
+$envOverride = @($env:MSSTORE_PACKAGE_IDENTITY_NAME, $env:MSSTORE_PUBLISHER,
+                 $env:MSSTORE_PUBLISHER_DISPLAY_NAME, $env:MSSTORE_PACKAGE_DISPLAY_NAME) |
+  Where-Object { $_ }
+if ($Smoke -and $envOverride.Count -gt 0) {
+  throw "-Smoke 与 MSSTORE_* 覆盖不能同时用——冒烟包按定义就是测试身份"
+}
+if ($envOverride.Count -gt 0 -and $envOverride.Count -lt 4) {
+  throw "MSSTORE_* 只给了 $($envOverride.Count)/4 项——要么四个全给（换账户/换保留名），要么一个不给（用仓库内默认身份）；-Smoke 才打测试身份冒烟包"
+}
+if ($Smoke) {
   $name = "BangheMSIXTest"; $publisher = "CN=BangheLocalTest"; $pubDisplay = "BangheLocalTest"
-  Write-Warning "MSSTORE_* 身份三值未配齐——以本地测试身份打冒烟包，此包不得上传 Partner Center"
+  $displayName = "BangheMSIXTest"; $identityReal = $false
+  Write-Warning "-Smoke：以本地测试身份打冒烟包，只验管线回归，此包不得上传 Partner Center"
+} elseif ($envOverride.Count -eq 4) {
+  $name = $env:MSSTORE_PACKAGE_IDENTITY_NAME; $publisher = $env:MSSTORE_PUBLISHER
+  $pubDisplay = $env:MSSTORE_PUBLISHER_DISPLAY_NAME; $displayName = $env:MSSTORE_PACKAGE_DISPLAY_NAME
+  $identityReal = $true
+} else {
+  $name = $STORE.Name; $publisher = $STORE.Publisher
+  $pubDisplay = $STORE.PubDisplay; $displayName = $STORE.DisplayName; $identityReal = $true
+}
+# 半条 CN（只抄了 GUID 没带 CN= 前缀）是这类漏抄最常见的形态，装上去必判红，当场拦
+if ($identityReal -and $publisher -notmatch '^CN=') {
+  throw "MSSTORE_PUBLISHER 应以 'CN=' 开头，现为 '$publisher' —— 整行复制「产品标识」页的 Package/Identity/Publisher"
 }
 
 # makeappx.exe：GitHub windows runner 自带 Windows SDK；本机没有时从 NuGet 取
