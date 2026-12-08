@@ -118,6 +118,8 @@ fn settle_credit(conn: &Connection, party: i64, variety: i64) -> String {
                 tare_override: None,
                 tare_warning: None,
                 frames: Vec::new(),
+                // 回皮人工核对闸（issue #5）：捕皮重须带凭据；gross 忽略此字段
+                tare_confirmed: Some("photo_matched".into()),
             },
         )
         .unwrap()
@@ -235,6 +237,8 @@ fn settle_to_create(conn: &Connection, party: i64, variety: i64) -> String {
                 tare_override: None,
                 tare_warning: None,
                 frames: Vec::new(),
+                // 回皮人工核对闸（issue #5）：捕皮重须带凭据；gross 忽略此字段
+                tare_confirmed: Some("photo_matched".into()),
             },
         )
         .unwrap()

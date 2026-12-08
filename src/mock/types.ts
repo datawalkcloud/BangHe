@@ -506,6 +506,8 @@ export interface OrderFilters {
   dateTo?: string;
   status?: OrderStatus | "all";
   varietyId?: ID | "all";
+  /** 按品种的「类别」（品种多级分类的父级文本）过滤；"all" / 缺省 = 不筛。与 varietyId 各自独立 */
+  category?: string | "all";
   paymentStatus?: PaymentStatus | "all";
   weightSource?: WeightSource | "all";
   partyId?: ID | "all";

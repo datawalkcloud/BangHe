@@ -2290,6 +2290,12 @@ pub struct CaptureInput {
     /// 对号入座；内网 IP 相机不在此列（服务端自己 HTTP 抓图）。空数组/缺省按没带处理。
     #[serde(default)]
     pub frames: Vec<CaptureFrame>,
+    /// 回皮人工核对确认来源（issue #5 加强）：`photo_matched`（比对了首次毛重抓拍）或
+    /// `scene_checked`（无历史抓拍，现场目视核对）。捕皮重（回皮）这一捕必须带它，否则被拦下；
+    /// 捕毛重与出库不读此字段。缺省 / 空＝未核对。与前端 `lib/weigh-gate.ts::tareGateOf`、
+    /// mock `api.capture` 同一取值域、同一句话。
+    #[serde(default)]
+    pub tare_confirmed: Option<String>,
 }
 
 /// 一台本机摄像头在捕获瞬间回传的一帧。`device_id` 指 `device_config.id`，服务端据此把帧
@@ -2360,6 +2366,24 @@ pub fn capture(conn: &Connection, actor: &AuthProfile, input: CaptureInput) -> R
     if input.weigh_type == "gross" && price_fen_per_ton.is_none() {
         return Err("本单还没有单价：请先在称重区把单价填好（定价 / 改价），再刷卡或录入毛重".into());
     }
+
+    // 回皮人工核对闸（issue #5 加强）：捕皮重（回皮）是「卸完货的空车再上磅」，这一刻最该确认
+    // 上磅的还是同一辆车、中途没换车。所以这一捕必须带一个「已人工核对」凭据，缺失即拦下这一捕——
+    // 与价闸同义：票、状态、轨迹一概不写。前端 `lib/weigh-gate.ts`（手点 / 手录 / 刷卡三条入口共用）
+    // 与 mock `api.capture` 说的是同一句话，这里才是硬的那一道。
+    //
+    // 只拦 tare（回皮）这一捕（D3）：毛重首捕没有更早的画面可比；复称皮重同样吃这道闸——凡「捕皮重」
+    // 都先核对，不为复称开侧门。放行后把核对来源与核对人落一条审计，迎检时看得见「谁在何时确认过车牌」。
+    if input.weigh_type == "tare"
+        && !matches!(input.tare_confirmed.as_deref(), Some("photo_matched") | Some("scene_checked"))
+    {
+        return Err("回皮须先人工核对车牌：请比对首次称重画面并确认后，再捕获皮重".into());
+    }
+    let tare_confirmed = if input.weigh_type == "tare" {
+        input.tare_confirmed.as_deref()
+    } else {
+        None
+    };
 
     // 皮重容差：服务端按站点参数独立复算（不信任前端有没有弹过提示）。
     // 超容差不再拦下捕获——数据照常有效，只自动在磅单上记一条警示，
@@ -2479,6 +2503,16 @@ pub fn capture(conn: &Connection, actor: &AuthProfile, input: CaptureInput) -> R
     if let Some(text) = &tare_warning_text {
         // 不要求任何人授权：捕获人自己就是审计主体，警示文案随单留痕
         audit(conn, actor, "tare.override", "weigh_order", &input.order_no, Some(text.as_str()), None);
+    }
+    // 回皮人工核对留痕（issue #5）：写清是谁在何时确认过车牌，以及比对依据是「有历史抓拍」还是
+    // 「无历史抓拍、现场核对」——后者是防作弊最该留痕的一类。核对人即 actor、时间即审计行的 at。
+    if let Some(src) = tare_confirmed {
+        let reason = match src {
+            "photo_matched" => "回皮人工核对：已比对首次称重抓拍，确认车牌/车型一致",
+            "scene_checked" => "回皮人工核对：本单无历史抓拍可比对，现场目视核对车牌一致",
+            other => other,
+        };
+        audit(conn, actor, "weigh.tare_compare", "weigh_order", &input.order_no, Some(reason), None);
     }
     load_order_full(conn, &input.order_no)
 }
@@ -3014,6 +3048,9 @@ pub struct OrderFilters {
     #[serde(default)] pub date_to: Option<String>,
     #[serde(default)] pub status: Option<String>,
     #[serde(default)] pub variety_id: Option<serde_json::Value>,
+    /// 按品种「类别」（`grain_variety.category` 文本）过滤；"all" / 空 = 不筛。
+    /// 与 variety_id 各自独立：类别是父级、品种是叶子，两个都选则以类别为准收窄到该类的品种。
+    #[serde(default)] pub category: Option<String>,
     #[serde(default)] pub payment_status: Option<String>,
     #[serde(default)] pub weight_source: Option<String>,
     #[serde(default)] pub party_id: Option<serde_json::Value>,
@@ -3061,6 +3098,14 @@ pub fn list_orders(conn: &Connection, f: &OrderFilters) -> Result<PageResult, St
         n += 1;
         where_sql.push_str(&format!(" AND o.variety_id = ?{n}"));
         args.push(Box::new(v));
+    }
+    // 类别过滤：用相关子查询现查该单品种的 category，不在汇总查询的 FROM 里另加 grain_variety join——
+    // 这段 where_sql 被「汇总」和「列表」两条查询共用（合计行与行必须同源），只有列表那条 ORDER_SELECT 带了
+    // `v` 别名，汇总那条没有；写成子查询两处都能跑，也不给汇总平白多加一次 join。
+    if let Some(c) = pick_str(&f.category) {
+        n += 1;
+        where_sql.push_str(&format!(" AND (SELECT vc.category FROM grain_variety vc WHERE vc.id = o.variety_id) = ?{n}"));
+        args.push(Box::new(c));
     }
     if let Some(v) = pick_str(&f.payment_status) {
         n += 1;

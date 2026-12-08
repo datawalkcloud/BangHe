@@ -242,6 +242,8 @@ export const api = {
       if (f.dateTo && o.business_date > f.dateTo) return false;
       if (f.status && f.status !== "all" && o.status !== f.status) return false;
       if (f.varietyId && f.varietyId !== "all" && o.variety_id !== f.varietyId) return false;
+      // 类别过滤：比对品种的多级分类文本（seed 与改判时都写在 order.variety_category 上，与真库同源）
+      if (f.category && f.category !== "all" && o.variety_category !== f.category) return false;
       if (f.paymentStatus && f.paymentStatus !== "all" && o.payment_status !== f.paymentStatus) return false;
       if (f.weightSource && f.weightSource !== "all" && o.weight_source !== f.weightSource) return false;
       if (f.partyId && f.partyId !== "all" && o.party_id !== f.partyId) return false;
@@ -1393,6 +1395,11 @@ export const api = {
      *  `CaptureInput::frames` 逐字对齐；mock 模式没有附件可落，只照 Rust 的闸门口径把
      *  "带了帧"并进 has_photo 显示，具体几张由 mock/orders.ts 的抓拍相机列表决定 */
     frames?: { device_id: number; b64: string }[];
+    /**
+     * 回皮人工核对确认来源（issue #5 加强）。与 Rust `CaptureInput::tare_confirmed` 同形：
+     * 捕皮重（回皮）必须带 `photo_matched` / `scene_checked` 之一，否则这一捕被拦下；捕毛重不读。
+     */
+    tare_confirmed?: "photo_matched" | "scene_checked" | null;
   }): Promise<WeighOrder | null> {
     await sleep(80);
     const o = orderOf(input.order_no);
@@ -1402,6 +1409,11 @@ export const api = {
     // 皮重那一捕不设这道闸：空车多重与这车粮值多少钱无关，而先捕皮重的车毛重那一捕照样被拦下。
     if (input.weigh_type === "gross" && o.price_fen_per_ton == null) {
       throw new Error("本单还没有单价：请先在称重区把单价填好（定价 / 改价），再刷卡或录入毛重");
+    }
+    // 回皮人工核对闸（issue #5 加强）：捕皮重必须先经磅员人工核对车牌，凭据缺失即拦下这一捕。
+    // 文案与 Rust `orders.rs::capture`、前端 `lib/weigh-gate.ts::tareGateOf` 逐字一致。
+    if (input.weigh_type === "tare" && input.tare_confirmed !== "photo_matched" && input.tare_confirmed !== "scene_checked") {
+      throw new Error("回皮须先人工核对车牌：请比对首次称重画面并确认后，再捕获皮重");
     }
     o.records = o.records ?? [];
     const at = localIso(new Date());
@@ -1440,6 +1452,14 @@ export const api = {
       o.tare_override_by = null;
       o.tare_override_reason = warning;
       auditLogs.unshift(mkAudit("tare.override", "weigh_order", o.order_no, input.operator_id, warning));
+    }
+    // 回皮人工核对留痕（issue #5）：与 Rust `orders.rs::capture` 同一 `action`、同一句 reason 口径
+    if (input.weigh_type === "tare" && input.tare_confirmed) {
+      const reason =
+        input.tare_confirmed === "photo_matched"
+          ? "回皮人工核对：已比对首次称重抓拍，确认车牌/车型一致"
+          : "回皮人工核对：本单无历史抓拍可比对，现场目视核对车牌一致";
+      auditLogs.unshift(mkAudit("weigh.tare_compare", "weigh_order", o.order_no, input.operator_id, reason));
     }
     if (o.gross_weight_01kg != null && o.tare_weight_01kg != null) {
       o.net_weight_01kg = Math.abs(o.gross_weight_01kg - o.tare_weight_01kg);

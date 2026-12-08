@@ -150,7 +150,7 @@ export function PrintPreview({
         <div className="max-h-[62vh] overflow-y-auto bg-muted/40 p-4">{children}</div>
 
         <DialogFooter className="mx-0 flex items-center gap-3 border-t px-4 py-3 sm:justify-between">
-          <div className="flex items-end gap-3">
+          <div className="flex items-start gap-3">
             <Field className="gap-1">
               <FieldLabel className="text-xs">纸型</FieldLabel>
               <Choose

@@ -58,11 +58,23 @@ export function OrdersPage() {
   const names = useStaffNames();
   const { data: varieties = [] } = useVarieties();
 
+  // 「类别」下拉候选 = 现有品种的 category 去重（每个选项都筛得到行，不列字典里没被任何品种用的空类）。
+  // 与「品种」是父级 / 叶子的关系：先按类别收窄，再按品种定位。
+  const categories = useMemo(() => {
+    const s = new Set<string>();
+    for (const v of varieties) {
+      const c = (v.category ?? "").trim();
+      if (c) s.add(c);
+    }
+    return [...s].sort();
+  }, [varieties]);
+
   const [filters, setFilters] = useState<OrderFilters>({
     dateFrom: shiftDay(todayISO(), -6),
     dateTo: todayISO(),
     status: "all",
     varietyId: "all",
+    category: "all",
     paymentStatus: "all",
     weightSource: "all",
     keyword: "",
@@ -368,6 +380,16 @@ export function OrdersPage() {
               />
             </Label>
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              类别
+              <Choose
+                aria-label="类别"
+                className="w-28"
+                value={filters.category ?? "all"}
+                onChange={(v) => patch({ category: v as string })}
+                options={[{ value: "all", label: "全部" }, ...categories.map((c) => ({ value: c, label: c }))]}
+              />
+            </Label>
+            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
               付款
               <Choose
                 aria-label="付款状态"
@@ -408,7 +430,7 @@ export function OrdersPage() {
               variant="ghost"
               onClick={() => {
                 setKw("");
-                setFilters({ dateFrom: shiftDay(todayISO(), -6), dateTo: todayISO(), status: "all", varietyId: "all", paymentStatus: "all", weightSource: "all", keyword: "", pageSize: 2000 });
+                setFilters({ dateFrom: shiftDay(todayISO(), -6), dateTo: todayISO(), status: "all", varietyId: "all", category: "all", paymentStatus: "all", weightSource: "all", keyword: "", pageSize: 2000 });
               }}
             >
               重置

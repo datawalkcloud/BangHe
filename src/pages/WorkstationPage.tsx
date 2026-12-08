@@ -60,6 +60,7 @@ import { WeighPanel } from "@/components/workstation/WeighPanel";
 import { QcPanel } from "@/components/workstation/QcPanel";
 import { OpenOrdersPanel } from "@/components/workstation/OpenOrdersPanel";
 import { CameraPanel } from "@/components/workstation/CameraPanel";
+import { TareCompareDialog, type TareDecision } from "@/components/workstation/TareCompareDialog";
 import { localCameraSpec } from "@/lib/local-camera";
 import { ipCameraSpec } from "@/components/business/IpCameraLive";
 import { PanelTile, WorkstationGrid } from "@/components/workstation/WorkstationGrid";
@@ -223,6 +224,11 @@ export function WorkstationPage() {
   const advancedFor = useRef<string | null>(null);
   /** 打印目标：自动出码单时是被称的那张单，手动打印时是当前单；null 回落到当前 order */
   const [printTarget, setPrintTarget] = useState<string | null>(null);
+  /**
+   * 回皮人工核对的待决框（issue #5）：刷卡回皮时把「这张单 + 一个 resolve」交给页面，由
+   * `TareCompareDialog` 让磅员确认后才落库出票。与手点那条路各自的核对框并行，各开各的、互不串。
+   */
+  const [tarePrompt, setTarePrompt] = useState<{ order: WeighOrder; resolve: (d: TareDecision) => void } | null>(null);
   /**
    * 「出票」触发器：第二刷皮重后自动出码单、F9、结算弹窗的「凭票打印」与顶部按钮共用这一条路——
    * `silent.ts` 判这台机器能不能不经人手直接出纸：热敏直连机当场出纸，A4 / 241 这类走打印队列的
@@ -621,11 +627,18 @@ export function WorkstationPage() {
   useIcWorkflow({
     // 出库模式让 IC 整条让位：出库单不绑流转卡，也没有"刷卡推进一步"这条路；
     // 不听卡才不会在出库板面上把某张在途磅单悄悄定位出来、甚至替它捕一捕重量。
-    paused: regOpen || settleNo != null || payNo != null || regHolding || panelHolding || outboundMode,
+    // 回皮核对框开着时也让位：核对还没落定，不该让下一刷（哪怕是同一张卡）重入这条推进链。
+    paused: regOpen || settleNo != null || payNo != null || regHolding || panelHolding || outboundMode || tarePrompt != null,
     captureCams,
     anyCamOnline,
     onRequestSettle: requestSettle,
     onNetDetermined: handleNetDetermined,
+    // 刷卡回皮先弹核对框：把这张单交给页面，磅员确认（photo_matched / scene_checked）或取消（null）
+    // 后 resolve，`useIcWorkflow` 据此决定这一刷落不落库、出不出票（issue #5）。
+    onRequestTareCompare: (o) =>
+      new Promise<TareDecision>((resolve) => {
+        setTarePrompt({ order: o, resolve });
+      }),
     onRequestRegister: (card) => {
       // 卡还在感应区上：不再弹制单框，直接把工作台切回制单草稿态并把这张卡交给常驻面板，
       // IdentityPanel 经 presetCardNo 就位，选好售粮人点「取卡并制单」即随单绑上（06 §4.0 同事务）
@@ -1290,6 +1303,20 @@ export function WorkstationPage() {
         slots={slots}
         lastVarietyId={variety?.id ?? null}
         onCreated={(no) => goOrder(no)}
+      />
+
+      {/* 回皮人工核对框（issue #5）：刷卡回皮这一路用它——`useIcWorkflow` 交下的那张单在此让磅员
+          比对后确认，`resolve` 把选择回灌给那条推进链，确认才落库、取消即什么都不写。手点那条路
+          的核对框在 WeighPanel 内部，两处复用同一个组件、同一份判定。 */}
+      <TareCompareDialog
+        open={tarePrompt != null}
+        order={tarePrompt?.order ?? null}
+        cameras={captureCams}
+        onDecision={(d) => {
+          const p = tarePrompt;
+          setTarePrompt(null);
+          p?.resolve(d);
+        }}
       />
 
       {/* 出库单的制单与改单都在「出库单」那一格里就地完成（`OutboundFormPanel`）：

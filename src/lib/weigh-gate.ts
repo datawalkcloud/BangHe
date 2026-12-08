@@ -1,7 +1,9 @@
 /**
- * 称重那一捕的闸门（02 §F1.4、05 §4 ②）。
+ * 称重那一捕的闸门（02 §F1.4、05 §4 ②、issue #5 回皮人工核对）。
  *
- * 目前只有一条：**捕毛重之前磅单上必须有单价**。
+ * 两条：
+ *  - **捕毛重之前磅单上必须有单价**（价闸）
+ *  - **捕皮重（回皮）之前必须经磅员人工核对车牌**（回皮核对闸，issue #5 从提示升级为硬闸）
  *
  * 为什么闸口落在毛重而不是每一项：毛重是"这车粮上磅"的那一刻——农户到站先问价、谈成才卸货，
  * 所以收粮之前价必须已经落在单上（制单按价目表带出的挂牌价，或磅房现场定的价）。没有价就收粮，
@@ -25,4 +27,30 @@ export function priceGateOf(order: WeighOrder, type: "gross" | "tare"): string |
   if (order.price_fen_per_ton != null) return null;
   // 文案与 Rust `orders.rs::capture`、mock `api.capture` 逐字一致：三处说的是同一条规矩
   return "本单还没有单价：请先在称重区把单价填好（定价 / 改价），再刷卡或录入毛重";
+}
+
+/**
+ * 回皮核对确认的来源（与 Rust `CaptureInput::tare_confirmed`、mock `api.capture` 同一取值域）：
+ *  - `photo_matched`＝本单有首次毛重抓拍，磅员比对了历史画面与当前实况后确认；
+ *  - `scene_checked`＝本单没有可对照的历史抓拍（相机离线 / 没勾抓拍 / 抓拍失败），磅员现场目视核对后确认。
+ * 两者都算「已人工核对」，放行；缺省 / 空＝未核对，这一捕（回皮）被拦下。
+ */
+export type TareConfirmSource = "photo_matched" | "scene_checked";
+
+/** 回皮核对闸拦下时的那句人话——与 Rust `orders.rs::capture`、mock `api.capture` 逐字一致 */
+export const TARE_CONFIRM_MSG = "回皮须先人工核对车牌：请比对首次称重画面并确认后，再捕获皮重";
+
+/**
+ * 回皮核对闸（issue #5）：捕皮重（回皮）这一捕之前，必须带一个「已人工核对」凭据。
+ *
+ * 为什么只拦皮重：毛重是这车粮第一次上磅，没有更早的画面可比；回皮才是「卸完货的空车再上磅」，
+ * 这一刻最该确认上磅的还是同一辆车、中途没换车。判定只有这一份：`WeighPanel`（手点 / 手录）与
+ * `useIcWorkflow`（刷卡）两条路都据此决定「先弹核对框、确认后才落库」；服务端 `orders.rs::capture`
+ * 与 mock `api.capture` 另有同一句话的硬闸兜底——前端只是让人当场知道该干什么，不是唯一一道。
+ *
+ * `confirmed` 是**这一捕拿到的核对凭据**（用户在核对框里勾出来的来源）；未核对传 `null` / 缺省。
+ */
+export function tareGateOf(confirmed: TareConfirmSource | null | undefined): string | null {
+  if (confirmed === "photo_matched" || confirmed === "scene_checked") return null;
+  return TARE_CONFIRM_MSG;
 }

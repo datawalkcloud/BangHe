@@ -39,6 +39,7 @@ import { api } from "@/lib/api";
 import { announce } from "@/lib/voice-prompt";
 import { settleGateOf } from "@/lib/settle-gate";
 import { priceGateOf } from "@/lib/weigh-gate";
+import { TareCompareDialog, type TareDecision } from "@/components/workstation/TareCompareDialog";
 import { tareDev01kg, tareOverTolerance } from "@/lib/tare-ref";
 import type { DeviceConfig, WeighOrder } from "@/mock/types";
 import { grabCaptureFrames } from "@/lib/local-camera";
@@ -64,6 +65,8 @@ const CELL_LABEL: Record<WeighType, string> = { gross: "毛重", tare: "皮重" 
 interface Pending {
   weight_01kg: number;
   source: "scale" | "manual";
+  /** 回皮核对通过后带上，作为 capture 的 `tare_confirmed` 入参（issue #5）；毛重不带 */
+  tare_confirmed?: "photo_matched" | "scene_checked";
 }
 
 export function WeighPanel({
@@ -134,6 +137,9 @@ export function WeighPanel({
   const [flash, setFlash] = useState<"gross" | "tare" | null>(null);
   /** 定价 / 改价框（`PriceDialog`）：价是成交前提，磅房这一格是它最该出现的地方 */
   const [priceOpen, setPriceOpen] = useState(false);
+  // 回皮人工核对（issue #5）：捕皮重那一格被点下时，先把它暂存这里并弹核对框，确认后才落库。
+  // 暂存的是「这一次要捕的皮重」，取消即清空、什么都不写；换单时随录入框一起清掉。
+  const [pendingTare, setPendingTare] = useState<{ weight_01kg: number; source: "scale" | "manual"; warning?: string } | null>(null);
   /** 这一捕有没有真把本机摄像头的帧带出去（onSuccess 里决定时标与「无抓拍」口径），记成功取到的台数 */
   const frameOut = useRef(0);
   /** 行内录入框：热键 / 回车提交空值时把光标送过去，免得人对着"没录入"四个字找框 */
@@ -214,6 +220,7 @@ export function WeighPanel({
   useEffect(() => {
     setDraft({ gross: "", tare: "" });
     setEditing({ gross: false, tare: false });
+    setPendingTare(null);
   }, [order?.order_no]);
 
   const capture = useMutation({
@@ -247,6 +254,7 @@ export function WeighPanel({
         has_photo: anyCamOnline,
         frames,
         tare_warning: args.warning ?? null,
+        tare_confirmed: args.tare_confirmed ?? null,
       });
     },
     onSuccess: (o, args) => {
@@ -346,19 +354,37 @@ export function WeighPanel({
       return;
     }
     // 皮重容差（05 §4 ②）：超差只附上警示文案照常捕获，不再拦下要授权；判定以服务端复算为准。
-    // "超没超"取 `lib/tare-ref` 那一份判据——与皮重参考卡片上那个红色警示态必须是同一个数，
-    // 否则卡片亮着红、磅单上却一条警示都没留（反过来也一样）。
+    // "超没超"取 `lib/tare-ref` 那一份判据——与皮重参考卡片上那个红色警示态必须是同一个数。
     const tareDev = type === "tare" ? tareDev01kg(value01kg, mean01kg) : null;
-    if (tareDev != null && tareOverTolerance(value01kg, mean01kg, tolerancePct)) {
-      capture.mutate({
-        weigh_type: type,
-        weight_01kg: value01kg,
-        source,
-        warning: `偏差 ${tareDev > 0 ? "+" : "-"}${weight(Math.abs(tareDev), false)} kg（容差 ±${tolerancePct}%）`,
-      });
+    const warning =
+      tareDev != null && tareOverTolerance(value01kg, mean01kg, tolerancePct)
+        ? `偏差 ${tareDev > 0 ? "+" : "-"}${weight(Math.abs(tareDev), false)} kg（容差 ±${tolerancePct}%）`
+        : undefined;
+    // 回皮人工核对闸（issue #5）：捕皮重（回皮）这一格被点下，先弹核对框、暂存这一笔，
+    // 磅员确认后才落库。手点与手录共用这一道；毛重那一捕不走（无更早画面可比）。取消即清空、什么都不写。
+    if (type === "tare") {
+      setPendingTare({ weight_01kg: value01kg, source, warning });
+      announce("回皮请先核对车牌，确认是同一辆车后再捕获", `tare-need:${order.order_no}`);
       return;
     }
     capture.mutate({ weigh_type: type, weight_01kg: value01kg, source });
+  }
+
+  /**
+   * 核对框的落点（手点 / 手录那条路）：磅员确认 → 带着核对凭据把暂存的那一笔皮重落库；取消 → 清空暂存，
+   * 这一捕什么都不写（票、状态、轨迹一概不动）。暂存判据只用本地 state，不读 `order` prop。
+   */
+  function onTareDecision(decision: TareDecision) {
+    const pending = pendingTare;
+    setPendingTare(null);
+    if (!pending || decision == null) return;
+    capture.mutate({
+      weigh_type: "tare",
+      weight_01kg: pending.weight_01kg,
+      source: pending.source,
+      warning: pending.warning,
+      tare_confirmed: decision,
+    });
   }
 
   /** 框里那个文本 → 0.1kg 整数。空串 / 只剩一个负号＝**还没录**（`null`），不当 0 处理 */
@@ -724,6 +750,16 @@ export function WeighPanel({
           // 卡号、姓名、重量」——价同理，念出来还会盖住下一条更该听的播报）
           announce("本单单价已定", `ws-price:${order?.order_no ?? "-"}`);
         }}
+      />
+      {/*
+        回皮核对框（issue #5）：`open` 只由暂存的那一笔皮重点亮（`submit` 判 `type==="tare"` 时置入），
+        确认/取消都走 `onTareDecision`。Portal 到 body，与定价框同样挂在 Card 收尾处。
+      */}
+      <TareCompareDialog
+        open={pendingTare != null}
+        order={order}
+        cameras={captureCams}
+        onDecision={onTareDecision}
       />
     </Card>
   );

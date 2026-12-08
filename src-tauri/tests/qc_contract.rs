@@ -127,6 +127,7 @@ fn capture_gross(conn: &Connection, no: &str, w: i64) {
             tare_override: None,
             tare_warning: None,
             frames: Vec::new(),
+            tare_confirmed: None,
         },
     )
     .unwrap()
@@ -148,6 +149,8 @@ fn capture_tare(conn: &Connection, no: &str, w: i64) {
             tare_override: None,
             tare_warning: None,
             frames: Vec::new(),
+            // 回皮人工核对闸（issue #5）：捕皮重须带凭据才落库
+            tare_confirmed: Some("photo_matched".into()),
         },
     )
     .unwrap()

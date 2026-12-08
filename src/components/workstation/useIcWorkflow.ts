@@ -85,6 +85,7 @@ export function useIcWorkflow({
   onNetDetermined,
   onRequestRegister,
   onFocusOrder,
+  onRequestTareCompare,
 }: {
   /** 弹窗开着 / 结算框开着时为真，本 hook 让出设备锁不监听（`card_flow_mode=off` 在内部同样按不监听处理） */
   paused: boolean;
@@ -110,6 +111,12 @@ export function useIcWorkflow({
    * 没有理由让面板继续报上一张单。操作员刷谁的卡，屏幕上就该是谁的单（06 §4.2）。
    */
   onFocusOrder: (orderNo: string) => void;
+  /**
+   * 刷卡回皮（step==="tare"）先交给页面的核对框做人工比对，确认后才落库出票（issue #5）。
+   * 返回磅员的选择：`photo_matched` / `scene_checked` = 已核对放行，`null` = 取消（这一刷不写库）。
+   * 与手点那条路的 `TareCompareDialog` 同一个框、同一份判定；缺这个回调（异常配置）时刷卡回皮一律不写。
+   */
+  onRequestTareCompare: (order: WeighOrder) => Promise<"photo_matched" | "scene_checked" | null>;
 }) {
   const qc = useQueryClient();
   const watch = useDeviceStore((s) => s.reader.ic.watch);
@@ -140,9 +147,9 @@ export function useIcWorkflow({
    * 真机上正压着卡的那一轮 read 会被 epoch 判废、这一刷凭空丢掉。收成 ref，effect 只依赖稳定量。
    * `captureCams`/`anyCamOnline` 同理：它们来自 devices 查询，每次刷新都是新值，只能进 ref，绝不能进依赖。
    */
-  const cbs = useRef({ onRequestSettle, onNetDetermined, onRequestRegister, onFocusOrder, captureCams, anyCamOnline });
+  const cbs = useRef({ onRequestSettle, onNetDetermined, onRequestRegister, onFocusOrder, onRequestTareCompare, captureCams, anyCamOnline });
   useEffect(() => {
-    cbs.current = { onRequestSettle, onNetDetermined, onRequestRegister, onFocusOrder, captureCams, anyCamOnline };
+    cbs.current = { onRequestSettle, onNetDetermined, onRequestRegister, onFocusOrder, onRequestTareCompare, captureCams, anyCamOnline };
   });
 
   const refresh = useCallback((orderNo: string, partyId: number) => {
@@ -226,6 +233,22 @@ export function useIcWorkflow({
         return;
       }
       // 皮重超容差不在这里拦：一刷照样捕获，服务端复算后把警示记在磅单上（成功提示后补一条警告）
+      //
+      // 回皮人工核对闸（issue #5）：刷卡回皮不再静默捕获出票——先把这张单交给页面的核对框，磅员
+      // 比对首次称重画面与此刻实况、确认车牌一致后才落库。取消（null）＝这一刷到此为止，什么都不写
+      // （与价闸、仪表未稳、读数为零那几道同级：拦下的都是"这一刷写不写库"，单已在前一步定位好了）。
+      let tareConfirmed: "photo_matched" | "scene_checked" | null = null;
+      if (step === "tare") {
+        const ask = cbs.current.onRequestTareCompare;
+        if (!ask) {
+          // 站点没接上核对框（异常配置）：宁可不写，也不放开这道防止换车的闸——绝不能退回"刷了就自动出票"
+          toast.warning("回皮需人工核对，核对界面未就绪，本刷未记", sticky(`ic-tare-compare:${o.order_no}`));
+          announce("回皮需要人工核对，这一刷没有记上", `ic-tare-compare:${o.order_no}`);
+          return;
+        }
+        tareConfirmed = await ask(o);
+        if (!tareConfirmed) return;
+      }
       try {
         // 与手点那条路同一口径：逐台就地取本机帧（IP 机的抓图仍在服务端，按 anyCamOnline 放行）
         const frames = await grabCaptureFrames(cbs.current.captureCams);
@@ -238,6 +261,7 @@ export function useIcWorkflow({
           raw_frame: scale.rawFrame ?? undefined,
           has_photo: cbs.current.anyCamOnline,
           frames,
+          tare_confirmed: step === "tare" ? tareConfirmed : null,
         });
         if (!updated) {
           toast.error("捕获失败：磅单不存在或已被他人修改", sticky(`ic-capture:${o.order_no}`));

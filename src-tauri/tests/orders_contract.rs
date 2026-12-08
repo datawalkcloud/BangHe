@@ -161,6 +161,7 @@ fn capture_gross(conn: &Connection, no: &str, w: i64) {
             tare_override: None,
             tare_warning: None,
             frames: Vec::new(),
+            tare_confirmed: None,
         },
     )
     .unwrap()
@@ -182,6 +183,8 @@ fn capture_tare(conn: &Connection, no: &str, w: i64, warning: Option<&str>) {
             tare_override: None,
             tare_warning: warning.map(str::to_string),
             frames: Vec::new(),
+            // 回皮人工核对闸（issue #5）：捕皮重须带凭据才落库；helper 默认「已比对首次毛重抓拍」放行
+            tare_confirmed: Some("photo_matched".into()),
         },
     )
     .unwrap()
@@ -254,7 +257,7 @@ fn settle_now(conn: &Connection, no: &str, price: i64, pay_now: bool) -> banghe_
 
 fn filters() -> OrderFilters {
     OrderFilters {
-        date_from: None, date_to: None, status: None, variety_id: None, payment_status: None,
+        date_from: None, date_to: None, status: None, variety_id: None, category: None, payment_status: None,
         weight_source: None, party_id: None, keyword: None, page: None, page_size: None, sort: None, order: None,
     }
 }
@@ -478,7 +481,7 @@ fn weigh_flow_drives_status_and_party_tare() {
     let e = capture(
         &conn,
         &actor(2, "weigher"),
-        CaptureInput { order_no: no.clone(), weigh_type: "gross".into(), weight_01kg: 1, source: "scale".into(), operator_id: None, raw_frame: None, has_photo: None, tare_override: None, tare_warning: None, frames: Vec::new() },
+        CaptureInput { order_no: no.clone(), weigh_type: "gross".into(), weight_01kg: 1, source: "scale".into(), operator_id: None, raw_frame: None, has_photo: None, tare_override: None, tare_warning: None, frames: Vec::new(), tare_confirmed: None },
     )
     .unwrap_err();
     assert!(e.contains("不能再称重"), "拒绝原因要回人话：{e}");
@@ -545,6 +548,102 @@ fn a_gross_capture_needs_a_price_on_the_order() {
     let o = load_order_full(&conn, &no).unwrap().unwrap();
     assert_eq!(o.net_weight_01kg, Some(100000));
     assert_eq!(o.status, "to_settle");
+}
+
+/// 回皮人工核对闸（issue #5 加强）：捕皮重（回皮）必须先经磅员人工核对车牌，否则拦下这一捕。
+/// 只拦皮重（毛重首捕无更早画面可比）；无历史抓拍也允许「现场核对」凭据放行。
+/// 拦下的是这一捕——状态、皮重、净重、轨迹一概不写；放行后落一条 `weigh.tare_compare` 审计。
+#[test]
+fn tare_capture_needs_manual_plate_compare() {
+    let conn = db();
+    ensure_users(&conn);
+    let party = new_party(&conn, "回皮", "341204199301272033");
+    let xm: i64 = conn.query_row("SELECT id FROM grain_variety WHERE code='XM'", [], |r| r.get(0)).unwrap();
+    let no = create(&conn, party, xm);
+    capture_gross(&conn, &no, 200000);
+
+    // 不带核对凭据捕皮重 → 被拦下
+    let e = capture(
+        &conn,
+        &actor(2, "weigher"),
+        CaptureInput {
+            order_no: no.clone(),
+            weigh_type: "tare".into(),
+            weight_01kg: 100000,
+            source: "scale".into(),
+            operator_id: None,
+            raw_frame: None,
+            has_photo: None,
+            tare_override: None,
+            tare_warning: None,
+            frames: Vec::new(),
+            tare_confirmed: None,
+        },
+    )
+    .unwrap_err();
+    assert!(e.contains("人工核对"), "回皮不带核对凭据必须被拦下：{e}");
+    let o = load_order_full(&conn, &no).unwrap().unwrap();
+    assert!(o.tare_weight_01kg.is_none(), "被拦下的回皮不得写皮重");
+    assert!(o.net_weight_01kg.is_none(), "被拦下的回皮不得算净重");
+    assert_eq!(o.status, "gross_weighed", "拦下的是这一捕，不推进到 to_settle");
+    assert!(o
+        .records
+        .as_ref()
+        .unwrap()
+        .iter()
+        .all(|r| r.weigh_type != "tare"), "被拦下的一捕不许留皮重轨迹");
+
+    // 带「现场核对」凭据（无历史抓拍那一档）→ 放行，净重算出，状态推进，落审计
+    let o = capture(
+        &conn,
+        &actor(2, "weigher"),
+        CaptureInput {
+            order_no: no.clone(),
+            weigh_type: "tare".into(),
+            weight_01kg: 100000,
+            source: "scale".into(),
+            operator_id: None,
+            raw_frame: None,
+            has_photo: None,
+            tare_override: None,
+            tare_warning: None,
+            frames: Vec::new(),
+            tare_confirmed: Some("scene_checked".into()),
+        },
+    )
+    .unwrap()
+    .expect("单应存在");
+    assert_eq!(o.net_weight_01kg, Some(100000));
+    assert_eq!(o.status, "to_settle");
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'weigh.tare_compare' AND entity_no = ?1",
+            params![no],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(n >= 1, "回皮核对通过后应留一条 weigh.tare_compare 审计：实际 {n}");
+
+    // 非法凭据（既非 photo_matched 也非 scene_checked）→ 同样拦下，不给空转后门
+    let e = capture(
+        &conn,
+        &actor(2, "weigher"),
+        CaptureInput {
+            order_no: no.clone(),
+            weigh_type: "tare".into(),
+            weight_01kg: 100000,
+            source: "scale".into(),
+            operator_id: None,
+            raw_frame: None,
+            has_photo: None,
+            tare_override: None,
+            tare_warning: None,
+            frames: Vec::new(),
+            tare_confirmed: Some("随便".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(e.contains("人工核对"), "非法核对凭据不得放行：{e}");
 }
 
 /// 皮重偏差超容差不再拦下：数据照常有效，捕获成功并自动记一条警示（无授权人），基准不被污染。
@@ -1211,6 +1310,17 @@ fn list_orders_summary_excludes_unsettled_and_filters() {
     f_k.keyword = Some("2022".into());
     let kw = list_orders(&conn, &f_k).unwrap();
     assert_eq!(kw.total, 1, "证号尾号检索");
+    // 类别过滤（磅单中心新增）：这段 where_sql 被「汇总」与「列表」两条查询共用，筛掉时 total 与 summary 一起缩
+    let mut f_cat_hit = filters();
+    f_cat_hit.category = Some("主粮".into());
+    let by_cat = list_orders(&conn, &f_cat_hit).unwrap();
+    assert_eq!(by_cat.total, 4, "本批单的品种都是小麦=主粮，命中类别应全留");
+    assert_eq!(by_cat.summary.count, 2, "汇总仍只算参与汇总的单，与类别过滤同源");
+    let mut f_cat_miss = filters();
+    f_cat_miss.category = Some("杂粮".into());
+    let none = list_orders(&conn, &f_cat_miss).unwrap();
+    assert_eq!(none.total, 0, "没有杂粮品种的单，类别过滤必须真的收窄（不是恒等放行）");
+    assert_eq!(none.summary.count, 0, "空筛选的汇总也得是空");
     let mut f_pg = filters();
     f_pg.page = Some(1);
     f_pg.page_size = Some(2);
@@ -1433,6 +1543,8 @@ fn cap(
             tare_override: None,
             tare_warning: warning.map(str::to_string),
             frames: Vec::new(),
+            // cap 默认带上核对凭据：gross 忽略，tare 因此不因新闸被拦（用于断言其它闸门的负路径）
+            tare_confirmed: Some("scene_checked".into()),
         },
     )
 }
@@ -2720,6 +2832,7 @@ fn manual_capture_is_quantized_by_the_scale_that_is_actually_on_site() {
             tare_override: None,
             tare_warning: None,
             frames: Vec::new(),
+            tare_confirmed: None,
         },
     )
     .unwrap();

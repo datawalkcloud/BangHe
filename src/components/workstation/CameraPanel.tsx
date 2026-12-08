@@ -74,7 +74,7 @@ export function CameraPanel({
   photos?: CapturePhoto[];
   /**
    * 回皮比对（issue #5）：为真时把首次**毛重抓拍**单独调出、与实时画面并排，提示磅员人工核对
-   * 车牌/车型是否一致，防中途换牌作弊。只在「毛重已捕、皮重待捕」这一档由工作台点亮。
+   * 车牌/车型是否一致，防止中途换车。只在「毛重已捕、皮重待捕」这一档由工作台点亮。
    */
   compareGross?: boolean;
 }) {
@@ -217,7 +217,7 @@ export function CameraPanel({
           <div className="shrink-0 rounded-md border border-warning/50 bg-warning/10 p-1.5">
             <p className="mb-1 flex items-center gap-1 text-[10px] font-medium text-warning">
               <ShieldAlertIcon className="size-3.5 shrink-0" />
-              回皮核对：请与首次毛重画面比对车牌 / 车型是否一致，防中途换牌。
+              回皮核对：请与首次毛重画面比对车牌 / 车型是否一致，防止中途换车。
             </p>
             <div className="grid grid-cols-3 gap-1">
               {grossPhotos.map((p) => (

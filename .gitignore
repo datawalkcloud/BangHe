@@ -45,6 +45,7 @@ src-tauri/resources/sdtapi/photo.*
 .workbuddy/
 .qwen-scratch/
 .qoder-input-images/
+.qoder-input-files/
 vibe_images/
 _qa/
 __pycache__/
