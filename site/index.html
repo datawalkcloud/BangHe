@@ -539,9 +539,11 @@ details.pane>summary::-webkit-details-marker{display:none}
 
 /* 页脚 */
 .foot{background:var(--ink-green);color:oklch(0.84 0.02 151);padding:66px 0 0}
-.foot-grid{display:grid;grid-template-columns:1.5fr repeat(4,1fr);gap:40px;padding-bottom:52px}
+.foot-grid{display:grid;grid-template-columns:1.5fr repeat(4,1fr) 160px;gap:40px;padding-bottom:52px}
 .foot .logo-txt strong{color:#fff}
 .foot-tag{margin:20px 0 0;font-size:13px;line-height:2;color:oklch(0.68 0.02 151);max-width:300px}
+/* 页脚「关注公众号」独立列：二维码白底卡片浮在墨绿上 */
+.foot-gzh img{width:130px;height:130px;background:#fff;border-radius:8px;padding:8px}
 .foot h4{margin:0 0 16px;font:700 10px/1 var(--mono);letter-spacing:.18em;color:var(--leaf)}
 .foot ul{margin:0;padding:0;list-style:none}
 .foot ul li{margin:9px 0;font-size:13.5px}
@@ -1574,9 +1576,11 @@ dialog.sup[open]{animation:sup-in .16s ease-out}
       <div><h4>硬件</h4><ul><li><a href="#hardware">称重仪表</a></li><li><a href="#hardware">证卡阅读器</a></li><li><a href="#hardware">监控摄像头</a></li><li><a href="#hardware">票据打印</a></li><li><a href="#hardware">设备自诊断</a></li></ul></div>
       <div><h4>支持</h4><ul><li><a href="#download">下载中心</a></li><li><a href="#">更新日志</a></li><li><a href="#deploy">部署与备份</a></li><li><a href="./brochure/">产品画册</a></li><li><a href="#">操作手册</a></li><li><a href="#">常见问题</a></li></ul></div>
       <div><h4>联系</h4><ul><li><button type="button" data-support>获取技术支持</button></li><li><a href="#download">下载中心</a></li><li><a href="#">服务时间 随装机约定</a></li><li><a href="#compliance">台账合规参考</a></li></ul></div>
+      <div class="foot-gzh"><h4>关注公众号</h4><img src="./img/gzh-qrcode.jpg" alt="磅禾微信公众号二维码" width="130" height="130" loading="lazy"></div>
     </div>
     <div class="foot-bar">
       <span>© 2026 磅禾 BANGHE</span><span class="sep"></span>
+      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">浙ICP备2025207105号-4</a><span class="sep"></span>
       <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener">AGPL-3.0 开源协议</a><span class="sep"></span>
       <a href="https://gitee.com/datawalkcloud/BangHe" target="_blank" rel="noopener"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-2px" aria-hidden="true"><path d="M11.984 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.016 0zm6.09 5.333c.328 0 .593.266.592.593v1.482a.594.594 0 0 1-.593.592H9.777c-.982 0-1.778.796-1.778 1.778v5.63c0 .327.266.592.593.592h5.63c.982 0 1.778-.796 1.778-1.778v-.296a.593.593 0 0 0-.592-.593h-4.15a.592.592 0 0 1-.592-.592v-1.482a.593.593 0 0 1 .593-.592h6.815c.327 0 .593.265.593.592v3.408a4 4 0 0 1-4 4H5.926a.593.593 0 0 1-.593-.593V9.778a4.444 4.444 0 0 1 4.445-4.444h8.296Z"/></svg>&nbsp;Gitee 仓库</a><a href="https://github.com/datawalkcloud/BangHe" target="_blank" rel="noopener"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:-2px" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>&nbsp;GitHub 仓库</a><span class="sep"></span>
       <span data-ver>V-</span>
