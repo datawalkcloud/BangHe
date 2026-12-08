@@ -1,0 +1,314 @@
+{
+  "fields": {
+    "weigh_order": {
+      "fields": {
+        "party_name": "周建国",
+        "id_card_masked": "330104********4419",
+        "party_type_label": "农户",
+        "party_phone": "13812345678",
+        "party_address": "滨河镇三桥村 12 号",
+        "bank_name": "滨河农商银行三桥支行",
+        "bank_account": "6230 1234 5678 9012 345",
+        "party_contact": "滨河镇三桥村 12 号 13812345678",
+        "vehicle_no": "浙A·8F2K6",
+        "driver_name": "周建国",
+        "variety_name": "晚粳稻",
+        "goods_type": "YG",
+        "grade": "二等",
+        "grade_from_qc": "二等",
+        "moisture_pct": "14.00 %",
+        "impurity_pct": "1.00 %",
+        "bulk_density": "760 g/L",
+        "mold_pct": "—",
+        "unsound_pct": "3.20 %",
+        "warehouse": "3 号平房仓 / A 区 2 垛",
+        "status_label": "已付清",
+        "weight_source_label": "地磅读数",
+        "gross_weight": "6,123.4 kg",
+        "tare_weight": "1,582.0 kg",
+        "net_weight": "4,541.4 kg",
+        "package_deduct": "0.0 kg",
+        "moisture_deduct": "181.6 kg",
+        "impurity_deduct": "90.8 kg",
+        "other_deduct": "0.0 kg",
+        "deduct_total": "272.4 kg",
+        "settlement_weight": "4,269.0 kg",
+        "settlement_weight_ton": "4.269 t",
+        "tare_warning": "实测皮重 1582.0kg，较最近历史皮重 1450.0kg 偏差 +9.1%，超出容差 3.00%",
+        "price_per_kg": "2.86 元/公斤",
+        "price_per_jin": "1.43 元/斤",
+        "goods_amount": "¥122,133.40",
+        "deduction_fee": "¥0.00",
+        "advance_fee": "¥0.00",
+        "payable_amount": "¥122,133.40",
+        "paid_amount": "¥122,133.40",
+        "payable_upper": "人民币壹拾贰万贰仟壹佰叁拾叁元肆角",
+        "payment_status_label": "已付清",
+        "payment_method_label": "现金",
+        "price_override_reason": "—",
+        "business_date": "2026-09-12",
+        "qc_report_no": "01202609000402",
+        "print_at": "2026-12-07 15:56:15",
+        "print_number": "第 1 次打印",
+        "weigh_at": "2026-09-12 08:40:02",
+        "registered_at": "2026-09-12 08:42:10",
+        "gross_at": "2026-09-12 08:40:02",
+        "tare_at": "2026-09-12 08:51:33",
+        "qc_at": "2026-09-12 08:47:15",
+        "settled_at": "2026-09-12 09:02:41",
+        "paid_at": "2026-09-12 09:03:05",
+        "weigher": "王强（磅员）",
+        "payee": "—",
+        "inspector": "陈敏（化验）",
+        "registered_by_label": "李红（登记）",
+        "remark": "农户自带编织袋，已当面点清。",
+        "ticket_code": "01202609000317"
+      },
+      "tables": {}
+    },
+    "quality_report": {
+      "fields": {
+        "order_no": "01202609000317",
+        "party_name": "周建国",
+        "sample_no": "YP0120260912000001",
+        "test_method_label": "近红外",
+        "grade": "二等",
+        "decision_label": "接收",
+        "moisture_deduct": "181.6 kg",
+        "impurity_deduct": "90.8 kg",
+        "reject_reason": "—",
+        "retention_no": "LY0120260912000001",
+        "retention_until": "2027-03-12",
+        "is_recheck": "首检",
+        "inspector": "陈敏（化验）",
+        "weigher": "王强（磅员）"
+      },
+      "tables": {
+        "indicators": [
+          {
+            "name": "水分",
+            "value": "14.00 %",
+            "std": "14.00 %",
+            "over": "合格",
+            "note": "按 GB 2715 限量"
+          },
+          {
+            "name": "杂质",
+            "value": "1.00 %",
+            "std": "1.00 %",
+            "over": "合格",
+            "note": "按 GB 2715 限量"
+          },
+          {
+            "name": "不完善粒",
+            "value": "3.20 %",
+            "std": "5.00 %",
+            "over": "合格",
+            "note": "按 GB 2715 限量"
+          }
+        ]
+      }
+    },
+    "settlement_voucher": {
+      "fields": {
+        "payee_name": "周建国",
+        "period": "2026-09-12 至 2026-09-12",
+        "order_count": "2 张",
+        "status_label": "已付清",
+        "settle_no": "01202609000009",
+        "total_goods": "¥242,701.20",
+        "total_deduction": "¥0.00",
+        "payable": "¥242,701.20",
+        "paid": "¥242,701.20",
+        "unpaid": "¥0.00",
+        "payable_upper": "人民币贰拾肆万贰仟柒佰零壹元贰角",
+        "main_method_label": "现金",
+        "settler": "赵磊（出纳）",
+        "settled_at": "2026-09-12 17:20:09"
+      },
+      "tables": {
+        "orders": [
+          {
+            "order_no": "01202609000317",
+            "settlement_weight": "4,269.0 kg",
+            "price": "2.86 元/公斤",
+            "goods_amount": "¥122,133.40"
+          },
+          {
+            "order_no": "01202609000335",
+            "settlement_weight": "4,219.0 kg",
+            "price": "2.84 元/公斤",
+            "goods_amount": "¥120,567.80"
+          }
+        ]
+      }
+    },
+    "payment_receipt": {
+      "fields": {
+        "pay_no": "01202609000121",
+        "paid_at": "2026-09-12 17:21:33",
+        "party_name": "周建国",
+        "method_label": "现金",
+        "trade_no": "—",
+        "voucher_no": "PZ-20260912-121",
+        "settle_no": "01202609000009",
+        "order_no": "—",
+        "amount": "¥242,701.20",
+        "amount_upper": "人民币贰拾肆万贰仟柒佰零壹元贰角",
+        "operator": "赵磊（出纳）",
+        "reversed_label": "有效"
+      },
+      "tables": {}
+    },
+    "outbound_order": {
+      "fields": {
+        "order_no": "01202609000003",
+        "business_date": "2026-09-12",
+        "kind_label": "销售出库",
+        "status_label": "已出库",
+        "party_name": "宏达面粉厂",
+        "counterparty_label": "—",
+        "variety_name": "小麦",
+        "grade": "二等",
+        "warehouse": "2号平房仓 / C01-02",
+        "vehicle_no": "豫PA2317",
+        "driver_name": "刘师傅",
+        "stock_warning": "—",
+        "gross_weight": "25,000.0 kg",
+        "tare_weight": "6,600.0 kg",
+        "net_weight": "18,400.0 kg",
+        "net_weight_ton": "18.400 t",
+        "weight_source_label": "地磅读数",
+        "weigh_note": "净重 = 毛重 − 皮重，来源地磅",
+        "price_per_kg": "2.68 元/公斤",
+        "goods_amount": "¥49,312.00",
+        "goods_amount_upper": "人民币肆万玖仟叁佰壹拾贰元整",
+        "payment_status_label": "未付款",
+        "created_name": "李红（登记）",
+        "created_at": "2026-09-12 09:12:00",
+        "completed_name": "张伟（站长）",
+        "completed_at": "2026-09-12 10:41:00",
+        "remark": "凭本单出大门",
+        "ticket_code": "01202609000003"
+      },
+      "tables": {}
+    },
+    "outbound_voucher": {
+      "fields": {
+        "order_no": "01202609000003",
+        "business_date": "2026-09-12",
+        "variety_name": "小麦",
+        "vehicle_no": "豫PA2317",
+        "moisture_pct": "",
+        "grade": "二等",
+        "receiver": "宏达面粉厂",
+        "contract_no": "",
+        "warehouse": "2号平房仓 / C01-02",
+        "gross_weight": "25,000.0 kg",
+        "tare_weight": "6,600.0 kg",
+        "net_weight": "18,400.0 kg",
+        "gross_at": "2026-09-12 09:28:00",
+        "tare_at": "2026-09-12 09:32:00",
+        "price_per_kg": "2.68 元/公斤",
+        "price_per_jin": "1.34 元/市斤",
+        "goods_amount_upper": "人民币肆万玖仟叁佰壹拾贰元整",
+        "goods_amount": "¥49,312.00",
+        "driver_name": "刘师傅",
+        "driver_phone": "",
+        "front_box_no": "",
+        "rear_box_no": "",
+        "front_seal_no": "",
+        "rear_seal_no": "",
+        "remark": "凭本单出大门",
+        "freight": ""
+      },
+      "tables": {}
+    },
+    "ledger": {
+      "fields": {
+        "period": "2026-09-12 起",
+        "row_count": "3 行",
+        "sum_net": "12,170.4 kg",
+        "sum_settle": "11,538.0 kg",
+        "sum_goods": "¥325,661.20",
+        "sum_payable": "¥325,661.20",
+        "sum_paid": "¥292,701.20",
+        "sum_credit": "¥32,960.00"
+      },
+      "tables": {
+        "ledgerRows": [
+          {
+            "business_date": "2026-09-12",
+            "order_no": "01202609000317",
+            "party_name": "周建国",
+            "variety_name": "晚粳稻",
+            "net": "4,541.4 kg",
+            "payable": "¥122,133.40",
+            "paid": "¥122,133.40",
+            "weigher": "王强"
+          },
+          {
+            "business_date": "2026-09-12",
+            "order_no": "01202609000335",
+            "party_name": "周建国",
+            "variety_name": "晚粳稻",
+            "net": "4,459.0 kg",
+            "payable": "¥120,567.80",
+            "paid": "¥120,567.80",
+            "weigher": "王强"
+          },
+          {
+            "business_date": "2026-09-12",
+            "order_no": "01202609000340",
+            "party_name": "绿源合作社",
+            "variety_name": "小麦",
+            "net": "3,170.0 kg",
+            "payable": "¥82,960.00",
+            "paid": "¥50,000.00",
+            "weigher": "王强"
+          }
+        ]
+      }
+    },
+    "daily_report": {
+      "fields": {
+        "date": "2026-09-12",
+        "orders": "60 单",
+        "parties": "43 人",
+        "net": "254,800.0 kg",
+        "settle": "241,000.0 kg",
+        "goods": "¥6,805,440.00",
+        "payable": "¥6,805,440.00",
+        "paid": "¥6,728,240.00",
+        "credit": "¥77,200.00"
+      },
+      "tables": {
+        "dailyVariety": [
+          {
+            "variety_name": "晚粳稻",
+            "orders": "42",
+            "net": "188,000.0 kg",
+            "goods": "¥5,059,200.00",
+            "payable": "¥5,059,200.00",
+            "paid": "¥4,982,000.00",
+            "credit": "¥77,200.00",
+            "manual": "2",
+            "reject": "1"
+          },
+          {
+            "variety_name": "小麦",
+            "orders": "18",
+            "net": "66,800.0 kg",
+            "goods": "¥1,746,240.00",
+            "payable": "¥1,746,240.00",
+            "paid": "¥1,746,240.00",
+            "credit": "¥0.00",
+            "manual": "0",
+            "reject": "0"
+          }
+        ]
+      }
+    }
+  },
+  "说明": "1.2.9 及以前，单位拼在 src/lib/format.ts 的出口上（weight() 补 \" kg\"、money() 补 \"¥\"、price() 补 \" 元/公斤\"），这份快照就是那时出厂票面上每个字段 / 每张表每一列印出来的原文，取样口径与 scripts/receipt-code/check.ts 的 T 段一致：SCENARIOS[x].sampleContext() 那批固定样例。用途：数据层改成裸值之后，出厂版式（前后缀写在版式上）必须逐字复现这里的内容。已知两处有意不同、不以此快照为准：① 质检「容重」那行 1.2.9 把 760 g/L 当百分比印成「7.60 %」（现在按 g/L 印）；② 241「原料称重结算单」的单价与金额——那张纸的表头已写着「单价（元/kg）」「金额（元）」，值上的重复单位按 1.3.0 起去掉。"
+}

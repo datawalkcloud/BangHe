@@ -11,11 +11,14 @@ import type {
   QuickOption,
   Station,
   UserAccount,
+  VarietyCategory,
+  VarietyGrade,
   Warehouse,
 } from "./types";
 import type { Grade, PartyType, QuickOptionKind, Role } from "@/lib/constants";
 import {
   CARD_RETIRE_REASONS,
+  DEFAULT_GRADE_TEMPLATE,
   ODOR_PRESETS,
   ORDER_REMARK_PRESETS,
   PRICE_REASONS,
@@ -147,6 +150,17 @@ export const varieties: GrainVariety[] = VARIETY_SPECS.map((v, i) => ({
   is_active: 1,
 }));
 
+/* ------------------------------------------------------ 品种分类字典（§9.30） */
+
+/**
+ * 「类别」这一级的可维护候选清单（浏览器预览常驻小表；桌面端读 variety_category 表）。
+ * 种子从上面演示品种的 category 去重生成（主粮 / 油料），与 0041 迁移灌库口径一致；
+ * 之后可在「基础档案 › 品种分类」增删改停用，改动只活在本会话内存里、重启回种子。
+ */
+export const varietyCategories: VarietyCategory[] = [
+  ...new Set(varieties.map((v) => v.category).filter((c) => c !== "")),
+].map((name, i) => ({ id: i + 1, name, sort_order: (i + 1) * 10, is_active: 1 as const }));
+
 export const varietySpec = (id: number): VarietySpec => VARIETY_SPECS[id - 1];
 
 /* ------------------------------------------------------------ 仓房与货位 */
@@ -189,13 +203,38 @@ export const warehouses: WarehouseSeed[] = WAREHOUSE_SEED.map((w, wi) => ({
 
 export const ALL_SLOTS = warehouses.flatMap((w) => w.slots.map((s) => ({ ...s, warehouse: w })));
 
+/* ------------------------------------------------------ 品种等级字典（§9.29） */
+
+/**
+ * 等级从前写死成全局 5 档，现在按品种各定一套（浏览器预览的常驻小表；桌面端读
+ * `variety_grade` 表）。种子给每个演示品种灌入 `DEFAULT_GRADE_TEMPLATE` 那 5 档，
+ * 与 0040 迁移灌库口径一致；之后可在「基础档案 › 品种」里增删（红枣加「通货 / 混枣」等），
+ * 改动只活在本会话内存里、重启回种子。
+ */
+export const varietyGrades: VarietyGrade[] = [];
+let gradeSeq = 0;
+varieties.forEach((v) => {
+  DEFAULT_GRADE_TEMPLATE.forEach((name, i) => {
+    varietyGrades.push({ id: ++gradeSeq, variety_id: v.id, name, sort_order: i + 1, is_active: 1 });
+  });
+});
+
+/** 某品种当前可选（启用、按 sort_order）的等级名。variety_id 空 → 空数组（无字典可查）。 */
+export function gradesForVariety(varietyId: number | null | undefined): string[] {
+  if (varietyId == null) return [];
+  return varietyGrades
+    .filter((g) => g.variety_id === varietyId && g.is_active === 1)
+    .sort((a, b) => a.sort_order - b.sort_order)
+    .map((g) => g.name);
+}
+
 /* ---------------------------------------------------------- 收购价目表 */
 
-export const GRADES: Grade[] = ["一等", "二等", "三等", "四等", "等外"];
-
-const GRADE_DELTA: Record<Grade, number> = {
+// 演示价差的梯度锚（与从前写死 5 档时的数字一致）；自定义等级不在表里就按 0 处理。
+const GRADE_DELTA: Record<string, number> = {
   一等: 4000, 二等: 2000, 三等: 0, 四等: -3000, 等外: -6000,
 };
+const deltaOf = (g: string): number => GRADE_DELTA[g] ?? 0;
 
 let priceSeq = 0;
 export const priceLists: PriceList[] = [];
@@ -205,13 +244,14 @@ VARIETY_SPECS.forEach((v, vi) => {
     { from: dateKey(addDays(TODAY, -HISTORY_DAYS - 30)), to: dateKey(addDays(TODAY, -6)), delta: -8000, note: "调价前" },
     { from: dateKey(addDays(TODAY, -5)), to: "9999-12-31", delta: 0, note: "" },
   ];
+  const names = gradesForVariety(vi + 1);
   for (const ph of phases) {
-    for (const g of GRADES) {
+    for (const g of names) {
       priceLists.push({
         id: ++priceSeq,
         variety_id: vi + 1,
         grade: g,
-        price_fen_per_ton: v.basePrice + ph.delta + GRADE_DELTA[g],
+        price_fen_per_ton: v.basePrice + ph.delta + deltaOf(g),
         effective_from: ph.from,
         effective_to: ph.to,
         basis: g === "三等" ? "国标三等为计价基础" : "按三等梯度调整",

@@ -10,7 +10,6 @@
  */
 import type { ReactNode } from "react";
 import {
-  GRADES,
   ORDER_STATUS,
   OUTBOUND_KIND,
   OUTBOUND_STATUS,
@@ -80,6 +79,7 @@ const SAMPLE_ORDER: WeighOrder = {
   id_card_no: "330104197203054419",
   variety_id: 1,
   variety_code: "YG",
+  variety_category: "主粮",
   variety_name: "晚粳稻",
   grade: "二等",
   warehouse_id: 2,
@@ -395,9 +395,11 @@ const WEIGH_FIELDS: FieldDef[] = [
   mk("vehicle_no", "车牌", "车辆", "text"),
   mk("driver_name", "驾驶员", "车辆", "text"),
   mk("variety_name", "品种", "品种等级", "text"),
-  // 粮站票样常把「货物类别」与「品名」分两格：类别取品种编码（如红枣类/晚粳稻的归类），
-  // 品名仍取 variety_name。站里没维护编码时印「—」，站长可把那格改成手写空白。
+  // 粮站票样常把「货物类别」与「品名」分两格：类别印品种归类（主粮/杂粮/油料），
+  // 品名仍印 variety_name。站里没维护归类时印「—」，站长可把那格改成手写空白。
+  // 编码（DG/XM）以前占用这一格，看着像把 id 印上去了，现另立「品种编码」字段。
   mk("goods_type", "货物类别", "品种等级", "text"),
+  mk("variety_code", "品种编码", "品种等级", "text"),
   mk("grade", "等级(业务)", "品种等级", "enum"),
   mk("grade_from_qc", "等级(化验)", "品种等级", "enum"),
   mk("moisture_pct", "水分", "品种等级", "percent"),
@@ -708,7 +710,8 @@ const WEIGH_SPEC: ScenarioSpec = {
       case "vehicle_no": return o.vehicle_no ?? "—";
       case "driver_name": return o.driver_name ?? "—";
       case "variety_name": return varietyLabel(o.variety_name);
-      case "goods_type": return o.variety_code || "—";
+      case "goods_type": return o.variety_category || "—";
+      case "variety_code": return o.variety_code || "—";
       case "grade": return o.grade ?? "未定级";
       case "grade_from_qc": return qc?.grade ?? "未化验";
       case "moisture_pct": return percent(indicatorValue(qc, "moisture"), "");
@@ -792,7 +795,7 @@ const QC_SPEC: ScenarioSpec = {
       case "party_name": return r.party_name;
       case "sample_no": return r.sample_no;
       case "test_method_label": return TEST_METHOD[r.test_method];
-      case "grade": return r.grade ? (GRADES.includes(r.grade) ? r.grade : "—") : "未定级";
+      case "grade": return r.grade || "未定级";
       case "decision_label": return QC_DECISION[r.decision].label;
       case "moisture_deduct": return weight(r.moisture_deduct_01kg, false);
       case "impurity_deduct": return weight(r.impurity_deduct_01kg, false);

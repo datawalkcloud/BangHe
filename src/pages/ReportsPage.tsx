@@ -593,6 +593,7 @@ function delta(cur: number, base: number): { text: string; dir: "up" | "down" | 
 /* ------------------------------------------------------------- 质量分析 */
 
 type QualityRow = QualityReport["byVariety"][number];
+type QualityCategoryRow = QualityReport["byCategory"][number];
 
 function QualityReportView() {
   const [from, setFrom] = useState(shiftDay(todayISO(), -29));
@@ -665,6 +666,45 @@ function QualityReportView() {
     [],
   );
 
+  // 按上级分类 roll-up（03 §9.30）：多品种时先看分类合计，未归类并入「未分类」桶。
+  const categoryColumns = useMemo<Column<QualityCategoryRow>[]>(
+    () => [
+      { key: "c", header: "分类", cell: (r) => <span className="font-medium">{r.category_name}</span> },
+      {
+        key: "o",
+        header: "磅单",
+        align: "right",
+        cell: (r) => <Num>{r.orders}</Num>,
+        footer: (rows) => <Num>{rows.reduce((n, x) => n + x.orders, 0)}</Num>,
+      },
+      {
+        key: "n",
+        header: "有效样本",
+        align: "right",
+        cell: (r) => <Num>{r.samples}</Num>,
+        footer: (rows) => <Num>{rows.reduce((n, x) => n + x.samples, 0)}</Num>,
+      },
+      { key: "m", header: "平均水分", align: "right", cell: (r) => <Num>{percent(r.avg_moisture, "")}</Num> },
+      {
+        key: "oa",
+        header: "超基准样本",
+        align: "right",
+        cell: (r) => <Num tone={r.over_any > 0 ? "warning" : undefined}>{r.over_any}</Num>,
+        footer: (rows) => <Num>{rows.reduce((n, x) => n + x.over_any, 0)}</Num>,
+      },
+      { key: "orate", header: "超基准率", align: "right", cell: (r) => <RateCell value={r.samples ? r.over_any / r.samples : 0} /> },
+      { key: "drate", header: "扣量率", align: "right", cell: (r) => <RateCell value={r.net_01kg > 0 ? r.deduct_01kg / r.net_01kg : 0} warn={0.12} danger={0.2} /> },
+      {
+        key: "rej",
+        header: "拒收",
+        align: "right",
+        cell: (r) => <Num tone={r.reject > 0 ? "danger" : undefined}>{r.reject}</Num>,
+        footer: (rows) => <Num>{rows.reduce((n, x) => n + x.reject, 0)}</Num>,
+      },
+    ],
+    [],
+  );
+
   function doExport() {
     if (!data) return;
     exportGuard(
@@ -714,6 +754,18 @@ function QualityReportView() {
           </div>
         }
       />
+
+      {data && data.byCategory.length > 0 && (
+        <>
+          <SectionTitle>按分类汇总</SectionTitle>
+          <DataTable
+            columns={categoryColumns}
+            rows={data.byCategory}
+            rowKey={(r) => r.category_name}
+            toolbar={<span className="text-xs text-muted-foreground">多品种时先看分类合计；未归类的品种并入「未分类」，各分类之和与下方品种明细全体一致。</span>}
+          />
+        </>
+      )}
 
       <DataTable
         columns={columns}

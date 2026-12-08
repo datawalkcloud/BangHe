@@ -80,3 +80,54 @@ export function useQuickOptions(kind: QuickOptionKind) {
   );
   return { options, ...rest };
 }
+
+/* ------------------------------------------------------ 品种分类字典（§9.30） */
+
+/** 两级分类的父级整表（软删行不出现）；分类下拉、档案分区、报表分组共用同一份缓存 */
+export function useVarietyCategories() {
+  return useQuery({ queryKey: ["variety-categories"], queryFn: () => api.varietyCategories(), staleTime: 300_000 });
+}
+
+/** 分类下拉候选（启用、按 sort_order）；品种「类别」CreatableChoose 吃这份名字 */
+export function useCategoryOptions() {
+  const { data = [], ...rest } = useVarietyCategories();
+  const names = useMemo(
+    () =>
+      data
+        .filter((c) => c.is_active === 1)
+        .sort((a, b) => a.sort_order - b.sort_order)
+        .map((c) => c.name),
+    [data],
+  );
+  return { names, ...rest };
+}
+
+/* ------------------------------------------------------ 品种等级字典（§9.29） */
+
+/** 某品种的等级整表（含停用行，档案维护页要看得到；下拉按 is_active 过滤） */
+export function useVarietyGrades(varietyId: number | null | undefined) {
+  return useQuery({
+    queryKey: ["variety-grades", varietyId],
+    queryFn: () => api.varietyGrades(varietyId as number),
+    enabled: varietyId != null,
+    staleTime: 300_000,
+  });
+}
+
+/**
+ * 某品种当前可选的下拉候选（启用、按 sort_order）。等级自 0039 起按品种各定一套，
+ * 所有等级下拉都改吃这个，不再用从前写死的全局 `GRADES`。取不到（品种未选 / 首帧未
+ * 加载完）就回空数组——没品种就没有等级字典，下拉空着等选好品种。
+ */
+export function useGradesForVariety(varietyId: number | null | undefined) {
+  const { data = [], ...rest } = useVarietyGrades(varietyId);
+  const options = useMemo(
+    () =>
+      data
+        .filter((g) => g.is_active === 1)
+        .sort((a, b) => a.sort_order - b.sort_order)
+        .map((g) => ({ label: g.name, value: g.name })),
+    [data],
+  );
+  return { options, names: options.map((o) => o.value), ...rest };
+}

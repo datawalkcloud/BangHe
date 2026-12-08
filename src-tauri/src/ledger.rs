@@ -48,8 +48,8 @@ use crate::db::{locked, Db};
 /// `buildLedger` / `buildPartyRank` 逐字保留，不合并成一个常量。
 const STAT_ON: &str = "o.settlement_weight_01kg IS NOT NULL AND o.status NOT IN ('voided','rejected')";
 
-/// 等级枚举（constants.ts GRADES 的顺序，图例色条也按这个顺序排）
-const GRADES: [&str; 5] = ["一等", "二等", "三等", "四等", "等外"];
+// 等级不再有全局写死枚举：0039 起按品种存 `variety_grade` 字典（§9.29），报表图例
+// 按各品种自己的等级集合（sort_order 序）排。见 build_quality 里的 grade_dist。
 
 /// 水分分箱（02 §F7.3 的展示区间）。边界与 mock 一致：左开右闭 `(min, max]`。
 const MOISTURE_BUCKETS: [(&str, i64, i64); 5] = [
@@ -212,8 +212,29 @@ pub struct QualityReport {
     pub date_from: String,
     pub date_to: String,
     pub by_variety: Vec<QualityVarietyRow>,
+    /// 按上级分类 roll-up（03 §9.30）：多品种时先看分类合计。未归类品种并入「未分类」桶，
+    /// 保证各分类之和 == by_variety 全体之和，报表总量对得平。
+    pub by_category: Vec<QualityCategoryRow>,
     pub grade_dist: Vec<GradeDistRow>,
     pub moisture_buckets: Vec<BucketRow>,
+}
+
+/// 分类汇总行：字段与 [`QualityVarietyRow`] 同构（去掉品种编码），均值按"先求和再相除"
+/// 重算，绝不拿各品种的均值再平均（那会把样本数不同的品种算歪）。
+#[derive(Debug, Clone, Serialize)]
+pub struct QualityCategoryRow {
+    pub category_name: String,
+    pub orders: i64,
+    pub samples: i64,
+    pub avg_moisture: Option<i64>,
+    pub avg_impurity: Option<i64>,
+    pub avg_unsound: Option<i64>,
+    pub over_moisture: i64,
+    pub over_impurity: i64,
+    pub over_any: i64,
+    pub reject: i64,
+    pub net_01kg: i64,
+    pub deduct_01kg: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -271,6 +292,44 @@ fn varieties(conn: &Connection) -> Result<Vec<(i64, String, String)>, String> {
 /// 写成显式常量而不是 `unwrap_or_default()`：标准库没给这个元数字段数的元组实现 `Default`。
 const ZERO_AGG: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) =
     (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+type AggTuple = (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64);
+
+/// 取某品种的 14 列聚合（缺档案行按全零）。
+fn agg_for(agg: &[(i64, AggTuple)], id: i64) -> AggTuple {
+    agg.iter().find(|(vid, _)| *vid == id).map(|(_, a)| *a).unwrap_or(ZERO_AGG)
+}
+
+/// 把一批品种的聚合逐列求和——分类 roll-up 用「先求和、再相除」算均值，绝不拿各品种均值再平均。
+fn fold_agg(agg: &[(i64, AggTuple)], vids: &[i64]) -> AggTuple {
+    let mut s = ZERO_AGG;
+    for v in vids {
+        let a = agg_for(agg, *v);
+        s = (
+            s.0 + a.0, s.1 + a.1, s.2 + a.2, s.3 + a.3, s.4 + a.4, s.5 + a.5, s.6 + a.6,
+            s.7 + a.7, s.8 + a.8, s.9 + a.9, s.10 + a.10, s.11 + a.11, s.12 + a.12, s.13 + a.13,
+        );
+    }
+    s
+}
+
+/// 由折叠后的聚合构造一行分类汇总（均值口径与 [`QualityVarietyRow`] 逐字一致）。
+fn quality_category_row(name: String, a: AggTuple) -> QualityCategoryRow {
+    QualityCategoryRow {
+        category_name: name,
+        orders: a.0,
+        samples: a.1,
+        avg_moisture: round_div(a.2, a.3),
+        avg_impurity: round_div(a.4, a.5),
+        avg_unsound: round_div(a.6, a.7),
+        over_moisture: a.8,
+        over_impurity: a.9,
+        over_any: a.10,
+        reject: a.11,
+        net_01kg: a.12,
+        deduct_01kg: a.13,
+    }
+}
 
 pub fn build_quality(conn: &Connection, from: &str, to: &str) -> Result<QualityReport, String> {
     let vars = varieties(conn)?;
@@ -354,6 +413,52 @@ pub fn build_quality(conn: &Connection, from: &str, to: &str) -> Result<QualityR
         })
         .collect();
 
+    // ---- 按类别 roll-up（03 §9.30）：品种 category 文本就是上级，按它分组 ----
+    // 类别展示顺序取自 variety_category 字典（按 sort_order, name）；字典里没有的类别文本仍单独成行，
+    // 空类别（未填）并入「未分类」放最后。各桶之和 == by_variety 全体之和，总量对得平。
+    let mut cat_stmt = conn
+        .prepare("SELECT name, sort_order FROM variety_category ORDER BY sort_order, name")
+        .map_err(|e| format!("读取品种分类失败：{e}"))?;
+    let cat_sort: Vec<(String, i64)> = cat_stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(|e| format!("读取品种分类失败：{e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("读取品种分类失败：{e}"))?;
+    let sort_of = |name: &str| -> i64 {
+        cat_sort.iter().find(|(n, _)| n == name).map(|(_, s)| *s).unwrap_or(i64::MAX / 2)
+    };
+
+    // 品种 → category 文本（NULL 归空串）。
+    let mut vc_stmt = conn
+        .prepare("SELECT id, COALESCE(category, '') FROM grain_variety WHERE deleted_at IS NULL")
+        .map_err(|e| format!("读取品种类别失败：{e}"))?;
+    let variety_cats: Vec<(i64, String)> = vc_stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| format!("读取品种类别失败：{e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("读取品种类别失败：{e}"))?;
+
+    // 按 category 文本分桶（只含有品种出现的类别；空串是「未分类」）。
+    let mut bucket: std::collections::BTreeMap<String, Vec<i64>> = std::collections::BTreeMap::new();
+    for (vid, cat) in &variety_cats {
+        bucket.entry(cat.clone()).or_default().push(*vid);
+    }
+    let mut rows: Vec<(i64, String, Vec<i64>)> = bucket
+        .into_iter()
+        .map(|(cat, vids)| {
+            if cat.is_empty() {
+                (i64::MAX, "未分类".to_string(), vids)
+            } else {
+                (sort_of(&cat), cat.clone(), vids)
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let by_category: Vec<QualityCategoryRow> = rows
+        .into_iter()
+        .map(|(_, disp, vids)| quality_category_row(disp, fold_agg(&agg, &vids)))
+        .collect();
+
     // 等级分布：分母同样是"期间内有化验单的单"，与 orders 一致
     let mut stmt = conn
         .prepare(
@@ -370,21 +475,47 @@ pub fn build_quality(conn: &Connection, from: &str, to: &str) -> Result<QualityR
         .map_err(|e| format!("读取等级分布失败：{e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("读取等级分布失败：{e}"))?;
+    // 各品种的等级集合（启用、按 sort_order）——图例按品种自己的字典排，不再用全局枚举。
+    let mut stmt = conn
+        .prepare(
+            "SELECT variety_id, name FROM variety_grade WHERE is_active = 1 ORDER BY variety_id, sort_order, id",
+        )
+        .map_err(|e| format!("读取品种等级失败：{e}"))?;
+    let grade_rows: Vec<(i64, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| format!("读取品种等级失败：{e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("读取品种等级失败：{e}"))?;
+
     let grade_dist = vars
         .iter()
-        .map(|(id, _, name)| GradeDistRow {
-            variety_name: name.clone(),
-            grades: GRADES
-                .iter()
-                .map(|g| GradeCount {
-                    grade: (*g).to_string(),
-                    count: grade_counts
-                        .iter()
-                        .filter(|(vid, grade, _)| vid == id && grade == g)
-                        .map(|(_, _, n)| *n)
-                        .sum(),
-                })
-                .collect(),
+        .map(|(id, _, name)| {
+            // 字典里定义的等级（有序）
+            let mut legend: Vec<String> =
+                grade_rows.iter().filter(|(vid, _)| vid == id).map(|(_, g)| g.clone()).collect();
+            // 字典之外、但历史单据里仍出现的等级文本（例如某等级被删过）也要计入，
+            // 否则"删字典行不动历史"的承诺会在报表里凭空少一截计数。
+            for (_, g, _) in &grade_counts {
+                if grade_counts.iter().any(|(vid, gg, _)| vid == id && gg == g)
+                    && !legend.iter().any(|l| l == g)
+                {
+                    legend.push(g.clone());
+                }
+            }
+            GradeDistRow {
+                variety_name: name.clone(),
+                grades: legend
+                    .into_iter()
+                    .map(|g| GradeCount {
+                        grade: g.clone(),
+                        count: grade_counts
+                            .iter()
+                            .filter(|(vid, grade, _)| vid == id && grade == &g)
+                            .map(|(_, _, n)| *n)
+                            .sum(),
+                    })
+                    .collect(),
+            }
         })
         .collect();
 
@@ -415,6 +546,7 @@ pub fn build_quality(conn: &Connection, from: &str, to: &str) -> Result<QualityR
         date_from: from.to_string(),
         date_to: to.to_string(),
         by_variety,
+        by_category,
         grade_dist,
         moisture_buckets,
     })

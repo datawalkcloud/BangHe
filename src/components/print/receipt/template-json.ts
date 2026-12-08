@@ -80,6 +80,11 @@ const templateSchema = z.object({
   /** 票面字体：代号而不是 CSS 串，取值范围由 `FONT_LABEL` 那一行推出来，编辑器与渲染器共用同一份表 */
   font: z.enum(Object.keys(FONT_LABEL) as ReceiptFont[]).optional(),
   title: z.string(),
+  /** 可打区域内缩：四边都能单独写，取值范围与脏值回落在 `paper.ts::resolveMarginMm` 里定 */
+  marginMm: z
+    .object({ top: z.number(), right: z.number(), bottom: z.number(), left: z.number() })
+    .partial()
+    .optional(),
   copyNote: z.string(),
   showReprintBadge: z.boolean(),
   showStationName: z.boolean().optional(),

@@ -19,7 +19,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { GRADES, OUTBOUND_KIND, PARTY_TYPE, type OutboundKind } from "@/lib/constants";
+import { OUTBOUND_KIND, PARTY_TYPE, type OutboundKind } from "@/lib/constants";
 import { money, ton, weight } from "@/lib/format";
 import {
   EMPTY_OUTBOUND_DRAFT,
@@ -31,7 +31,7 @@ import {
   outboundWeighed,
   type OutboundDraft,
 } from "@/lib/outbound-form";
-import { useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
+import { useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
 import { actorId } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { NewPartyButton } from "@/components/outbound/NewPartyButton";
@@ -69,6 +69,8 @@ export function OutboundFormDialog({
   const parties = useMemo(() => (partiesQ.data ?? []).filter((p) => p.status === "active"), [partiesQ.data]);
 
   const [d, setD] = useState<OutboundDraft>(EMPTY_OUTBOUND_DRAFT);
+  // 出库等级下拉按所选品种的等级字典取数（§9.29）
+  const { options: gradeOptions } = useGradesForVariety(Number(d.variety_id) || null);
   const patch = (p: Partial<OutboundDraft>) => setD((v) => ({ ...v, ...p }));
   // 每次打开都按当前编辑对象重置：改单和新建复用同一份表单，留着上一次的残值是串单的头号来源
   useEffect(() => {
@@ -214,7 +216,7 @@ export function OutboundFormDialog({
               aria-label="等级"
               value={d.grade}
               onChange={(v) => patch({ grade: v })}
-              options={[{ value: "", label: "未定级" }, ...GRADES.map((g) => ({ value: g, label: g }))]}
+              options={[{ value: "", label: "未定级" }, ...gradeOptions]}
             />
           </Label>
 

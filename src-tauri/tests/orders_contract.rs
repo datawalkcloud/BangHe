@@ -432,6 +432,8 @@ fn create_order_numbers_by_spec_and_snapshots_party() {
     assert_eq!(o.status, "registered");
     assert_eq!(o.party_name, "张三");
     assert_eq!(o.variety_name.as_deref(), Some("小麦"));
+    assert_eq!(o.variety_code.as_deref(), Some("XM"));
+    assert_eq!(o.variety_category.as_deref(), Some("主粮"), "ORDER_SELECT 的新列排在末尾，下标错一位就把别的列当归类发出去");
     assert_eq!(o.id_card_no, "341204199301272015");
     assert_eq!(o.business_date, Local::now().format("%Y-%m-%d").to_string());
     assert!(o.records.as_ref().unwrap().is_empty());

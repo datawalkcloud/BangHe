@@ -458,7 +458,11 @@ pub fn save_variety(conn: &Connection, actor: &AuthProfile, input: VarietyInput)
                     format!("品种保存失败：{e}")
                 }
             })?;
-            let row = variety_by_id(conn, conn.last_insert_rowid())?;
+            let new_id = conn.last_insert_rowid();
+            // 新品种不是"零等级"：立刻按默认模板补齐，站长随后可增删改。同一事务内，
+            // 与品种一起提交，绝不会出现"品种建好了但等级下拉空着"的半截态。
+            seed_default_grades(conn, new_id)?;
+            let row = variety_by_id(conn, new_id)?;
             audit(conn, actor, "variety.create", "grain_variety", &code, None);
             Ok(row)
         }
@@ -922,6 +926,19 @@ pub fn save_price(conn: &Connection, actor: &AuthProfile, input: PriceInput) -> 
         .map_err(|e| format!("检查品种失败：{e}"))?;
     if variety == 0 {
         return Err("所选品种不存在或已删除".into());
+    }
+
+    // 等级必须属于该品种的字典（§9.29）。从前 save_price 完全不校验 grade，写死枚举只在
+    // 磅单/出库侧挡；价目这一侧一旦放开自定义，就得在这里也钉住，否则能发出品种根本不
+    // 存在的等级、结算按 (品种,等级) 取价取到孤儿行。variety_id 非空，必走字典校验。
+    if let Some(names) = grade_names_for(conn, Some(input.variety_id))? {
+        if !names.iter().any(|n| n == &input.grade) {
+            return Err(format!(
+                "等级「{}」不属于该品种（当前可选：{}）",
+                input.grade,
+                if names.is_empty() { "尚未配置等级，请先到品种档案添加".to_string() } else { names.join(" / ") }
+            ));
+        }
     }
 
     // §9.10：重叠校验放服务层（SQLite 的排除型约束表达力不足）。
@@ -1656,4 +1673,404 @@ pub async fn master_delete_quick_option(
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_quick_option(conn, &actor, input.id)))
         .await
         .map_err(|e| format!("常用语删除任务失败：{e}"))?
+}
+
+// ------------------------------------------------------- §9.29 品种等级字典
+
+/// 新建品种时自动补齐的默认等级模板，也是 0040 给老品种灌的那 5 档。与前端
+/// `constants.ts::DEFAULT_GRADE_TEMPLATE` 逐字一致。等级从前是写死的枚举
+/// （`orders.rs::GRADES`），现在降级成"开箱即用的起点"：品种建好后站长在档案页
+/// 就地增删改（红枣加「通货 / 混枣」等），系统因此可扩展到收粮以外的品类。
+pub(crate) const DEFAULT_GRADE_TEMPLATE: [&str; 5] = ["一等", "二等", "三等", "四等", "等外"];
+
+/// 品种的一条等级。DTO 字段与 `src/mock/types.ts::VarietyGrade` 逐字一致。
+#[derive(Debug, Clone, Serialize)]
+pub struct VarietyGrade {
+    pub id: i64,
+    pub variety_id: i64,
+    pub name: String,
+    pub sort_order: i64,
+    pub is_active: i64,
+}
+
+const VARIETY_GRADE_COLS: &str = "id, variety_id, name, sort_order, is_active";
+
+fn map_variety_grade(r: &rusqlite::Row<'_>) -> rusqlite::Result<VarietyGrade> {
+    Ok(VarietyGrade {
+        id: r.get(0)?,
+        variety_id: r.get(1)?,
+        name: r.get(2)?,
+        sort_order: r.get(3)?,
+        is_active: r.get(4)?,
+    })
+}
+
+/// 某品种的等级集合（含停用行，档案整页维护要看得到；下拉由前端按 `is_active` 过滤）。
+pub fn list_variety_grades(conn: &Connection, variety_id: i64) -> Result<Vec<VarietyGrade>, String> {
+    let sql = format!("SELECT {VARIETY_GRADE_COLS} FROM variety_grade WHERE variety_id = ?1 ORDER BY sort_order, id");
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("读取品种等级失败：{e}"))?;
+    let rows = stmt
+        .query_map(params![variety_id], map_variety_grade)
+        .map_err(|e| format!("读取品种等级失败：{e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("读取品种等级失败：{e}"))?;
+    Ok(rows)
+}
+
+/// 某品种**当前可选**（`is_active = 1`）的等级名集合，供各写路径按品种校验。
+///
+/// - `variety_id` 为 `None`（未定品种）→ 返回 `None`：没有归属品种就没有字典可查，
+///   这一档刻意不做值域约束（库里 grade 本就是自由 TEXT），别拿空集合把"还没选品种"的
+///   中间态一律挡死。调用方据此跳过校验。
+/// - `variety_id` 为 `Some` → 返回该品种启用等级的有序列表（可能为空——品种没配等级时，
+///   非空等级一律拒，逼站长先去档案页配）。
+pub(crate) fn grade_names_for(conn: &Connection, variety_id: Option<i64>) -> Result<Option<Vec<String>>, String> {
+    let Some(vid) = variety_id else { return Ok(None) };
+    let mut stmt = conn
+        .prepare("SELECT name FROM variety_grade WHERE variety_id = ?1 AND is_active = 1 ORDER BY sort_order, id")
+        .map_err(|e| format!("读取品种等级失败：{e}"))?;
+    let names = stmt
+        .query_map(params![vid], |r| r.get::<_, String>(0))
+        .map_err(|e| format!("读取品种等级失败：{e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("读取品种等级失败：{e}"))?;
+    Ok(Some(names))
+}
+
+/// 给新建品种灌入默认等级模板（`save_variety` 的 INSERT 分支调用）。已在
+/// `save_variety` 同一事务里，随品种一起提交。
+fn seed_default_grades(conn: &Connection, variety_id: i64) -> Result<(), String> {
+    for (i, g) in DEFAULT_GRADE_TEMPLATE.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO variety_grade (variety_id, name, sort_order, is_active, created_at) VALUES (?1, ?2, ?3, 1, ?4)",
+            params![variety_id, g, (i as i64) + 1, now_iso()],
+        )
+        .map_err(|e| format!("初始化品种等级失败：{e}"))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VarietyGradeInput {
+    pub id: Option<i64>,
+    pub variety_id: i64,
+    pub name: String,
+    /// 0＝没给排序号，保存时自动排到本品种末尾
+    #[serde(default)]
+    pub sort_order: i64,
+    #[serde(default = "enabled")]
+    pub is_active: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteVarietyGradeInput {
+    pub id: i64,
+    /// 前端透传，后端以会话为准忽略
+    #[serde(default)]
+    pub operator_id: i64,
+}
+
+fn variety_grade_by_id(conn: &Connection, id: i64) -> Result<VarietyGrade, String> {
+    conn.query_row(
+        &format!("SELECT {VARIETY_GRADE_COLS} FROM variety_grade WHERE id = ?1"),
+        params![id],
+        map_variety_grade,
+    )
+    .map_err(|e| format!("品种等级保存后读取失败：{e}"))
+}
+
+/// 新增 / 修改一条品种等级。只保证品种存在、名称不为空；落库是自由文本不做枚举锁死
+/// （业务表 grade 列存的就是这串文本本身）。同品种重名由 `uk_variety_grade` 拦下。
+pub fn save_variety_grade(
+    conn: &Connection,
+    actor: &AuthProfile,
+    input: VarietyGradeInput,
+) -> Result<VarietyGrade, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("等级名称必填".into());
+    }
+    let variety: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM grain_variety WHERE id = ?1 AND deleted_at IS NULL",
+            params![input.variety_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("检查品种失败：{e}"))?;
+    if variety == 0 {
+        return Err("所选品种不存在或已删除".into());
+    }
+    let sort_order = if input.sort_order > 0 {
+        input.sort_order
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM variety_grade WHERE variety_id = ?1",
+            params![input.variety_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(1)
+    };
+
+    match input.id {
+        Some(id) => {
+            let prev = variety_grade_by_id(conn, id)?;
+            // 改名称可能撞同品种另一条：先撞检查回一句人话，别让 SQLite 原文糊到站长脸上
+            if name != prev.name {
+                let dup: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM variety_grade WHERE variety_id = ?1 AND name = ?2 AND id <> ?3",
+                        params![input.variety_id, name, id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("检查等级重名失败：{e}"))?;
+                if dup > 0 {
+                    return Err(format!("该品种已有等级「{name}」，换一个"));
+                }
+            }
+            conn.execute(
+                "UPDATE variety_grade SET variety_id = ?1, name = ?2, sort_order = ?3, is_active = ?4 WHERE id = ?5",
+                params![input.variety_id, name, sort_order, input.is_active, id],
+            )
+            .map_err(|e| format!("品种等级保存失败：{e}"))?;
+            let row = variety_grade_by_id(conn, id)?;
+            audit(conn, actor, "variety_grade.update", "variety_grade", &name, Some(&input.variety_id.to_string()));
+            Ok(row)
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO variety_grade (variety_id, name, sort_order, is_active, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![input.variety_id, name, sort_order, input.is_active, now_iso()],
+            )
+            .map_err(|e| {
+                if is_unique_conflict(&e) {
+                    format!("该品种已有等级「{name}」，换一个")
+                } else {
+                    format!("品种等级保存失败：{e}")
+                }
+            })?;
+            let row = variety_grade_by_id(conn, conn.last_insert_rowid())?;
+            audit(conn, actor, "variety_grade.create", "variety_grade", &name, Some(&input.variety_id.to_string()));
+            Ok(row)
+        }
+    }
+}
+
+/// 删除一条品种等级（物理删）。单据上存的是那串等级文本本身、不引用本表行，删了不动历史；
+/// 老单据在报表里仍按原文本计数（`ledger` 会把字典外的历史等级并进来）。
+pub fn delete_variety_grade(conn: &Connection, actor: &AuthProfile, id: i64) -> Result<VarietyGrade, String> {
+    let row = variety_grade_by_id(conn, id)?;
+    conn.execute("DELETE FROM variety_grade WHERE id = ?1", params![id])
+        .map_err(|e| format!("品种等级删除失败：{e}"))?;
+    audit(conn, actor, "variety_grade.delete", "variety_grade", &row.name, Some(&row.variety_id.to_string()));
+    Ok(row)
+}
+
+#[tauri::command]
+pub async fn master_variety_grades(app: AppHandle, variety_id: i64) -> Result<Vec<VarietyGrade>, String> {
+    let pool = pool_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_variety_grades(conn, variety_id)))
+        .await
+        .map_err(|e| format!("品种等级读取任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_save_variety_grade(app: AppHandle, input: VarietyGradeInput) -> Result<VarietyGrade, String> {
+    let pool = pool_of(&app)?;
+    let actor = operator(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_variety_grade(conn, &actor, input)))
+        .await
+        .map_err(|e| format!("品种等级保存任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_delete_variety_grade(
+    app: AppHandle,
+    input: DeleteVarietyGradeInput,
+) -> Result<VarietyGrade, String> {
+    let pool = pool_of(&app)?;
+    let actor = operator(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_variety_grade(conn, &actor, input.id)))
+        .await
+        .map_err(|e| format!("品种等级删除任务失败：{e}"))?
+}
+
+// ============================================================ §9.30 品种分类字典
+// 「类别」这一级的可维护候选字典（03 §9.30、迁移 0041）。品种归属哪一类，仍写回
+// `grain_variety.category`（自由 TEXT，存类别名本身）——与等级字典 `variety_grade` 完全同构：
+//   · 业务表存文本、不引用字典行 id，删字典行不动历史、票面「货物类别」永不因字典改动断链；
+//   · 报表按 `category` 文本 roll-up（多品种先看类别合计）。
+// 刻意不建 parent_id 外键：那会与既有 category 并存成两个分类概念（重复轮子）。
+// 类别就是上级、品种就是叶子，两级靠 category 分组即成立。
+
+/// 一条品种分类。DTO 字段与 `src/mock/types.ts::VarietyCategory` 逐字一致。
+#[derive(Debug, Clone, Serialize)]
+pub struct VarietyCategory {
+    pub id: i64,
+    pub name: String,
+    pub sort_order: i64,
+    pub is_active: i64,
+}
+
+const VARIETY_CATEGORY_COLS: &str = "id, name, sort_order, is_active";
+
+fn map_variety_category(r: &rusqlite::Row<'_>) -> rusqlite::Result<VarietyCategory> {
+    Ok(VarietyCategory {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        sort_order: r.get(2)?,
+        is_active: r.get(3)?,
+    })
+}
+
+/// 分类整表（含停用行，档案整页维护要看得到；品种「类别」下拉由前端按 is_active 过滤）。
+pub fn list_variety_categories(conn: &Connection) -> Result<Vec<VarietyCategory>, String> {
+    let sql = format!("SELECT {VARIETY_CATEGORY_COLS} FROM variety_category ORDER BY sort_order, name");
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("读取品种分类失败：{e}"))?;
+    let rows = stmt
+        .query_map([], map_variety_category)
+        .map_err(|e| format!("读取品种分类失败：{e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("读取品种分类失败：{e}"))?;
+    Ok(rows)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VarietyCategoryInput {
+    pub id: Option<i64>,
+    pub name: String,
+    /// 0＝没给排序号，保存时自动排到末尾
+    #[serde(default)]
+    pub sort_order: i64,
+    #[serde(default = "enabled")]
+    pub is_active: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteVarietyCategoryInput {
+    pub id: i64,
+    /// 前端透传，后端以会话为准忽略
+    #[serde(default)]
+    pub operator_id: i64,
+}
+
+fn variety_category_by_id(conn: &Connection, id: i64) -> Result<VarietyCategory, String> {
+    conn.query_row(
+        &format!("SELECT {VARIETY_CATEGORY_COLS} FROM variety_category WHERE id = ?1"),
+        params![id],
+        map_variety_category,
+    )
+    .map_err(|e| format!("品种分类保存后读取失败：{e}"))
+}
+
+/// 新增 / 修改一条分类。名称必填、全局不重名（撞 `uk_variety_category`）；落库是自由文本，
+/// 品种 category 存的就是这串文本本身。与 `save_variety_grade` 同一套软字典纪律。
+pub fn save_variety_category(
+    conn: &Connection,
+    actor: &AuthProfile,
+    input: VarietyCategoryInput,
+) -> Result<VarietyCategory, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("分类名称必填".into());
+    }
+    let sort_order = if input.sort_order > 0 {
+        input.sort_order
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM variety_category",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(1)
+    };
+
+    match input.id {
+        Some(id) => {
+            if name != variety_category_by_id(conn, id)?.name {
+                let dup: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM variety_category WHERE name = ?1 AND id <> ?2",
+                        params![name, id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("检查分类重名失败：{e}"))?;
+                if dup > 0 {
+                    return Err(format!("已有同名分类「{name}」，换一个"));
+                }
+            }
+            conn.execute(
+                "UPDATE variety_category SET name = ?1, sort_order = ?2, is_active = ?3 WHERE id = ?4",
+                params![name, sort_order, input.is_active, id],
+            )
+            .map_err(|e| {
+                if is_unique_conflict(&e) {
+                    format!("已有同名分类「{name}」，换一个")
+                } else {
+                    format!("品种分类保存失败：{e}")
+                }
+            })?;
+            let row = variety_category_by_id(conn, id)?;
+            audit(conn, actor, "variety_category.update", "variety_category", &name, None);
+            Ok(row)
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO variety_category (name, sort_order, is_active, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![name, sort_order, input.is_active, now_iso()],
+            )
+            .map_err(|e| {
+                if is_unique_conflict(&e) {
+                    format!("已有同名分类「{name}」，换一个")
+                } else {
+                    format!("品种分类保存失败：{e}")
+                }
+            })?;
+            let row = variety_category_by_id(conn, conn.last_insert_rowid())?;
+            audit(conn, actor, "variety_category.create", "variety_category", &name, None);
+            Ok(row)
+        }
+    }
+}
+
+/// 删除一条分类（物理删，与 `variety_grade` 同口径）。品种 category 存的是那串文本本身、
+/// 不引用本表行，删了不动历史；老品种票面仍照旧印它原来的类别，报表也仍按原文本 roll-up。
+pub fn delete_variety_category(conn: &Connection, actor: &AuthProfile, id: i64) -> Result<VarietyCategory, String> {
+    let row = variety_category_by_id(conn, id)?;
+    conn.execute("DELETE FROM variety_category WHERE id = ?1", params![id])
+        .map_err(|e| format!("品种分类删除失败：{e}"))?;
+    audit(conn, actor, "variety_category.delete", "variety_category", &row.name, None);
+    Ok(row)
+}
+
+#[tauri::command]
+pub async fn master_variety_categories(app: AppHandle) -> Result<Vec<VarietyCategory>, String> {
+    let pool = pool_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_variety_categories(conn)))
+        .await
+        .map_err(|e| format!("品种分类读取任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_save_variety_category(app: AppHandle, input: VarietyCategoryInput) -> Result<VarietyCategory, String> {
+    let pool = pool_of(&app)?;
+    let actor = operator(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_variety_category(conn, &actor, input)))
+        .await
+        .map_err(|e| format!("品种分类保存任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_delete_variety_category(
+    app: AppHandle,
+    input: DeleteVarietyCategoryInput,
+) -> Result<VarietyCategory, String> {
+    let pool = pool_of(&app)?;
+    let actor = operator(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_variety_category(conn, &actor, input.id)))
+        .await
+        .map_err(|e| format!("品种分类删除任务失败：{e}"))?
 }

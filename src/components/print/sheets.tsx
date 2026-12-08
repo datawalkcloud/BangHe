@@ -10,7 +10,7 @@
  */
 import type { ReactNode } from "react";
 import type { QcReport, Settlement, Station, WeighOrder } from "@/mock/types";
-import { GRADES, INDICATORS, ORDER_STATUS, PAYMENT_METHOD } from "@/lib/constants";
+import { INDICATORS, ORDER_STATUS, PAYMENT_METHOD } from "@/lib/constants";
 import { dateTime, maskIdCard, money, percent, price, rmbUpper, ton, weight, varietyLabel } from "@/lib/format";
 
 const SONG = { fontFamily: '"SimSun", "宋体", "NSimSun", serif' };
@@ -260,7 +260,7 @@ export function QcReportSheet({
       </table>
       <Cells
         items={[
-          { k: "等级", v: report.grade ? GRADES.includes(report.grade) ? report.grade : "—" : "未定级" },
+          { k: "等级", v: report.grade || "未定级" },
           { k: "判定", v: report.decision === "accept" ? "接收" : report.decision === "conditional" ? "条件接收" : "拒收" },
           { k: "扣水", v: weight(report.moisture_deduct_01kg) },
           { k: "扣杂", v: weight(report.impurity_deduct_01kg) },

@@ -30,9 +30,8 @@ import type {
   CapturePhoto,
 } from "./types";
 import { amountFen } from "@/lib/calc";
-import { GRADES } from "@/lib/constants";
 import type { Tone } from "@/lib/constants";
-import { parties, users, varieties, warehouses, TODAY, int, pick, DEMO_ALIGN } from "./masters";
+import { parties, users, varieties, warehouses, TODAY, int, pick, gradesForVariety, DEMO_ALIGN } from "./masters";
 import { applyAlign } from "@/lib/scale-align";
 import { orders, printLogs, captureCameras, auditLogs } from "./orders";
 import { dateKey, isoOf, pad } from "./rng";
@@ -365,8 +364,11 @@ function validate(i: OutboundSaveInput): { slot_id: number | null; grade: string
     throw new Error("所选品种不存在或已停用，请改选在用品种");
   }
   const grade = i.grade?.trim() || null;
-  if (grade && !GRADES.includes(grade as (typeof GRADES)[number])) {
-    throw new Error(`等级「${grade}」不在值域内（${GRADES.join(" / ")}）`);
+  if (grade) {
+    const names = gradesForVariety(i.variety_id);
+    if (!names.some((g) => g === grade)) {
+      throw new Error(`等级「${grade}」不属于该品种（当前可选：${names.join(" / ")}）`);
+    }
   }
   if (i.kind === "sale") {
     if (i.party_id == null) throw new Error("销售出库必须选领出方档案：货款要挂在谁头上");
@@ -858,7 +860,7 @@ function seedDocs() {
       counterparty_label: p.kind === "record" ? pick(["饲喂用粮", "职工食堂", "本站种子库"]) : null,
       variety_id: v.id,
       variety_name: v.name,
-      grade: pick(GRADES) as OutboundOrder["grade"],
+      grade: pick(gradesForVariety(v.id)) as OutboundOrder["grade"],
       warehouse_id: wh.id,
       warehouse_name: wh.name,
       slot_id: wh.slots.length ? pick(wh.slots).id : null,

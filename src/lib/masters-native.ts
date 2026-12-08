@@ -28,6 +28,8 @@ import type {
   StorageSlot,
   Station,
   UserAccount,
+  VarietyCategory,
+  VarietyGrade,
   Warehouse,
 } from "@/mock/types";
 
@@ -82,6 +84,12 @@ export type SlotInput = {
 export type QuickOptionInput = Parameters<typeof mock.saveQuickOption>[0];
 export type DeleteQuickOptionInput = { id: number; operator_id: number };
 
+export type VarietyGradeInput = Parameters<typeof mock.saveVarietyGrade>[0];
+export type DeleteVarietyGradeInput = { id: number; operator_id: number };
+
+export type VarietyCategoryInput = Parameters<typeof mock.saveVarietyCategory>[0];
+export type DeleteVarietyCategoryInput = { id: number; operator_id: number };
+
 export const mastersApi = {
   station: route<Station>("master_station", () => mock.station()),
   staff: route<UserAccount[]>("master_staff", () => mock.staff()),
@@ -105,6 +113,25 @@ export const mastersApi = {
   ),
   deleteQuickOption: routeSave<QuickOption, DeleteQuickOptionInput>("master_delete_quick_option", (i) =>
     mock.deleteQuickOption(i),
+  ),
+
+  /** 品种等级字典（§9.29）：读某品种的等级；写走 input，返回后端重读的那一行 */
+  varietyGrades: (varietyId: number): Promise<VarietyGrade[]> =>
+    runningInTauri() ? call<VarietyGrade[]>("master_variety_grades", { variety_id: varietyId }) : mock.varietyGrades(varietyId),
+  saveVarietyGrade: routeSave<VarietyGrade, VarietyGradeInput>("master_save_variety_grade", (i) =>
+    mock.saveVarietyGrade(i),
+  ),
+  deleteVarietyGrade: routeSave<VarietyGrade, DeleteVarietyGradeInput>("master_delete_variety_grade", (i) =>
+    mock.deleteVarietyGrade(i),
+  ),
+
+  /** 品种分类字典（§9.30）：两级分类父级；读整表，写走 input，返回后端重读的那一行 */
+  varietyCategories: route<VarietyCategory[]>("master_variety_categories", () => mock.varietyCategories()),
+  saveVarietyCategory: routeSave<VarietyCategory, VarietyCategoryInput>("master_save_variety_category", (i) =>
+    mock.saveVarietyCategory(i),
+  ),
+  deleteVarietyCategory: routeSave<VarietyCategory, DeleteVarietyCategoryInput>("master_delete_variety_category", (i) =>
+    mock.deleteVarietyCategory(i),
   ),
 
   saveWarehouse: (input: WarehouseInput) =>

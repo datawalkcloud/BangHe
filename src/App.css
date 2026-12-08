@@ -508,6 +508,143 @@ textarea::placeholder {
   background: color-mix(in oklab, var(--color-primary) 45%, transparent);
 }
 
+/* 可打区域的标尺与参考线（模板编辑器专用）：纸边到参考线这一圈是站点主动让开的地方，
+   打上淡斜纹、边上画毫米刻度，四条线本身能按住就拖。整层不吃指针，只有拖柄吃——
+   编辑态"点票面内容打开对应设置"靠的是冒泡，盖层拦住指针那条路子就废了。
+   它挂在托架里、#print-root 之外，克隆不进打印文档；整页打印兜底再显式删一次。 */
+.receipt-margin-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  color: var(--color-muted-foreground);
+}
+.receipt-margin-band {
+  position: absolute;
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, currentColor 10%, transparent) 0 4px,
+    transparent 4px 9px
+  );
+}
+.receipt-ruler {
+  position: absolute;
+  font-size: 10px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.receipt-ruler-x {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 20px;
+}
+.receipt-ruler-y {
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 24px;
+}
+.receipt-tick {
+  position: absolute;
+  background: currentColor;
+  opacity: 0.5;
+}
+.receipt-ruler-x .receipt-tick {
+  top: 0;
+  width: 1px;
+  height: 4px;
+}
+.receipt-ruler-y .receipt-tick {
+  left: 0;
+  height: 1px;
+  width: 4px;
+}
+.receipt-tick-major {
+  opacity: 0.75;
+}
+.receipt-ruler-x .receipt-tick-major {
+  height: 10px;
+}
+.receipt-ruler-y .receipt-tick-major {
+  width: 10px;
+}
+.receipt-tick > i {
+  position: absolute;
+  font-style: normal;
+  color: currentColor;
+}
+.receipt-ruler-x .receipt-tick > i {
+  top: 11px;
+  left: 2px;
+}
+.receipt-ruler-y .receipt-tick > i {
+  left: 11px;
+  top: 2px;
+}
+.receipt-margin-handle {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+}
+.receipt-margin-handle::before {
+  content: "";
+  position: absolute;
+  border: 0 dashed var(--color-primary);
+}
+.receipt-margin-handle::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.receipt-margin-handle:hover::after,
+.receipt-margin-handle-dragging::after {
+  background: color-mix(in oklab, var(--color-primary) 12%, transparent);
+}
+/* 9px 宽的把手横跨那条线（左右各 4.5px）：压着 1px 的虚线要求站长瞄，不如给他一条抓得住的 */
+.receipt-margin-handle-v {
+  width: 9px;
+  margin-left: -4.5px;
+  cursor: col-resize;
+}
+.receipt-margin-handle-v::before {
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  border-left-width: 1px;
+}
+.receipt-margin-handle-h {
+  height: 9px;
+  margin-top: -4.5px;
+  cursor: row-resize;
+}
+.receipt-margin-handle-h::before {
+  left: 0;
+  right: 0;
+  top: 4px;
+  border-top-width: 1px;
+}
+.receipt-margin-value {
+  position: absolute;
+  padding: 1px 3px;
+  border-radius: 2px;
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.receipt-margin-handle-v .receipt-margin-value {
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.receipt-margin-handle-h .receipt-margin-value {
+  left: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
 /* 打印模板编辑器：点左栏某个区块 → 票面上那一格描一圈，回答"我点的到底是纸上的哪一块"。
    outline 不占版面（不会把票面挤高），底色只到刚好看得出。两者都不是票面内容，
    @media print 里一起抹掉；空区块的占位行更要藏——它在流程里占一行高，
@@ -630,6 +767,11 @@ textarea::placeholder {
   }
   .receipt-fit {
     zoom: 1 !important;
+  }
+  /* 标尺与参考线是编辑辅助，不是票面内容：正常通道克隆 #print-root 时本来就带不到它们，
+     这里是给整页打印那条兜底路补的一刀——辅助线要是能印出来，联单上就多了几条没人要的虚线。 */
+  .receipt-margin-layer {
+    display: none !important;
   }
 }
 

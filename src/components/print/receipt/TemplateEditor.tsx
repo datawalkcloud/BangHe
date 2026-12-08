@@ -44,7 +44,7 @@ import { PaperFrame, ReceiptDocument } from "./render";
 import { measureQr } from "./QrGraphic";
 import { measureCode128 } from "./code128";
 import { CODE_SCALE_DOTS, CODE_SCALE_LABEL, type CodeScale, dotsToMm, printableDots, printableMm, scaleOf } from "./code-size";
-import { DOT241_DIVISIONS, effectivePaperSpec, parseDot241Division, PAPER_SPEC } from "./paper";
+import { contentBoxMm, DOT241_DIVISIONS, effectivePaperSpec, parseDot241Division, PAPER_SPEC, toMarginOverride } from "./paper";
 import { activePaper, supportedPapers } from "./silent";
 import { effectiveTemplate, useReceiptStore } from "./store";
 import type { BlockKind, CodeStyle, GridCell, ReceiptContext, ReceiptFont, ReceiptScenario, ReceiptSection, ReceiptTemplate } from "./types";
@@ -149,6 +149,13 @@ export function ReceiptTemplateEditor() {
   const propertiesRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const presets = useMemo(() => presetsFor(scenario, paper), [scenario, paper]);
+  /**
+   * 这一张纸在当前站点等分 + 这张模板自己的内缩下真正能印的那块地方。
+   * 预览托架、右侧参考线、打印测试的 `@page` 全部读这一个数——分两处算就会出现
+   * "屏幕上让开了、纸上没让开"，而这条通道要的正是所见即所得。
+   */
+  const geom = effectivePaperSpec(draft.paper, division, draft.marginMm);
+  const geomBox = contentBoxMm(geom);
   /**
    * 出厂版式改版了、而这一份是站点自己动过的：给一条一键提示，不背着人覆盖。
    * 「存过一次但一格没改」的那种在存储载入时就被换成新版式了（`preset-refresh`），
@@ -423,7 +430,7 @@ export function ReceiptTemplateEditor() {
       // 与业务打印同一条通道：预览里这块纸原样进打印文档，打出来就是右侧这一版
       const node = document.getElementById("print-root");
       if (!node) return;
-      const geom = effectivePaperSpec(draft.paper, division);
+      // 与右侧预览同一份几何（站点等分定高、这张模板的内缩定边距）
       await printJob({
         title: `${draft.name} 测试票`,
         widthMm: geom.widthMm,
@@ -893,7 +900,15 @@ export function ReceiptTemplateEditor() {
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] text-muted-foreground">
                 {draft.paper === "dot241" ? DOT241_DIVISIONS[division].note : PAPER_SPEC[draft.paper].note}
+                {draft.marginMm
+                  ? ` · 可打印 ${Math.round(geomBox.widthMm * 10) / 10}${geomBox.heightMm == null ? "" : ` × ${Math.round(geomBox.heightMm * 10) / 10}`}mm`
+                  : ""}
               </span>
+              {draft.marginMm && (
+                <Button size="xs" variant="outline" disabled={!canEdit} onClick={() => patch({ marginMm: undefined })}>
+                  恢复默认边距
+                </Button>
+              )}
               <Button size="xs" variant="outline" onClick={() => setPreviewZoom(previewZoom === "fit" ? 1 : "fit")}>
                 {previewZoom === "fit" ? "实际大小" : "适应宽度"}
               </Button>
@@ -904,19 +919,21 @@ export function ReceiptTemplateEditor() {
             <p className="mb-2 text-[10px] text-muted-foreground">
               {THERMAL.includes(draft.paper)
                 ? printerNote
-                : `${PAPER[draft.paper]}不进小票机，「打印测试」将走窗口打印预览`}
+                : `${PAPER[draft.paper]}不进小票机，「打印测试」将走窗口打印预览；拖动纸边那四条虚线可把可打印区域收窄，装订线压进来时用`}
             </p>
             <div className="receipt-layout-preview" onClick={selectFromPreview}>
               <PaperFrame
                 paper={draft.paper}
                 zoom={previewZoom}
-                sheetMm={effectivePaperSpec(draft.paper, division).heightMm}
+                sheetMm={geom.heightMm}
+                marginsMm={geom.marginMm}
+                onMarginsChange={canEdit ? (m) => patch({ marginMm: toMarginOverride(PAPER_SPEC[draft.paper], m) }) : undefined}
                 overflowTip={draft.paper === "dot241" ? `请减少行、缩小字号或换比${DOT241_DIVISIONS[division].label}更大的等分纸。` : "请减少行或缩小字号。"}
               >
                 <ReceiptDocument
                   template={draft}
                   context={sample}
-                  heightMmOverride={draft.paper === "dot241" ? DOT241_DIVISIONS[division].heightMm : undefined}
+                  specOverride={geom}
                   markEmptySections
                   editorSelection={{ sectionId: activeSection?.id, cell: selectedCell }}
                   onColWidths={(id, w) => updateSection(id, { colWidths: w })}

@@ -42,6 +42,7 @@ use tauri::{AppHandle, Manager};
 use crate::auth::{self, AuthProfile};
 use crate::camera;
 use crate::db::{locked, Db};
+use crate::masters::grade_names_for;
 
 type Pool = Arc<Mutex<Connection>>;
 
@@ -110,9 +111,9 @@ const PRICE_OVERRIDE_ROLES: &[&str] = &["station_master", "weigher"];
 /// 出纳在结算框改（改完单价重带），站长兜底。闸门取并集，细的收口靠各自的界面。
 const VARIETY_ROLES: &[&str] = &["station_master", "registrar", "weigher", "inspector", "cashier"];
 
-/// 等级值域。与 `src/lib/constants.ts::GRADES` 逐字同源（`ledger.rs` 里那份是给报表图例排的）。
-/// 出库单（`crate::outbound`）复用同一份，两边不许各写一套字面量。
-pub(crate) const GRADES: &[&str] = &["一等", "二等", "三等", "四等", "等外"];
+// 等级值域不再是本模块写死的常量：0039 起按品种存进 `variety_grade` 字典（§9.29），
+// 校验一律走 `crate::masters::grade_names_for(conn, variety_id)`。出库侧（`crate::outbound`）
+// 同一套。这样红枣能自定义「通货 / 混枣」、非粮品类各配各的，磅单/结算/出库不必改代码。
 
 // ------------------------------------------------------------------------- 审计
 // audit_log（§9.21）动作名与 mock 层逐字一致（order.create / order.destination /
@@ -357,6 +358,8 @@ pub struct WeighOrder {
     /// 收购品种：制单可空（06 §4.0 两刷一条流），结算与录化验前必填（0017）
     pub variety_id: Option<i64>,
     pub variety_code: Option<String>,
+    /// 品种归类（主粮/杂粮/油料），票面「货物类别」那一格取它，不取编码
+    pub variety_category: Option<String>,
     pub variety_name: Option<String>,
     pub grade: Option<String>,
     pub warehouse_id: Option<i64>,
@@ -629,6 +632,7 @@ pub struct Summary {
 /// 从列表、详情、在途看板与全局搜索里整条凭空消失。仓房货位 LEFT JOIN；
 /// 证号从过渡明文 BLOB 里 CAST 出来。
 /// 此常量同时喂 order_get / order_list / open_orders / search / settlements，改一处全线生效。
+/// 新列一律追加在末尾（v.category 是最后一条），map_order_row 那串下标才不用重排。
 pub(crate) const ORDER_SELECT: &str = "SELECT o.id, o.order_no, o.business_date, o.status,
          o.party_id, p.name, p.party_type, COALESCE(CAST(p.id_card_no_enc AS TEXT), ''),
          o.variety_id, v.code, v.name, o.grade, o.warehouse_id, w.name, o.slot_id, COALESCE(sl.label, sl.code),
@@ -640,7 +644,8 @@ pub(crate) const ORDER_SELECT: &str = "SELECT o.id, o.order_no, o.business_date,
          o.weight_source, o.tare_override_by, o.tare_override_reason, o.is_manual_pricing, o.reversed_order_id, o.reverse_of_id, o.qc_report_id,
          o.registered_by, o.registered_at, o.gross_at, o.tare_at, o.qc_at, o.settled_at, o.paid_at, o.voided_at, o.void_reason,
          o.weigher_id, o.inspector_id, o.keeper_id, o.remark, o.created_at, o.updated_at,
-         o.card_no
+         o.card_no,
+         v.category
   FROM weigh_order o
   JOIN party p ON p.id = o.party_id
   LEFT JOIN grain_variety v ON v.id = o.variety_id
@@ -711,6 +716,7 @@ pub(crate) fn map_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WeighOrde
         updated_at: r.get(59)?,
         // 末列追加：ORDER_SELECT 的新列一律排在最后，不重排上面这串下标
         card_no: r.get(60)?,
+        variety_category: r.get(61)?,
         records: None,
         photos: None,
         prints: None,
@@ -2753,11 +2759,8 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
         }
     }
     let grade = input.grade.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    if let Some(g) = grade {
-        if !GRADES.contains(&g) {
-            return Err(format!("等级「{g}」不在值域内（{}）", GRADES.join(" / ")));
-        }
-    }
+    // 等级的值域校验挪到读到磅单、拿到 variety_id 之后（下面）：等级自 0039 起按品种
+    // 存字典（§9.29），没有品种就无从校验。
     // 改价事由的留痕口径（02 §F1.4）：**选填**。偏离价目表现行价时写了就留，不写也放行。
     //
     // 为什么不拿"磅单上已落的价"当锚：制单带的是按品种取的挂牌价（那一刻等级还没定），
@@ -2790,6 +2793,15 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
     let Some(variety_id) = old_variety else {
         return Err("本单还没有定收购品种，请先选定品种再结算".into());
     };
+    // 等级按品种字典校验（§9.29）：结算送来的等级必须属于本单品种的启用等级集合。
+    if let Some(g) = grade {
+        let names = grade_names_for(conn, Some(variety_id))?;
+        if let Some(names) = names {
+            if !names.iter().any(|n| n == g) {
+                return Err(format!("等级「{g}」不属于品种（当前可选：{}）", names.join(" / ")));
+            }
+        }
+    }
     // 改价事由（02 §F1.4）：**选填**。偏离价目表现行价时写下来就是留痕——票面要把这个价印给客户，
     // 事后翻得到"凭什么"；不写也不拦，收粮这一刻不该因为少敲一句话就结不了账。
     let reason = input.price_override_reason.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -3662,11 +3674,7 @@ pub struct GradeAdjustInput {
 
 pub fn set_grade(conn: &Connection, actor: &AuthProfile, input: GradeAdjustInput) -> Result<Option<WeighOrder>, String> {
     let target = input.grade.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    if let Some(g) = target {
-        if !GRADES.contains(&g) {
-            return Err(format!("等级「{g}」不在值域内（{}）", GRADES.join(" / ")));
-        }
-    }
+    // 等级值域按品种字典校验（§9.29）——需要本单的 variety_id，故放到读到磅单之后。
     let reason = input.reason.trim();
     let reason_label = if reason.is_empty() { "未填写" } else { reason };
     let order: Option<WeighOrder> = conn
@@ -3684,6 +3692,15 @@ pub fn set_grade(conn: &Connection, actor: &AuthProfile, input: GradeAdjustInput
     if order.grade.as_deref() == target {
         // 没变就是没变：既不写库也不留痕，审计表里不该有"改了个寂寞"的噪音
         return Ok(Some(order));
+    }
+    // 改判到的等级必须属于本单品种的启用等级集合（§9.29）。variety_id 为空（还没定种）
+    // 时 grade_names_for 返回 None，这一档不校验——但改判通常发生在已定种之后。
+    if let Some(g) = target {
+        if let Some(names) = grade_names_for(conn, order.variety_id)? {
+            if !names.iter().any(|n| n == g) {
+                return Err(format!("等级「{g}」不属于本单品种（当前可选：{}）", names.join(" / ")));
+            }
+        }
     }
     let now = now_iso();
     conn.execute(

@@ -31,7 +31,7 @@ import { PAPER_KINDS } from "../../src/lib/constants";
 import { newerFactoryLayoutFor, refreshHintKey, refreshUntouchedOverrides, upgradeStoredContents } from "../../src/components/print/receipt/preset-refresh";
 import { fingerprint, matchPreset } from "../../src/components/print/receipt/preset-match";
 import { activePaper, supportedPapers } from "../../src/components/print/receipt/silent";
-import { effectivePaperSpec, PAPER_SPEC } from "../../src/components/print/receipt/paper";
+import { contentBoxMm, dragMarginMm, effectivePaperSpec, PAPER_SPEC, resolveMarginMm, toMarginOverride } from "../../src/components/print/receipt/paper";
 import { SCENARIOS } from "../../src/components/print/receipt/scenarios";
 import { colEdgeAtRight, dragColWidths, placeGridCells } from "../../src/components/print/receipt/grid-layout";
 import { parseTemplateJson, serializeTemplateJson, unavailableTemplateBindings } from "../../src/components/print/receipt/template-json";
@@ -1970,6 +1970,158 @@ ok(
     有文案: /宋体是合成粗体/.test(editorUnitSrc),
     传了字体: /font=\{draft\.font\}/.test(editorUnitSrc),
   },
+);
+
+/* ---------------- Y. 可打印区域内缩（241 装订边压进来时，站点把正文让开） */
+
+const ySpec241 = PAPER_SPEC.dot241;
+ok(
+  "Y1 没写内缩 = 纸型默认边距，四种纸一个都不动（存过旧版模板的站点票面分毫不变）",
+  PAPER_KINDS.every((p) => JSON.stringify(resolveMarginMm(PAPER_SPEC[p])) === JSON.stringify(PAPER_SPEC[p].marginMm)),
+);
+ok(
+  "Y2 只写一侧就只改那一侧，其余照纸型默认",
+  JSON.stringify(resolveMarginMm(ySpec241, { left: 18 })) === JSON.stringify({ top: 6, right: 10, bottom: 6, left: 18 }),
+  resolveMarginMm(ySpec241, { left: 18 }),
+);
+ok(
+  "Y3 脏值不跟着排版：NaN / 字符串退回纸型默认，负数按 0（贴边），超出单侧上限的夹到 60",
+  resolveMarginMm(ySpec241, { top: NaN }).top === ySpec241.marginMm.top &&
+    resolveMarginMm(ySpec241, { right: "20" as unknown as number }).right === ySpec241.marginMm.right &&
+    resolveMarginMm(ySpec241, { left: undefined }).left === ySpec241.marginMm.left &&
+    resolveMarginMm(ySpec241, { left: -5 }).left === 0 &&
+    resolveMarginMm(ySpec241, { left: 500 }).left === 60,
+  { 负数: resolveMarginMm(ySpec241, { left: -5 }), 超界: resolveMarginMm(ySpec241, { left: 500 }) },
+);
+ok(
+  "Y4 两侧之和吃穿版面时按比例往回收，收完正文仍守住 40mm（58 卷纸是最窄的那张）",
+  (() => {
+    const m = resolveMarginMm(PAPER_SPEC.thermal58, { left: 60, right: 60 });
+    const v = resolveMarginMm({ ...ySpec241, heightMm: 93.1 }, { top: 60, bottom: 60 });
+    return (
+      m.left + m.right <= 58 - 40 + 1e-9 && m.left > 0 &&
+      v.top + v.bottom <= 93.1 - 40 + 1e-9 && v.top > 0
+    );
+  })(),
+  { 横向: resolveMarginMm(PAPER_SPEC.thermal58, { left: 60, right: 60 }), 纵向: resolveMarginMm({ ...ySpec241, heightMm: 93.1 }, { top: 60, bottom: 60 }) },
+);
+ok(
+  "Y5 拖的方向对得上手感：拖左边那条 = 左边距变大，拖右边那条 = 右边距变小（线往纸心走就是让开）",
+  dragMarginMm(ySpec241, ySpec241.marginMm, "left", 6).left === 16 &&
+    dragMarginMm(ySpec241, ySpec241.marginMm, "right", 6).right === 4 &&
+    dragMarginMm(ySpec241, ySpec241.marginMm, "bottom", -4).bottom === 10,
+  dragMarginMm(ySpec241, ySpec241.marginMm, "left", 6),
+);
+ok(
+  "Y6 0.5mm 吸附：拖出 13.7 也落在 13.5，联单的格线按毫米排，报小数点后一位的数读不出来",
+  dragMarginMm(ySpec241, { ...ySpec241.marginMm, left: 10 }, "left", 3.7).left === 13.5 &&
+    dragMarginMm(ySpec241, { ...ySpec241.marginMm, left: 10 }, "left", 3.3).left === 13.5,
+);
+ok(
+  "Y7 拖到底不越界：宽纸到单侧上限 60mm；窄纸先被正文下限截住，对边让得越多这一侧的余量越小",
+  dragMarginMm(ySpec241, ySpec241.marginMm, "left", 999).left === 60 &&
+    dragMarginMm(PAPER_SPEC.thermal58, { ...PAPER_SPEC.thermal58.marginMm, right: 10 }, "left", 999).left === 58 - 40 - 10 &&
+    Math.abs(dragMarginMm({ ...ySpec241, heightMm: 93.1 }, { ...ySpec241.marginMm, bottom: 20 }, "top", 999).top - (93.1 - 40 - 20)) < 1e-6,
+  dragMarginMm(PAPER_SPEC.thermal58, { ...PAPER_SPEC.thermal58.marginMm, right: 10 }, "left", 999),
+);
+ok(
+  "Y8 卷纸纵向没有纸高可依据（长度随内容走），上/下只受单侧上限管，不许因此拖不动",
+  dragMarginMm(PAPER_SPEC.thermal58, PAPER_SPEC.thermal58.marginMm, "top", 999).top === 60 &&
+    dragMarginMm(PAPER_SPEC.thermal80, PAPER_SPEC.thermal80.marginMm, "bottom", -999).bottom === 60,
+  dragMarginMm(PAPER_SPEC.thermal58, PAPER_SPEC.thermal58.marginMm, "top", 999),
+);
+// 打印通道拿的是 @page 的 margin，托架画的是同一份 marginMm：两处必须从同一个 spec 出，
+// 否则屏幕上让开了、纸上没让开——这条通道卖的正是所见即所得。
+ok(
+  "Y9 一份几何供三处：等分定高、内缩定边距，contentBoxMm 与 @page 用的是同一个数",
+  (() => {
+    const g = effectivePaperSpec("dot241", "third", { left: 20, right: 20 });
+    const box = contentBoxMm(g);
+    return g.heightMm === 93.1 && g.marginMm.left === 20 && g.widthMm === 241 && box.widthMm === 201 && box.heightMm !== null && Math.abs(box.heightMm - 81.1) < 0.01;
+  })(),
+  contentBoxMm(effectivePaperSpec("dot241", "third", { left: 20, right: 20 })),
+);
+ok(
+  "Y10 内缩不改纸宽：@page size 仍是整张 241，驱动送的是那张连续纸（收窄的只有边距）",
+  effectivePaperSpec("dot241", "half", { left: 30 }).widthMm === 241 && effectivePaperSpec("A4", "half", { left: 30 }).widthMm === 210,
+);
+ok(
+  "Y11 分享 JSON 带得住这一项：导出再读回来仍是那一边，别的边没被顺手补成绝对值",
+  (() => {
+    const src = { ...defaultTemplate("weigh_order", "dot241"), marginMm: { left: 18 } };
+    const back = parseTemplateJson(serializeTemplateJson(src));
+    return JSON.stringify(back.marginMm) === JSON.stringify({ left: 18 });
+  })(),
+  parseTemplateJson(serializeTemplateJson({ ...defaultTemplate("weigh_order", "dot241"), marginMm: { left: 18 } })).marginMm,
+);
+// 内缩参与版式指纹（`fingerprint` 除 id/updatedAt/name 外全算），所以只拖过边距的那份
+// 不会被「存过但一格没改」的静默升级换回出厂那份——人家明明动过。
+ok(
+  "Y12 只改边距也算「这一格我动过」：不撞预设，预设再改版也不许把人家让开的装订边换回去",
+  (() => {
+    const presets = presetsFor("weigh_order", "dot241");
+    const one = presets[0];
+    return matchPreset(one, presets) >= 0 && matchPreset({ ...one, marginMm: { left: 18 } }, presets) === -1;
+  })(),
+);
+ok(
+  "Y13 码的宽度预算跟着收窄：定长纸按内缩后的正文算，热敏仍以机内栅格为上限（给得再宽也印不出去）",
+  printableMm("dot241", 201) === 201 && printableDots("dot241", 201) === Math.round(201 / DOT_MM) && printableDots("thermal58", 100) === 384,
+  { 收窄后: printableMm("dot241", 201), 58: printableDots("thermal58", 100) },
+);
+ok(
+  "Y14 接线：两个入口都把这张模板的内缩交给了几何（预览与打印同一份），拖柄只挂在编辑器",
+  /effectivePaperSpec\(draft\.paper, division, draft\.marginMm\)/.test(editorSrc) &&
+    /const geom = effectivePaperSpec\(paper, division, tpl\.marginMm\)/.test(previewCallerSrc) &&
+    /effectivePaperSpec\(p, division, tpl\.marginMm\)/.test(previewCallerSrc) &&
+    /onMarginsChange=\{canEdit \?/.test(editorSrc) &&
+    !/onMarginsChange/.test(previewCallerSrc),
+  { 编辑器有拖柄: /onMarginsChange=/.test(editorSrc), 弹窗里出现: /onMarginsChange/.test(previewCallerSrc) },
+);
+ok(
+  "Y15 辅助线进不了纸：盖层由托架渲染（在 #print-root 之外），整页打印兜底那条路也显式删掉",
+  renderSrc.indexOf("receipt-margin-layer") > renderSrc.indexOf("export const MAX_FIT") &&
+    (renderSrc.match(/receipt-margin-layer/g)?.length ?? 0) === 1 &&
+    /\.receipt-margin-layer \{\s*display: none !important;/.test(appCssSrc),
+  renderSrc.match(/receipt-margin-layer/g),
+);
+
+ok(
+  "Y16 落盘只写动过的那一边：没碰过的三条线不跟着存成绝对值（今后改纸型默认边距才不会被按住不动）",
+  JSON.stringify(toMarginOverride(ySpec241, { top: 6, right: 10, bottom: 6, left: 18 })) === JSON.stringify({ left: 18 }) &&
+    toMarginOverride(ySpec241, { top: 6, right: 10, bottom: 6, left: 10 }) === undefined &&
+    JSON.stringify(resolveMarginMm(ySpec241, toMarginOverride(ySpec241, dragMarginMm(ySpec241, ySpec241.marginMm, "top", 12)))) ===
+      JSON.stringify(dragMarginMm(ySpec241, ySpec241.marginMm, "top", 12)),
+  toMarginOverride(ySpec241, { top: 6, right: 10, bottom: 6, left: 18 }),
+);
+ok(
+  "Y17 编辑器拖完存的是折过的内缩，不是整份四边",
+  /patch\(\{ marginMm: toMarginOverride\(PAPER_SPEC\[draft\.paper\], m\) \}\)/.test(editorSrc),
+);
+
+/* ---------------- Z. 「货物类别」取品种归类（2026-12-07 改口径） */
+// 现场指着票上那格「DG」问是不是把 id 印上去了。它印的一直是 `grain_variety.code`（助记码），
+// 不是自增 id，但字段名叫「货物类别」而库里真有一列 `category`（主粮/油料）——错位就在这。
+// 现在类别取 category，编码另立 `variety_code` 键，谁要哪一格都能绑到。
+const zGoods = String(SCENARIOS.weigh_order.resolveField("goods_type", ctx));
+const zCode = String(SCENARIOS.weigh_order.resolveField("variety_code", ctx));
+ok(
+  "Z1 货物类别=品种归类、品种编码=编码，两个键各取各的（把编码当类别印上票就是这次投诉的形状）",
+  zGoods === String(ctx.order?.variety_category) && zCode === String(ctx.order?.variety_code) && zGoods !== zCode,
+  { 类别: zGoods, 编码: zCode },
+);
+const zNoCat = { ...ctx, order: { ...ctx.order!, variety_category: null } };
+ok(
+  "Z2 站里没维护归类时印「—」，不许悄悄回落到编码（回落了投诉的那格又回来了，还看不出为什么）",
+  String(SCENARIOS.weigh_order.resolveField("goods_type", zNoCat)) === "—",
+);
+const zFields = SCENARIOS.weigh_order.fields.filter((f) => f.key === "goods_type" || f.key === "variety_code");
+ok(
+  "Z3 字段目录里两枚都在，说法分开（同名「货物类别」出现两次，编辑器里就选不出该绑哪个）",
+  zFields.length === 2 &&
+    zFields.find((f) => f.key === "goods_type")?.label === "货物类别" &&
+    zFields.find((f) => f.key === "variety_code")?.label === "品种编码",
+  zFields.map((f) => [f.key, f.label]),
 );
 
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 条不通过`);

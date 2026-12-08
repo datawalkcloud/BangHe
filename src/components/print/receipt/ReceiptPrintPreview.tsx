@@ -27,7 +27,7 @@ import { receiptLines } from "./escpos";
 import { defaultTemplate } from "./defaults";
 import { PaperFrame, ReceiptDocument, docMeta } from "./render";
 import { activePaper, resolveDirectTarget, supportedPapers } from "./silent";
-import { DOT241_DIVISIONS, effectivePaperSpec, parseDot241Division, PAPER_SPEC } from "./paper";
+import { contentBoxMm, DOT241_DIVISIONS, effectivePaperSpec, parseDot241Division, PAPER_SPEC } from "./paper";
 import { useReceiptStore, useReceiptTemplate } from "./store";
 import type { ReceiptContext, ReceiptScenario } from "./types";
 
@@ -65,6 +65,8 @@ export function ReceiptPrintPreview({
   const thermalCols = useReceiptStore((s) => s.thermalCols);
   // 241 连续纸装的是整张/二等分/三等分：站点设置，决定预览与 @page 的单张高度
   const division = parseDot241Division(useSetting("print_dot241_division").raw);
+  // 这一张票真正能用的那块纸：站点等分定高，模板的内缩定正文边界（编辑器里拖出来的那四条线）
+  const geom = effectivePaperSpec(paper, division, tpl.marginMm);
   const no = docNo ?? docMeta(context).docNo;
 
   /**
@@ -104,7 +106,7 @@ export function ReceiptPrintPreview({
       // 窗口预览：把预览里那块纸原样送进打印文档，纸上就是眼前这一版
       const node = document.getElementById("print-root");
       if (!node) return false;
-      const spec = effectivePaperSpec(p, division);
+      const spec = effectivePaperSpec(p, division, tpl.marginMm);
       await printJob({
         title: no,
         widthMm: spec.widthMm,
@@ -138,6 +140,14 @@ export function ReceiptPrintPreview({
     return false;
   }
 
+  // 这张票在纸型默认边距之上让开过地方，就在出纸前最后一眼里报清楚剩下能印的那块有多大：
+  // 不写的话站长看到的是铺满纸宽的格子，纸上却凭空窄了一截。
+  const box = contentBoxMm(geom);
+  const mm = (n: number) => Math.round(n * 10) / 10;
+  const insetNote = tpl.marginMm
+    ? `；可打印区域约 ${mm(box.widthMm)}${box.heightMm == null ? "" : ` × ${mm(box.heightMm)}`}mm`
+    : "";
+
   return (
     <PrintPreview
       open={open}
@@ -152,6 +162,7 @@ export function ReceiptPrintPreview({
         paper === "dot241" ? (
           <span>
             {DOT241_DIVISIONS[division].note}
+            {insetNote}
             {printerPaper && paper !== printerPaper ? (
               <>
                 <br />
@@ -162,8 +173,14 @@ export function ReceiptPrintPreview({
         ) : printerPaper && paper !== printerPaper ? (
           <span>
             {PAPER_SPEC[paper].note}
+            {insetNote}
             <br />
             默认打印机装的是{PAPER[printerPaper]}，这一格是{PAPER[paper]}的版式
+          </span>
+        ) : insetNote ? (
+          <span>
+            {PAPER_SPEC[paper].note}
+            {insetNote}
           </span>
         ) : undefined
       }
@@ -171,13 +188,8 @@ export function ReceiptPrintPreview({
       onPrint={handlePrint}
       onPrinted={onPrinted}
     >
-      <PaperFrame paper={paper} sheetMm={effectivePaperSpec(paper, division).heightMm}>
-        <ReceiptDocument
-          template={tpl}
-          paperOverride={paper}
-          heightMmOverride={paper === "dot241" ? DOT241_DIVISIONS[division].heightMm : undefined}
-          context={{ ...context, reprint: isReprint }}
-        />
+      <PaperFrame paper={paper} sheetMm={geom.heightMm} marginsMm={geom.marginMm}>
+        <ReceiptDocument template={tpl} paperOverride={paper} context={{ ...context, reprint: isReprint }} specOverride={geom} />
       </PaperFrame>
     </PrintPreview>
   );

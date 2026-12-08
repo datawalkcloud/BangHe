@@ -10,9 +10,9 @@ import { Link, useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeftIcon, PrinterIcon } from "lucide-react";
 import { api } from "@/lib/api";
-import { GRADES, INDICATORS, TEST_METHOD } from "@/lib/constants";
+import { INDICATORS, TEST_METHOD } from "@/lib/constants";
 import { dateTime, density, orDash, percent, weight } from "@/lib/format";
-import { useStaffNames, useStation } from "@/hooks/useLookups";
+import { useGradesForVariety, useStaffNames, useStation } from "@/hooks/useLookups";
 import { useSession } from "@/store/session";
 import { DocTimeline } from "@/components/business/DocTimeline";
 import { IdCardText } from "@/components/business/IdCardText";
@@ -66,6 +66,8 @@ export function QcDetailBody({
   });
 
   const openQuickDetail = useQuickDetail((s) => s.open);
+  // 等级按品种各定一套（§9.29）：这张化验单所属品种的等级数，供下方"档等级制"徽章
+  const varietyGrades = useGradesForVariety(data?.report.variety_id);
 
   if (isLoading) {
     return (
@@ -208,7 +210,7 @@ export function QcDetailBody({
                 <span className="text-sm font-semibold">
                   指标明细{isRecheck && <span className="ml-2 text-xs font-normal text-muted-foreground">与首检单 {first?.report_no} 对比</span>}
                 </span>
-                <ToneBadge tone="neutral">{GRADES.length} 档等级制</ToneBadge>
+                <ToneBadge tone="neutral">{varietyGrades.names.length} 档等级制</ToneBadge>
               </header>
               <div className="p-3">
                 <Table className={DETAIL_TABLE}>

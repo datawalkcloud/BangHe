@@ -28,6 +28,10 @@ function DialogOverlay({
   return (
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
+      // `forceRender` 不是冗余：Base UI 认「嵌套弹窗」并干脆不渲染内层 Backdrop（`enabled: !nested`），
+      // 而抽屉的 Popup 压在抽屉自己的遮罩之上，内层没有蒙版时抽屉正文就是原亮度——
+      // 「详情抽屉 → 打印预览」看着像弹窗没有蒙版，正是这条规则。蒙版按层各给一张。
+      forceRender
       className={cn(
         "fixed inset-0 isolate z-50 bg-black/80 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className

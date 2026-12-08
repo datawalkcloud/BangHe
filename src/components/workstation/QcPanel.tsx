@@ -29,10 +29,10 @@ import { api } from "@/lib/api";
 import { announce } from "@/lib/voice-prompt";
 import type { GrainVariety, QcReport, WeighOrder } from "@/mock/types";
 import type { Grade, IndicatorMeta, QcDecision, TestMethod } from "@/lib/constants";
-import { GRADES, INDICATORS, QC_DECISION, REASON_MIN, TEST_METHOD } from "@/lib/constants";
+import { INDICATORS, QC_DECISION, REASON_MIN, TEST_METHOD } from "@/lib/constants";
 import { density, fromPercent, percent, weight } from "@/lib/format";
 import { actorId, useSession } from "@/store/session";
-import { useQuickOptions, useVarieties } from "@/hooks/useLookups";
+import { useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
 import { useHotkey } from "@/hooks/useHotkey";
 import { Choose } from "@/components/business/Choose";
 import { ComboBox } from "@/components/business/ComboBox";
@@ -178,6 +178,8 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
   const qc = useQueryClient();
   const { options: rejectOptions } = useQuickOptions("reject");
   const { data: allVarieties = [] } = useVarieties();
+  // 化验定级下拉按本单品种的等级字典取数（§9.29）
+  const { options: gradeOptions } = useGradesForVariety(order?.variety_id);
 
   /**
    * 就地给本单补定品种（制单可以不带，见文件头）。选完即回读：`variety` 由页面查询跟着变，
@@ -463,7 +465,7 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
                 markTouched();
                 setGrade(v);
               }}
-              options={[{ value: "", label: "未定级" }, ...GRADES.map((g) => ({ value: g, label: g }))]}
+              options={[{ value: "", label: "未定级" }, ...gradeOptions]}
             />
           </Label>
           <Label className="flex flex-col gap-0.5 text-xs text-muted-foreground">

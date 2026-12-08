@@ -205,9 +205,9 @@ export const QUICK_OPTION_KINDS: { kind: QuickOptionKind; label: string; where: 
  * 给一排点选键，剩下的字母数字用软键盘，整格就不必碰输入法。
  */
 export const PLATE_PROVINCES = [
-  "豫", "冀", "鲁", "皖", "苏", "京", "津", "沪", "浙", "闽", "赣", "鄂", "湘",
-  "粤", "桂", "琼", "渝", "川", "贵", "云", "藏", "陕", "甘", "青", "宁", "新",
-  "蒙", "辽", "吉", "黑",
+  "豫", "冀", "晋", "鲁", "皖", "苏", "京", "津", "沪", "浙", "闽", "赣", "鄂",
+  "湘", "粤", "桂", "琼", "渝", "川", "贵", "云", "藏", "陕", "甘", "青", "宁",
+  "新", "蒙", "辽", "吉", "黑",
 ];
 
 /** 发牌机关代号字母 + 数字：按 GB 917 口径不含易混的 I、O */
@@ -276,8 +276,21 @@ export const PAYMENT_STATUS: Record<PaymentStatus, { label: string; tone: Tone }
 
 /* ------------------------------------------------------------------ 等级/判定 */
 
-export const GRADES = ["一等", "二等", "三等", "四等", "等外"] as const;
-export type Grade = (typeof GRADES)[number];
+/**
+ * 等级从前是写死的 5 档枚举（`GRADES`），0039 起改为**按品种各定一套**存 `variety_grade`
+ * 字典（03 §9.29）：红枣可加「通货 / 混枣」、非粮品类各配各的，界面下拉与校验都按所选
+ * 品种取数（见 `useGradesForVariety`）。这里只留一份「新建品种时自动补齐」的默认模板，
+ * 与后端 `masters::DEFAULT_GRADE_TEMPLATE` 逐字一致，不再是值域上限。
+ */
+export const DEFAULT_GRADE_TEMPLATE = ["一等", "二等", "三等", "四等", "等外"];
+/** 等级是自由文本（值域由品种字典在应用层约束），不再是固定联合类型。 */
+export type Grade = string;
+
+/**
+ * 品种「类别」的预置候选，只是下拉的默认项：现场能新建别的值，库里存的仍是自由文本。
+ * 不建 `variety_category` 字典表——这一列目前唯一的消费者是票面「货物类别」那一格。
+ */
+export const VARIETY_CATEGORIES = ["主粮", "杂粮", "油料", "其它"] as const;
 
 export type QcDecision = "accept" | "conditional" | "reject";
 

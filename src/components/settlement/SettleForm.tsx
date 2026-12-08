@@ -33,13 +33,13 @@ import { api } from "@/lib/api";
 import { announce } from "@/lib/voice-prompt";
 import type { GrainVariety, PriceList, QcReport, Settlement, WeighOrder } from "@/mock/types";
 import type { PaymentMethod } from "@/lib/constants";
-import { GRADES, PAYMENT_METHOD } from "@/lib/constants";
+import { PAYMENT_METHOD } from "@/lib/constants";
 import { money, price as fmtPrice, rmbUpper, ton, weight } from "@/lib/format";
 import { previewSettlement } from "@/lib/calc";
 import { lookupPrice, packageDeduct01kg, settleDefaults } from "@/lib/settle-defaults";
 import { actorId, useSession } from "@/store/session";
 import { useHotkey } from "@/hooks/useHotkey";
-import { useQuickOptions, useVarieties } from "@/hooks/useLookups";
+import { useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
 import { Choose } from "@/components/business/Choose";
 import { ComboBox } from "@/components/business/ComboBox";
 import { MoneyField, MoneyLine, PriceField, WeightField } from "@/components/business/NumField";
@@ -126,6 +126,8 @@ export function SettleForm({
   const [signed, setSigned] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
   const { options: priceOptions } = useQuickOptions("price");
+  // 结算等级下拉按本单品种的等级字典取数（§9.29），不再吃写死的全局枚举
+  const { options: gradeOptions } = useGradesForVariety(order.variety_id);
   /**
    * 当场实付金额（分）。`null`＝没动过＝按应付全额付清（与改造前一模一样）；
    * 填小即为部分付款，差额由服务端落成 `partial` 并进挂账台账（02 §F5.2）。
@@ -399,7 +401,7 @@ export function SettleForm({
             aria-label="结算等级"
             value={grade}
             onChange={changeGrade}
-            options={[{ value: "", label: "未定级" }, ...GRADES.map((g) => ({ value: g, label: g }))]}
+            options={[{ value: "", label: "未定级" }, ...gradeOptions]}
           />
         </Label>
         {qc?.grade && qc.grade !== grade && (

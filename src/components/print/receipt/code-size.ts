@@ -57,17 +57,20 @@ export const dotsToMm = (dots: number) => dots * DOT_MM;
  * 热敏纸取的是**机内栅格**而不是纸的标称宽度：58 纸可打 384 点、80 纸 512 点（203dpi），
  * 也就是 48 / 64mm——纸边那 5~8mm 是走纸轮压着的，码打上去就是被切掉一半的废票。
  * 定长纸（A4 / 241）反过来，页边距内都是可打区。
+ *
+ * `contentMm` = 这张票**实际排得下**的宽度（纸型减去内缩后的可打区域，见 `paper.ts::contentBoxMm`）。
+ * 站点把 241 的正文收窄了，码的预算就得跟着收：否则码按 221mm 铺满，右半截正好落进被让开的那条边里，
+ * 纸上就是"预览扫得动、出纸缺一角"。热敏那一档仍取机内栅格与它的较小值——机头打不到的地方给多少都不印。
  */
-export function printableDots(paper: PaperKind): number {
-  if (paper === "thermal58") return 384;
-  if (paper === "thermal80") return 512;
-  const m = PAPER_SPEC[paper].marginMm;
-  return Math.round((PAPER_SPEC[paper].widthMm - m.left - m.right) / DOT_MM);
+export function printableDots(paper: PaperKind, contentMm?: number): number {
+  const base = paper === "thermal58" ? 384 : paper === "thermal80" ? 512
+    : Math.round((PAPER_SPEC[paper].widthMm - PAPER_SPEC[paper].marginMm.left - PAPER_SPEC[paper].marginMm.right) / DOT_MM);
+  return contentMm != null && contentMm > 0 ? Math.min(base, Math.round(contentMm / DOT_MM)) : base;
 }
 
 /** 同上，按毫米报（编辑器里"这一档实际多大"给人的是毫米） */
-export function printableMm(paper: PaperKind): number {
-  return dotsToMm(printableDots(paper));
+export function printableMm(paper: PaperKind, contentMm?: number): number {
+  return dotsToMm(printableDots(paper, contentMm));
 }
 
 /**

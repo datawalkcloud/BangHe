@@ -222,6 +222,18 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0038_party_delete_indexes.sql",
         sql: include_str!("migrations/0038_party_delete_indexes.sql"),
     },
+    Migration {
+        name: "0039_variety_grade.sql",
+        sql: include_str!("migrations/0039_variety_grade.sql"),
+    },
+    Migration {
+        name: "0040_seed_variety_grades.sql",
+        sql: include_str!("migrations/0040_seed_variety_grades.sql"),
+    },
+    Migration {
+        name: "0041_variety_category.sql",
+        sql: include_str!("migrations/0041_variety_category.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。

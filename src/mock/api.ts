@@ -42,11 +42,13 @@ import type {
   StockBalanceRow,
   PartyRankRow,
   UserAccount,
+  VarietyCategory,
+  VarietyGrade,
   Warehouse,
   WeighOrder,
 } from "./types";
 import type { CardStatus, DeviceStatus, OrderStatus, PaperKind, PaymentMethod, PrintChannel } from "@/lib/constants";
-import { GRADES, VOID_REASON_MIN } from "@/lib/constants";
+import { DEFAULT_GRADE_TEMPLATE, VOID_REASON_MIN } from "@/lib/constants";
 import { stamp, type PrintVerify } from "@/lib/print-guard";
 // 价目取现行价的规则只有一份（`lookupPrice`）：制单带挂牌价、磅单改价、结算这条改价闸
 // 三处都必须用同一套，否则"制单带出来的价"与"结算框铺出来的价"会不是同一个数
@@ -61,6 +63,9 @@ import {
   station,
   users,
   varieties,
+  varietyCategories,
+  varietyGrades,
+  gradesForVariety,
   warehouses,
   devices,
   DEMO_ALIGN,
@@ -603,6 +608,122 @@ export const api = {
     return removed;
   },
 
+  /* ------------------------------------------------ 品种等级字典（§9.29，可后台维护） */
+  /** 某品种的等级（含停用行，档案整页维护要看得到；下拉由 `useGradesForVariety` 按 is_active 过滤） */
+  async varietyGrades(varietyId: number): Promise<VarietyGrade[]> {
+    await sleep(0);
+    return varietyGrades.filter((g) => g.variety_id === varietyId).map((g) => ({ ...g }));
+  },
+
+  /**
+   * 新增 / 修改一条品种等级。与真库 `master_save_variety_grade` 同闸：品种必须存在、
+   * 名称不为空、同品种不重名；落库是自由文本不做枚举锁死。排序号 ≤0 排到本品种末尾。
+   */
+  async saveVarietyGrade(
+    input: Partial<VarietyGrade> & {
+      variety_id: number;
+      name: string;
+      operator_id: number;
+      id?: number | null;
+    },
+  ): Promise<VarietyGrade> {
+    await sleep(60);
+    const name = input.name.trim();
+    if (!name) throw new Error("等级名称必填");
+    if (!varieties.some((v) => v.id === input.variety_id)) throw new Error("所选品种不存在或已删除");
+    if (varietyGrades.some((g) => g.variety_id === input.variety_id && g.name === name && g.id !== input.id)) {
+      throw new Error(`该品种已有等级「${name}」，换一个`);
+    }
+    const nextSortOrder = () =>
+      varietyGrades.filter((g) => g.variety_id === input.variety_id).reduce((m, g) => Math.max(m, g.sort_order), 0) + 1;
+    const idx = input.id != null ? varietyGrades.findIndex((g) => g.id === input.id) : -1;
+    if (idx >= 0) {
+      const next: VarietyGrade = {
+        ...varietyGrades[idx],
+        variety_id: input.variety_id,
+        name,
+        sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : nextSortOrder(),
+        is_active: input.is_active ?? varietyGrades[idx].is_active,
+      };
+      varietyGrades[idx] = next;
+      auditMaster("variety_grade.update", "variety_grade", String(input.variety_id), input.operator_id, name);
+      return { ...next };
+    }
+    const created: VarietyGrade = {
+      id: varietyGrades.reduce((m, g) => Math.max(m, g.id), 0) + 1,
+      variety_id: input.variety_id,
+      name,
+      sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : nextSortOrder(),
+      is_active: input.is_active ?? 1,
+    };
+    varietyGrades.push(created);
+    auditMaster("variety_grade.create", "variety_grade", String(input.variety_id), input.operator_id, name);
+    return { ...created };
+  },
+
+  /** 删除一条等级。单据存的是那串等级文本本身、不引用本表行，删了不动历史。 */
+  async deleteVarietyGrade(input: { id: number; operator_id: number }): Promise<VarietyGrade> {
+    await sleep(60);
+    const idx = varietyGrades.findIndex((g) => g.id === input.id);
+    if (idx < 0) throw new Error("这条等级不存在");
+    const [removed] = varietyGrades.splice(idx, 1);
+    auditMaster("variety_grade.delete", "variety_grade", String(removed.variety_id), input.operator_id, removed.name);
+    return removed;
+  },
+
+  /* ------------------------------------------------ 品种分类字典（§9.30，「类别」候选清单） */
+  /** 分类整表（含停用行，档案维护页要看得到；品种「类别」下拉由前端按 is_active 过滤） */
+  async varietyCategories(): Promise<VarietyCategory[]> {
+    await sleep(0);
+    return varietyCategories.map((c) => ({ ...c }));
+  },
+
+  /**
+   * 新增 / 修改一条分类。与真库 `master_save_variety_category` 同闸：名称必填、全局不重名。
+   * 落库是自由文本，品种 category 存的就是这串文本本身。排序号 ≤0 排到末尾。
+   */
+  async saveVarietyCategory(
+    input: Partial<VarietyCategory> & { name: string; operator_id: number; id?: number | null },
+  ): Promise<VarietyCategory> {
+    await sleep(60);
+    const name = input.name.trim();
+    if (!name) throw new Error("分类名称必填");
+    if (varietyCategories.some((c) => c.name === name && c.id !== input.id)) {
+      throw new Error(`已有同名分类「${name}」，换一个`);
+    }
+    const idx = input.id != null ? varietyCategories.findIndex((c) => c.id === input.id) : -1;
+    if (idx >= 0) {
+      const next: VarietyCategory = {
+        ...varietyCategories[idx],
+        name,
+        sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : varietyCategories[idx].sort_order,
+        is_active: input.is_active ?? varietyCategories[idx].is_active,
+      };
+      varietyCategories[idx] = next;
+      auditMaster("variety_category.update", "variety_category", name, input.operator_id);
+      return { ...next };
+    }
+    const created: VarietyCategory = {
+      id: varietyCategories.reduce((m, c) => Math.max(m, c.id), 0) + 1,
+      name,
+      sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : varietyCategories.length + 1,
+      is_active: input.is_active ?? 1,
+    };
+    varietyCategories.push(created);
+    auditMaster("variety_category.create", "variety_category", name, input.operator_id);
+    return { ...created };
+  },
+
+  /** 删除一条分类。物理删（与等级同口径）：品种 category 存的是文本本身、不引用本表行，删了不动历史。 */
+  async deleteVarietyCategory(input: { id: number; operator_id: number }): Promise<VarietyCategory> {
+    await sleep(60);
+    const idx = varietyCategories.findIndex((c) => c.id === input.id);
+    if (idx < 0) throw new Error("这条分类不存在");
+    const [removed] = varietyCategories.splice(idx, 1);
+    auditMaster("variety_category.delete", "variety_category", removed.name, input.operator_id);
+    return removed;
+  },
+
   /* ------------------------------------------------------ 档案写入 */
   /**
    * 档案类写操作只在内存里生效，重启回到种子数据。
@@ -720,6 +841,10 @@ export const api = {
       is_active: input.is_active ?? 1,
     };
     varieties.push(created);
+    // 新品种不是"零等级"：按默认模板补齐，站长随后可增删改（与 Rust `save_variety` 同口径）。
+    DEFAULT_GRADE_TEMPLATE.forEach((name, i) => {
+      varietyGrades.push({ id: varietyGrades.reduce((m, g) => Math.max(m, g.id), 0) + 1, variety_id: created.id, name, sort_order: i + 1, is_active: 1 });
+    });
     auditMaster("variety.create", "grain_variety", created.code, input.operator_id);
     return created;
   },
@@ -760,6 +885,11 @@ export const api = {
     },
   ): Promise<PriceList> {
     await sleep(100);
+    // 等级必须属于该品种的字典（§9.29，与 Rust `save_price` 同闸）。
+    const names = gradesForVariety(input.variety_id);
+    if (!names.some((g) => g === input.grade)) {
+      throw new Error(`等级「${input.grade}」不属于该品种（当前可选：${names.join(" / ")}）`);
+    }
     const idx = input.id != null ? priceLists.findIndex((p) => p.id === input.id) : -1;
     if (idx >= 0) {
       const next: PriceList = { ...priceLists[idx], ...input, id: priceLists[idx].id };
@@ -1175,6 +1305,7 @@ export const api = {
       id_card_no: p.id_card_no,
       variety_id: v.id,
       variety_code: v.code,
+      variety_category: v.category,
       variety_name: v.name,
       grade: null,
       warehouse_id: input.warehouse_id,
@@ -1413,9 +1544,7 @@ export const api = {
     // 改价事由：**选填**，与 Rust `orders.rs::settle`、本文件 `setOrderPrice` 同一套判据。
     // 偏离价目表现行价（含本站这个品种压根没有现行价目＝手工定价）时写了就留痕，不写也放行。
     const targetGrade = (input.grade ?? "").trim();
-    if (targetGrade && !GRADES.some((g) => g === targetGrade)) {
-      throw new Error(`等级「${targetGrade}」不在值域内（${GRADES.join(" / ")}）`);
-    }
+    // 等级值域按品种字典校验（§9.29）——需要本单 variety_id，放到下面品种确认之后。
     const o = orderOf(input.order_no);
     if (!o || o.net_weight_01kg == null) return null;
     // 以下两条与 Rust `orders.rs::settle` 逐字同口径：mock 少了任何一条，浏览器演示就会比真库宽松
@@ -1429,6 +1558,13 @@ export const api = {
     // 能发现。新单在制单那一刻就必填了，这一道是给存量单 / 事后被清空的单兜底的。
     if (o.variety_id == null) {
       throw new Error("本单还没有定收购品种，请先选定品种再结算");
+    }
+    // 结算送来的等级必须属于本单品种的启用等级集合（§9.29，与 Rust `settle` 同闸）。
+    if (targetGrade) {
+      const names = gradesForVariety(o.variety_id);
+      if (!names.some((g) => g === targetGrade)) {
+        throw new Error(`等级「${targetGrade}」不属于本单品种（当前可选：${names.join(" / ")}）`);
+      }
     }
     // 本单结算后生效的等级＝送来的等级，没送就沿用磅单现值（与下面 COALESCE 同一口径）。
     // 价跟着等级走是正常流程，不算改价——真正的改价只有一种：人写了一个价目表上没有的数。
@@ -1576,8 +1712,13 @@ export const api = {
     const o = orderOf(input.order_no);
     if (!o) return null;
     const target = (input.grade ?? "").trim();
-    if (target && !GRADES.some((g) => g === target)) {
-      throw new Error(`等级「${target}」不在值域内（${GRADES.join(" / ")}）`);
+    // 改判到的等级必须属于本单品种的启用等级集合（§9.29，与 Rust `set_grade` 同闸）；
+    // 品种为空时无字典可查，这一档不校验（与 Rust `grade_names_for` 返回 None 同口径）。
+    if (target && o.variety_id != null) {
+      const names = gradesForVariety(o.variety_id);
+      if (!names.some((g) => g === target)) {
+        throw new Error(`等级「${target}」不属于本单品种（当前可选：${names.join(" / ")}）`);
+      }
     }
     const reason = input.reason.trim() || "未填写";
     if (["voided", "rejected", "settled", "paid", "archived", "reversed"].includes(o.status)) {
@@ -1637,6 +1778,7 @@ export const api = {
     const before = o.variety_name ?? "未定品种";
     o.variety_id = target;
     o.variety_code = v?.code ?? null;
+    o.variety_category = v?.category ?? null;
     o.variety_name = v?.name ?? null;
     o.updated_at = now;
     auditLogs.unshift({

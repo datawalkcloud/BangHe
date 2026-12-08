@@ -16,8 +16,8 @@ import type {
   StaffLoadRow,
 } from "./types";
 import type { PartyType, Tone } from "@/lib/constants";
-import { GRADES, PARTY_TYPE, PAYMENT_METHOD } from "@/lib/constants";
-import { CASHIERS, INSPECTORS, REGISTRARS, STATION_MASTER_ID, TODAY, WEIGHERS, devices, partyOf, settingValue, userName, varietySpec } from "./masters";
+import { PARTY_TYPE, PAYMENT_METHOD } from "@/lib/constants";
+import { CASHIERS, INSPECTORS, REGISTRARS, STATION_MASTER_ID, TODAY, WEIGHERS, devices, gradesForVariety, partyOf, settingValue, userName, varieties, varietyCategories, varietySpec } from "./masters";
 import { durationText, money } from "@/lib/format";
 import { addDays, dateKey } from "./rng";
 import { enumerateDays } from "@/lib/date-range";
@@ -307,41 +307,88 @@ export function buildLedger(from: string, to: string): LedgerRow[] {
 
 export function buildQuality(from: string, to: string): QualityReport {
   const list = orders.filter((o) => o.business_date >= from && o.business_date <= to && o.qc_report_id != null);
-  const byVariety = varietySpecAll().map((v) => {
-    const sub = list.filter((o) => o.variety_code === v.code);
+
+  /**
+   * 一组磅单 → 一行质量汇总。数字口径与 Rust `ledger::fold_agg` + `quality_category_row` 逐字对齐：
+   * 均值"先求值再平均"、超标按**每单各自品种**的国标判（分类跨品种时不能用单一 spec）。
+   */
+  function aggRows(sub: typeof list) {
     const stat = sub.filter(stat2);
-    const reports = sub.map((o) => qcOf(o.qc_report_id)).filter((x) => x != null && x.is_effective === 1);
+    const pairs = sub
+      .map((o) => ({ o, r: qcOf(o.qc_report_id) }))
+      .filter((x): x is { o: (typeof list)[number]; r: NonNullable<ReturnType<typeof qcOf>> } => x.r != null && x.r.is_effective === 1);
+    const valOf = (code: string) =>
+      pairs.map((p) => p.r.indicators.find((i) => i.code === code)?.value_num ?? null).filter((x): x is number => x != null);
     const avg = (code: string) => {
-      const vals = reports.map((r) => r!.indicators.find((i) => i.code === code)?.value_num ?? null).filter((x): x is number => x != null);
-      return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+      const v = valOf(code);
+      return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null;
     };
-    const spec = varietySpec(CODE_OF[v.code]);
-    // 任一指标超国标的样本数（去重）：不能拿 over_moisture + over_impurity 相加当分子，
-    // 同一单可能既超水分又超杂质，相加会让「问题率」超过 100%。
-    const overAny = (code: string) => (r: NonNullable<ReturnType<typeof qcOf>>) =>
-      (r.indicators.find((i) => i.code === code)?.value_num ?? -1) > (spec.std as Record<string, number>)[code];
+    const stdOf = (o: (typeof list)[number], code: string) =>
+      (varietySpec(CODE_OF[o.variety_code as string]).std as Record<string, number>)[code];
+    const over = (code: string) =>
+      pairs.filter((p) => (p.r.indicators.find((i) => i.code === code)?.value_num ?? -1) > stdOf(p.o, code)).length;
+    const overAny = pairs.filter(
+      (p) =>
+        (p.r.indicators.find((i) => i.code === "moisture")?.value_num ?? -1) > stdOf(p.o, "moisture") ||
+        (p.r.indicators.find((i) => i.code === "impurity")?.value_num ?? -1) > stdOf(p.o, "impurity") ||
+        (p.r.indicators.find((i) => i.code === "unsound")?.value_num ?? -1) > stdOf(p.o, "unsound"),
+    ).length;
     return {
-      variety_name: v.name,
-      variety_code: v.code,
       orders: sub.length,
-      samples: reports.length,
+      samples: pairs.length,
       avg_moisture: avg("moisture"),
       avg_impurity: avg("impurity"),
       avg_unsound: avg("unsound"),
-      over_moisture: reports.filter((r) => (r!.indicators.find((i) => i.code === "moisture")?.value_num ?? 0) > spec.std.moisture).length,
-      over_impurity: reports.filter((r) => (r!.indicators.find((i) => i.code === "impurity")?.value_num ?? 0) > spec.std.impurity).length,
-      over_any: reports.filter((r) => overAny("moisture")(r!) || overAny("impurity")(r!) || overAny("unsound")(r!)).length,
+      over_moisture: over("moisture"),
+      over_impurity: over("impurity"),
+      over_any: overAny,
       reject: sub.filter((o) => o.status === "rejected").length,
-      // 扣量率 = 扣量合计 / 净重合计（02 F7.3），只走参与汇总的完成单，与日报同源
       net_01kg: stat.reduce((t, o) => t + (o.net_weight_01kg ?? 0), 0),
       deduct_01kg: stat.reduce((t, o) => t + o.deduct_total_01kg, 0),
     };
-  });
+  }
 
-  const gradeDist = varietySpecAll().map((v) => ({
+  const byVariety = varietySpecAll().map((v) => ({
     variety_name: v.name,
-    grades: GRADES.map((g) => ({ grade: g, count: list.filter((o) => o.variety_code === v.code && o.grade === g).length })),
+    variety_code: v.code,
+    ...aggRows(list.filter((o) => o.variety_code === v.code)),
   }));
+
+  // 按类别 roll-up（03 §9.30）：品种 category 文本就是上级，按它分组；空类别并入「未分类」放最后。
+  // 与 Rust 同口径——各类别之和 == 全体品种之和。
+  const catByCode = new Map<string, string>();
+  for (const v of varieties) catByCode.set(v.code, v.category.trim());
+  const catOrder: string[] = [];
+  const catMembers = new Map<string, string[]>();
+  for (const v of varietySpecAll()) {
+    const name = catByCode.get(v.code) || "未分类";
+    if (!catMembers.has(name)) {
+      catMembers.set(name, []);
+      catOrder.push(name);
+    }
+    catMembers.get(name)!.push(v.code);
+  }
+  // 「未分类」排到最后，其余按字典 sort_order（找不到就按名字）
+  const sortOf = (name: string) =>
+    name === "未分类" ? Number.MAX_SAFE_INTEGER : (varietyCategories.find((c) => c.name === name)?.sort_order ?? 0);
+  catOrder.sort((a, b) => sortOf(a) - sortOf(b) || a.localeCompare(b));
+  const byCategory = catOrder.map((name) => ({
+    category_name: name,
+    ...aggRows(list.filter((o) => o.variety_code != null && catMembers.get(name)!.includes(o.variety_code))),
+  }));
+
+  const gradeDist = varietySpecAll().map((v, i) => {
+    const id = i + 1;
+    const legend = gradesForVariety(id);
+    // 字典之外、但历史单据里仍出现的等级文本也要计入，否则删过等级后报表凭空少一截（与 ledger 同口径）
+    for (const o of list) {
+      if (o.variety_code === v.code && o.grade && !legend.includes(o.grade)) legend.push(o.grade);
+    }
+    return {
+      variety_name: v.name,
+      grades: legend.map((g) => ({ grade: g, count: list.filter((o) => o.variety_code === v.code && o.grade === g).length })),
+    };
+  });
 
   const buckets: { label: string; min: number; max: number }[] = [
     { label: "≤ 12.5%", min: 0, max: 1250 },
@@ -359,7 +406,7 @@ export function buildQuality(from: string, to: string): QualityReport {
     return { label: b.label, count: n };
   });
 
-  return { dateFrom: from, dateTo: to, byVariety, gradeDist, moistureBuckets };
+  return { dateFrom: from, dateTo: to, byVariety, byCategory, gradeDist, moistureBuckets };
 }
 
 const CODE_OF: Record<string, number> = { YM: 1, XM: 2, DG: 3, DD: 4 };

@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::auth::AuthProfile;
-use crate::orders::{audit, next_no, read_only, resolve_destination, write_tx, GRADES};
+use crate::orders::{audit, next_no, read_only, resolve_destination, write_tx};
 use crate::stock;
 
 /// 出库作业岗：值仓是主经办，站长兜底，磅员/登记员现场代做。
@@ -316,9 +316,12 @@ fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<(i64, Optio
         }
     }
     let grade = clean(&i.grade);
+    // 等级按品种字典校验（§9.29）：出库的 variety_id 上面已强制非空，故必走字典。
     if let Some(g) = grade.as_deref() {
-        if !GRADES.contains(&g) {
-            return Err(format!("等级「{g}」不在值域内（{}）", GRADES.join(" / ")));
+        if let Some(names) = crate::masters::grade_names_for(conn, i.variety_id)? {
+            if !names.iter().any(|n| n == g) {
+                return Err(format!("等级「{g}」不属于该品种（当前可选：{}）", names.join(" / ")));
+            }
         }
     }
 

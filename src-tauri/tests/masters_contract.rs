@@ -17,9 +17,10 @@ use rusqlite::{params, Connection};
 use banghe_lib::auth::{self, authenticate, Kind, PWD_UNSET};
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::masters::{
-    delete_slot, delete_warehouse, get_station, list_prices, list_settings, list_staff,
-    list_varieties, list_warehouses, save_price, save_setting, save_slot, save_staff, save_variety,
-    save_warehouse, PriceInput, Setting, SettingInput, SlotInput, StaffInput, VarietyInput,
+    delete_slot, delete_variety_category, delete_warehouse, get_station, list_prices, list_settings,
+    list_staff, list_varieties, list_variety_categories, list_variety_grades, list_warehouses, save_price,
+    save_setting, save_slot, save_staff, save_variety, save_variety_category, save_variety_grade, save_warehouse,
+    PriceInput, Setting, SettingInput, SlotInput, StaffInput, VarietyCategoryInput, VarietyGradeInput, VarietyInput,
     WarehouseInput,
 };
 
@@ -871,4 +872,121 @@ fn every_key_the_frontend_catalog_renders_exists_in_the_library() {
     let db_keys: BTreeSet<String> = list_settings(&conn).unwrap().into_iter().map(|s| s.key).collect();
     let missing: Vec<&String> = catalog.iter().filter(|k| !db_keys.contains(*k)).collect();
     assert!(missing.is_empty(), "目录里这些键库里没有：{missing:?}");
+}
+
+// ------------------------------------------------------- 品种等级字典（§9.29）
+
+fn grade_input(variety_id: i64, name: &str) -> VarietyGradeInput {
+    VarietyGradeInput {
+        id: None,
+        variety_id,
+        name: name.into(),
+        sort_order: 0,
+        is_active: 1,
+    }
+}
+
+/// 新建品种不该是"零等级"——保存时自动补齐默认 5 档，否则该品种的等级下拉直接空、
+/// 结算与价目全被字典校验挡死。
+#[test]
+fn new_variety_is_seeded_with_the_default_grade_template() {
+    let conn = db();
+    let a = actor();
+    let v = save_variety(&conn, &a, variety_input("NG1")).unwrap();
+    let names: Vec<String> = list_variety_grades(&conn, v.id).unwrap().into_iter().map(|g| g.name).collect();
+    assert_eq!(names, vec!["一等", "二等", "三等", "四等", "等外"], "新建品种应自动带默认 5 档");
+}
+
+/// 升级库里的存量品种由 0040 回填原写死的 5 档，保证向后兼容、现网不瘫。
+#[test]
+fn existing_varieties_got_their_grades_backfilled_by_migration() {
+    let conn = db();
+    let xm = seed_variety_id(&conn, "XM");
+    let names: Vec<String> = list_variety_grades(&conn, xm).unwrap().into_iter().map(|g| g.name).collect();
+    assert_eq!(names, vec!["一等", "二等", "三等", "四等", "等外"], "0040 应给存量品种灌入原 5 档");
+}
+
+/// 核心诉求：等级按品种各定一套。红枣加「通货」不串到小麦；价目按品种字典校验。
+#[test]
+fn grade_is_scoped_per_variety_and_price_validates_against_it() {
+    let conn = db();
+    let a = actor();
+    let hongzao = save_variety(&conn, &a, variety_input("HZ")).unwrap();
+    let xiaomai = seed_variety_id(&conn, "XM");
+
+    save_variety_grade(&conn, &a, grade_input(hongzao.id, "通货")).unwrap();
+    let hz: Vec<String> = list_variety_grades(&conn, hongzao.id).unwrap().into_iter().map(|g| g.name).collect();
+    let xm: Vec<String> = list_variety_grades(&conn, xiaomai).unwrap().into_iter().map(|g| g.name).collect();
+    assert!(hz.iter().any(|n| n == "通货"), "红枣应有通货");
+    assert!(!xm.iter().any(|n| n == "通货"), "通货不该串到小麦");
+
+    // 给小麦发「通货」→ 拒（不属于该品种）
+    let mut bad = price_input(xiaomai, "2026-01-01", "2026-12-31");
+    bad.grade = "通货".into();
+    let err = save_price(&conn, &a, bad).unwrap_err();
+    assert!(err.contains("不属于该品种"), "外来等级应被 save_price 挡下：{err}");
+
+    // 给红枣发「通货」→ 成（该品种有此等级）
+    let mut ok = price_input(hongzao.id, "2026-01-01", "2026-12-31");
+    ok.grade = "通货".into();
+    save_price(&conn, &a, ok).unwrap();
+}
+
+/// 同品种重名回人话（撞 uk_variety_grade），跨品种同名各自独立。
+#[test]
+fn duplicate_grade_within_a_variety_is_rejected_but_cross_variety_is_fine() {
+    let conn = db();
+    let a = actor();
+    let v = save_variety(&conn, &a, variety_input("DUP")).unwrap();
+    let err = save_variety_grade(&conn, &a, grade_input(v.id, "一等")).unwrap_err();
+    assert!(err.contains("已有等级"), "同品种重名应回人话：{err}");
+    let v2 = save_variety(&conn, &a, variety_input("DUP2")).unwrap();
+    assert!(list_variety_grades(&conn, v2.id).unwrap().iter().any(|g| g.name == "一等"));
+}
+
+// ------------------------------------------------------- 品种分类字典（§9.30）
+
+fn category_input(name: &str) -> VarietyCategoryInput {
+    VarietyCategoryInput {
+        id: None,
+        name: name.into(),
+        sort_order: 0,
+        is_active: 1,
+    }
+}
+
+/// 迁移把现有品种 category 的去重非空值灌成字典行（主粮/油料…），升级后下拉一上来就有内容。
+#[test]
+fn migration_seeds_categories_from_existing_varieties() {
+    let conn = db();
+    let names: Vec<String> = list_variety_categories(&conn).unwrap().into_iter().map(|c| c.name).collect();
+    assert!(names.iter().any(|n| n == "主粮"), "0041 应回填主粮：{names:?}");
+    assert!(names.iter().any(|n| n == "油料"), "0041 应回填油料：{names:?}");
+}
+
+/// 类别名全局唯一（撞 uk_variety_category），重名回人话；名称必填。
+#[test]
+fn category_name_is_unique_and_required() {
+    let conn = db();
+    let a = actor();
+    save_variety_category(&conn, &a, category_input("苹果")).unwrap();
+    let err = save_variety_category(&conn, &a, category_input("苹果")).unwrap_err();
+    assert!(err.contains("已有同名分类"), "重名应回人话：{err}");
+    let err2 = save_variety_category(&conn, &a, category_input("  ")).unwrap_err();
+    assert!(err2.contains("名称必填"), "空名应被拒：{err2}");
+}
+
+/// 软字典口径（与 variety_grade 同）：物理删字典行不动历史——品种的 category 文本照旧保留。
+#[test]
+fn deleting_a_category_does_not_touch_variety_category_text() {
+    let conn = db();
+    let a = actor();
+    let mut vi = variety_input("HZ");
+    vi.category = "通货类".into();
+    let v = save_variety(&conn, &a, vi).unwrap();
+    let cat = save_variety_category(&conn, &a, category_input("通货类")).unwrap();
+    delete_variety_category(&conn, &a, cat.id).unwrap();
+    // 字典行删了，但品种的类别文本仍在（报表仍按原文本 roll-up，票面照旧印它）
+    let kept = list_varieties(&conn).unwrap().into_iter().find(|x| x.id == v.id).unwrap();
+    assert_eq!(kept.category, "通货类", "删字典行不该动品种 category");
 }

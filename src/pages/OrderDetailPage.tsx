@@ -23,10 +23,10 @@ import { AlertTriangleIcon, ArrowLeftIcon, BadgeCheckIcon, BanknoteIcon, CreditC
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { WeighRecord } from "@/mock/types";
-import { INDICATORS, GRADES, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_METHOD, PAYMENT_STATUS, TEST_METHOD, VOID_REASON_MIN } from "@/lib/constants";
+import { INDICATORS, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_METHOD, PAYMENT_STATUS, TEST_METHOD, VOID_REASON_MIN } from "@/lib/constants";
 import { dateTime, money, orDash, percent, price as fmtPrice, density, weight, varietyLabel } from "@/lib/format";
 import { awaitingPayment, creditPayGate, unpaidFen } from "@/lib/settle-gate";
-import { useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots } from "@/hooks/useLookups";
+import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -132,6 +132,8 @@ export function OrderDetailBody({
     queryKey: ["order", orderNo],
     queryFn: () => api.getOrder(orderNo),
   });
+  // 改判等级下拉按本单品种的等级字典取数（§9.29）
+  const { options: gradeOptions } = useGradesForVariety(order?.variety_id);
   const { data: qcRows = [] } = useQuery({
     queryKey: ["qc-of-order", orderNo],
     queryFn: () => api.listQc({ keyword: orderNo }),
@@ -1070,7 +1072,7 @@ export function OrderDetailBody({
                 aria-label="目标等级"
                 value={gradeValue}
                 onChange={setGradeValue}
-                options={[{ value: "", label: "未定级" }, ...GRADES.map((g) => ({ value: g, label: g }))]}
+                options={[{ value: "", label: "未定级" }, ...gradeOptions]}
               />
             </Label>
             <Label className="flex flex-col gap-1.5 text-xs text-muted-foreground">

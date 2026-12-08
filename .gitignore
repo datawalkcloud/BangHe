@@ -44,6 +44,7 @@ src-tauri/resources/sdtapi/photo.*
 # 工具状态目录与 AI 生成素材（任何层级）
 .workbuddy/
 .qwen-scratch/
+.qoder-input-images/
 vibe_images/
 _qa/
 __pycache__/

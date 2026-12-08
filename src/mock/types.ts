@@ -140,6 +140,33 @@ export interface QuickOption {
   is_active: 0 | 1;
 }
 
+/**
+ * 品种等级字典（03 §9.29，迁移 0039/0040）。等级从前是写死的 5 档枚举，现在按品种各定
+ * 一套：红枣可加「通货 / 混枣」，非粮品类各配各的。DTO 字段与 Rust `masters::VarietyGrade`
+ * 逐字一致。业务表（价目 / 磅单 / 化验 / 出库）的 `grade` 列存的仍是这串文本本身，
+ * 不引用本表行 id——删字典行不动历史。
+ */
+export interface VarietyGrade {
+  id: ID;
+  variety_id: ID;
+  name: string;
+  sort_order: number;
+  is_active: 0 | 1;
+}
+
+/**
+ * 品种分类字典（03 §9.30，迁移 0041）。「类别」这一级的可维护候选清单：站长在
+ * 「基础档案 › 品种分类」增删改停用，品种的 `category` 文本就从这里选。DTO 字段与 Rust
+ * `masters::VarietyCategory` 逐字一致。与 `variety_grade` 同构：业务表存文本、不引用本表行 id，
+ * 删字典行不动历史、票面「货物类别」照旧印品种原来那串。报表按 category 文本 roll-up。
+ */
+export interface VarietyCategory {
+  id: ID;
+  name: string;
+  sort_order: number;
+  is_active: 0 | 1;
+}
+
 export interface PriceList {
   id: ID;
   variety_id: ID;
@@ -223,6 +250,8 @@ export interface WeighOrder {
    */
   variety_id: ID | null;
   variety_code: string | null;
+  /** 品种归类（主粮/杂粮/油料）：票面「货物类别」那一格取它，不取编码 */
+  variety_category: string | null;
   variety_name: string | null;
   grade: Grade | null;
   warehouse_id: ID | null;
@@ -590,6 +619,22 @@ export interface QualityReport {
     over_any: number;
     reject: number;
     /** 以下两项仅统计参与汇总的完成单，扣量率 = deduct / net */
+    net_01kg: number;
+    deduct_01kg: number;
+  }[];
+  /** 按上级分类 roll-up（03 §9.30）：字段与 byVariety 同构、去掉品种编码；未归类并入「未分类」。
+   *  各分类之和 == byVariety 全体之和。 */
+  byCategory: {
+    category_name: string;
+    orders: number;
+    samples: number;
+    avg_moisture: number | null;
+    avg_impurity: number | null;
+    avg_unsound: number | null;
+    over_moisture: number;
+    over_impurity: number;
+    over_any: number;
+    reject: number;
     net_01kg: number;
     deduct_01kg: number;
   }[];

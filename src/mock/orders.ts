@@ -28,7 +28,7 @@ import {
   ACTIVE_PARTIES,
   ALL_SLOTS,
   CASHIERS,
-  GRADES,
+  gradesForVariety,
   HISTORY_DAYS,
   INSPECTORS,
   KEEPERS,
@@ -319,6 +319,7 @@ function genDay(dayOffset: number, count: number): void {
       id_card_no: party.id_card_no,
       variety_id: varietyId,
       variety_code: spec.code,
+      variety_category: spec.category,
       variety_name: spec.name,
       grade: decision === "reject" || priced || stage === "both" ? grade : null,
       warehouse_id: decision === "reject" ? null : slot.whId,
@@ -405,7 +406,10 @@ function genDay(dayOffset: number, count: number): void {
         ...report,
         id: nextId(),
         report_no: docNo("ZJ", date),
-        grade: GRADES[Math.max(0, GRADES.indexOf(grade) - 1)],
+        grade: (() => {
+          const gnames = gradesForVariety(varietyId);
+          return gnames[Math.max(0, gnames.indexOf(grade) - 1)] ?? grade;
+        })(),
         test_method: "lab",
         is_recheck: 1,
         first_report_id: report.id,

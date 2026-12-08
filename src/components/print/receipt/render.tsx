@@ -13,11 +13,11 @@
  * 页面几何（纸宽 mm、页边距 mm）只写在这里，打印通道（`../printPage.ts`）直接把这块 DOM
  * 克隆进打印文档，因此屏幕与纸张是同一份排版，不存在"预览一套、打印一套"。
  */
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { PaperKind } from "@/lib/constants";
 import { getSpec } from "./scenarios";
 import { colEdgeAtRight, dragColWidths, placeGridCells, type GridPosition } from "./grid-layout";
-import { PAPER_SPEC, MM_TO_PX, defaultLayout, isRollPaper, mmToPx, type ReceiptLayout } from "./paper";
+import { dragMarginMm, PAPER_SPEC, MM_TO_PX, defaultLayout, isRollPaper, mmToPx, type MarginMm, type PaperSpec, type ReceiptLayout } from "./paper";
 import { QrGraphic } from "./QrGraphic";
 import { BarcodeGraphic } from "./BarcodeGraphic";
 import { measureCode128 } from "./code128";
@@ -368,24 +368,28 @@ function CodeBlock({
   scenario,
   layout,
   paper,
+  contentMm,
 }: {
   section: ReceiptSection;
   ctx: ReceiptContext;
   scenario: ReceiptScenario;
   layout: ReceiptLayout;
   paper: PaperKind;
+  /** 正文真正排得下的宽度：站点把可打区域内缩后，码不能仍按纸的标称宽度铺满 */
+  contentMm: number;
 }) {
   const spec = getSpec(scenario);
   const payload = fillPlaceholders(section.text ?? "", (key) => asPlainText(spec.resolveField(key, ctx))).trim();
   if (!payload) return null;
   const style: CodeStyle = section.codeStyle ?? "qr";
   const scale = scaleOf(section.qrScale);
-  const barcode = style === "qr" ? null : measureCode128(payload, paper, scale);
+  const maxDots = printableDots(paper, contentMm);
+  const barcode = style === "qr" ? null : measureCode128(payload, paper, scale, maxDots);
 
   return (
     <div className={`flex flex-col items-center gap-1 ${layout === "receipt" ? "mt-2" : "mt-2 py-1"}`}>
       {section.title && <p className={`font-bold ${layout === "receipt" ? "" : "text-[11px]"}`}>{section.title}</p>}
-      {style !== "barcode" && <QrGraphic text={payload} scale={scale} maxDots={printableDots(paper)} />}
+      {style !== "barcode" && <QrGraphic text={payload} scale={scale} maxDots={maxDots} />}
       {style !== "qr" &&
         (barcode ? (
           <BarcodeGraphic geo={barcode} text={payload} />
@@ -646,6 +650,8 @@ function sectionBody(
     scenario: ReceiptScenario;
     layout: ReceiptLayout;
     paper: PaperKind;
+    /** 正文真正排得下的宽度（纸宽减内缩），码的预算按它算 */
+    contentMm: number;
     editorSelection?: EditorSelection;
     onColWidths?: (sectionId: string, weights: number[]) => void;
   },
@@ -662,7 +668,7 @@ function sectionBody(
     case "sign":
       return <SignBlock section={sec} layout={a.layout} />;
     case "qr":
-      return <CodeBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} paper={a.paper} />;
+      return <CodeBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} paper={a.paper} contentMm={a.contentMm} />;
     case "text":
       // 只有整条文本为空才算空区块；"备注：{{remark}}" 这种模板还在、值恰好为空的，照旧要印
       if (!(sec.text ?? "").trim()) return null;
@@ -681,7 +687,7 @@ export function ReceiptDocument({
   template,
   context,
   paperOverride,
-  heightMmOverride,
+  specOverride,
   markEmptySections,
   editorSelection,
   onColWidths,
@@ -690,8 +696,12 @@ export function ReceiptDocument({
   context: ReceiptContext;
   /** 本次打印临时改纸型（不改模板本身）时传入 */
   paperOverride?: PaperKind;
-  /** 241 连续纸的站点等分高度（整张/二等分/三等分）；其它纸型不传 */
-  heightMmOverride?: number;
+  /**
+   * 这一张纸的真实几何（241 的站点等分 + 这张模板的可打区域内缩）；其它纸型不传就按纸型默认。
+   * 只取它的 `heightMm` 与 `marginMm`——纸宽由 `paper` 那一档定死，不然内缩会把纸本身算窄，
+   * 驱动收到的就不再是那张 241 连续纸。
+   */
+  specOverride?: PaperSpec;
   /** 为编辑器预览显示空区块占位。 */
   markEmptySections?: boolean;
   /** 编辑器预览里的定位与高亮。 */
@@ -704,8 +714,10 @@ export function ReceiptDocument({
   const showReprint = template.showReprintBadge && context.reprint;
   const paper = paperOverride ?? template.paper;
   const base = PAPER_SPEC[paper];
-  const spec = heightMmOverride != null ? { ...base, heightMm: heightMmOverride } : base;
+  const spec = specOverride ? { ...base, heightMm: specOverride.heightMm, marginMm: specOverride.marginMm } : base;
   const m = spec.marginMm;
+  /** 正文真正排得下的宽度：码的预算按它，不按纸的标称宽度（见 code-size.ts） */
+  const contentMm = spec.widthMm - m.left - m.right;
   const layout = template.layout ?? defaultLayout(paper);
   const receipt = layout === "receipt";
   const previewHeader = editorSelection ? (editorSelection.sectionId ? "" : "active") : undefined;
@@ -797,7 +809,7 @@ export function ReceiptDocument({
           data-receipt-section={sec.id}
           className={sec.id === editorSelection?.sectionId ? "receipt-sec receipt-sec-active" : "receipt-sec"}
         >
-          {sectionBody(sec, { ctx: context, scenario: template.scenario, layout, paper, editorSelection, onColWidths }) ??
+          {sectionBody(sec, { ctx: context, scenario: template.scenario, layout, paper, contentMm, editorSelection, onColWidths }) ??
             (markEmptySections ? (
               // 空的这一段不打印，但必须在预览里站住一个位置：否则"左栏第 3 块"到票上成了第 2 样，
               // 站长对着预览找不到自己刚点的那格，看起来就是"排序和预览不一致"。
@@ -832,6 +844,117 @@ export function ReceiptDocument({
 /** 屏幕预览允许的放大上限：58 热敏只有 219px 宽，不放到这个倍数根本看不清写的什么 */
 export const MAX_FIT = 2.5;
 
+/** 标尺刻度：从纸边起每 5mm 一道，每 10mm 标一个数 */
+function rulerTicks(maxMm: number): number[] {
+  const out: number[] = [];
+  for (let mm = 0; mm <= maxMm; mm += 5) out.push(mm);
+  return out;
+}
+
+/**
+ * 可打区域的参考线：纸边上的毫米标尺 + 四条能拖的线，把「让开多少」变成一次拖拽。
+ *
+ * 为什么是拖而不是填数：现场要判断的是"装订线压进来多少"，那是一眼看得出、却说不出毫米数的东西。
+ * 拖一下看正文让开多少，比在框里试 12 / 13 / 14 快；线外那一圈涂上淡斜纹，站长同时看得见
+ * **剩下的正文有多宽**——收窄不是免费的，格线与折行跟着挤，看得见才知道该不该换大一号的等分纸。
+ *
+ * 三条不能破的规矩：
+ *  - 整层 `pointer-events: none`，只有四条拖柄吃指针。编辑器"点票面内容打开对应设置"
+ *    靠的是冒泡到 `.receipt-layout-preview`（`selectFromPreview`），盖层吃掉指针它就废了。
+ *  - 盖层渲染在 `#print-root` **之外**（托架里的兄弟节点），打印通道克隆的是那块纸，
+ *    所以辅助线进不了纸——和纸边盖层（下面那个斜纹条）同一套落点。
+ *  - 位置一律由 mm 乘 `MM_TO_PX` 算，缩放交给外层 `zoom`：拖拽位移换算用的也是同一个盒子的
+ *    显示宽度，所以「适应宽度」下拖 1mm 与 100% 下拖 1mm 落到的位置相同。
+ */
+function MarginGuides({
+  spec,
+  margins,
+  sheetPx,
+  onMargins,
+}: {
+  spec: PaperSpec;
+  margins: MarginMm;
+  /** 这一张纸的底边（屏幕像素）；卷纸为 0 = 没有纸边，也就不画上下两条线 */
+  sheetPx: number;
+  onMargins: (m: MarginMm) => void;
+}) {
+  const layerRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ edge: keyof MarginMm; x: number; y: number; base: MarginMm; mmPerPx: number } | null>(null);
+  const [dragging, setDragging] = useState<keyof MarginMm | null>(null);
+  const hasSheet = sheetPx > 0;
+  const px = (mm: number) => mmToPx(mm);
+
+  function begin(e: ReactPointerEvent<HTMLDivElement>, edge: keyof MarginMm) {
+    const layer = layerRef.current;
+    if (!layer) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const shown = layer.getBoundingClientRect().width || spec.widthMm;
+    dragRef.current = { edge, x: e.clientX, y: e.clientY, base: margins, mmPerPx: spec.widthMm / shown };
+    setDragging(edge);
+  }
+  function move(e: ReactPointerEvent<HTMLDivElement>) {
+    const d = dragRef.current;
+    if (!d) return;
+    const vertical = d.edge === "top" || d.edge === "bottom";
+    onMargins(dragMarginMm(spec, d.base, d.edge, (vertical ? e.clientY - d.y : e.clientX - d.x) * d.mmPerPx));
+  }
+  function end() {
+    dragRef.current = null;
+    setDragging(null);
+  }
+
+  const handle = (edge: keyof MarginMm, cls: string, style: CSSProperties, tip: string) => (
+    <div
+      className={`receipt-margin-handle ${cls}${dragging === edge ? " receipt-margin-handle-dragging" : ""}`}
+      style={style}
+      title={tip}
+      onPointerDown={(e) => begin(e, edge)}
+      onPointerMove={move}
+      onPointerUp={end}
+      onPointerCancel={end}
+    >
+      {dragging === edge && <span className="receipt-margin-value">{margins[edge]}</span>}
+    </div>
+  );
+
+  return (
+    <div className="receipt-margin-layer" ref={layerRef}>
+      {/* 让开的那一圈：上下两条铺满整幅，左右两条只填上下之间，四角不叠出第二层纹 */}
+      <div className="receipt-margin-band" style={{ left: 0, top: 0, bottom: 0, width: px(margins.left) }} />
+      <div className="receipt-margin-band" style={{ right: 0, top: 0, bottom: 0, width: px(margins.right) }} />
+      {hasSheet && (
+        <>
+          <div className="receipt-margin-band" style={{ top: 0, height: px(margins.top), left: px(margins.left), right: px(margins.right) }} />
+          <div className="receipt-margin-band" style={{ top: sheetPx - px(margins.bottom), height: px(margins.bottom), left: px(margins.left), right: px(margins.right) }} />
+        </>
+      )}
+      {/* 标尺贴在纸的上边与左边，也就是被让开的那两条边带里 */}
+      <div className="receipt-ruler receipt-ruler-x">
+        {rulerTicks(spec.widthMm).map((mm) => (
+          <span key={mm} className={`receipt-tick${mm % 10 ? "" : " receipt-tick-major"}`} style={{ left: px(mm) }}>
+            {mm % 10 === 0 ? <i>{mm}</i> : null}
+          </span>
+        ))}
+      </div>
+      {hasSheet && (
+        <div className="receipt-ruler receipt-ruler-y">
+          {rulerTicks(Math.round(sheetPx / MM_TO_PX)).map((mm) => (
+            <span key={mm} className={`receipt-tick${mm % 10 ? "" : " receipt-tick-major"}`} style={{ top: px(mm) }}>
+              {mm % 10 === 0 ? <i>{mm}</i> : null}
+            </span>
+          ))}
+        </div>
+      )}
+      {handle("left", "receipt-margin-handle-v", { left: px(margins.left), top: 0, bottom: 0 }, "拖动改左边距（装订边）")}
+      {handle("right", "receipt-margin-handle-v", { right: px(margins.right), top: 0, bottom: 0 }, "拖动改右边距")}
+      {handle("top", "receipt-margin-handle-h", { top: px(margins.top), left: 0, right: 0 }, "拖动改上边距")}
+      {hasSheet && handle("bottom", "receipt-margin-handle-h", { top: sheetPx - px(margins.bottom), left: 0, right: 0 }, "拖动改下边距")}
+    </div>
+  );
+}
+
 /**
  * 屏幕上的"纸张托架"：把按真实 mm 排版的票据缩放到容器宽度内显示。
  *
@@ -849,6 +972,8 @@ export function PaperFrame({
   zoom = "fit",
   sheetMm,
   overflowTip,
+  marginsMm,
+  onMarginsChange,
   children,
 }: {
   paper: PaperKind;
@@ -858,6 +983,10 @@ export function PaperFrame({
   sheetMm?: number | null;
   /** 超出纸边之后该怎么改，由调用方补一句（只有它知道这张纸有哪些选择） */
   overflowTip?: string;
+  /** 这一张票当前生效的可打区域内缩（mm）；与 `onMarginsChange` 一起给才画标尺和参考线 */
+  marginsMm?: MarginMm;
+  /** 拖动参考线后的四边内缩；只有模板编辑器给，打印弹窗与出纸通道不给（不给就没有拖柄） */
+  onMarginsChange?: (m: MarginMm) => void;
   children: ReactNode;
 }) {
   const paperPx = mmToPx(PAPER_SPEC[paper].widthMm);
@@ -917,6 +1046,15 @@ export function PaperFrame({
         {children}
         {/* 绝对定位，不参与排版，所以量到的仍是纸面本身的高度；不吃指针，编辑器点格子照旧 */}
         {offSheet && <div className="receipt-sheet-edge" style={{ top: `${sheetPx}px` }} />}
+        {/* 可打区域的标尺与四条参考线：只有模板编辑器给 onMarginsChange，打印弹窗与出纸通道拿不到拖柄 */}
+        {marginsMm && onMarginsChange && (
+          <MarginGuides
+            spec={{ ...PAPER_SPEC[paper], heightMm: sheetMm ?? null }}
+            margins={marginsMm}
+            sheetPx={sheetPx}
+            onMargins={onMarginsChange}
+          />
+        )}
       </div>
       {/* 放大过就报一句真实尺寸：预览是为了看清，不是为了让人误以为票有这么宽 */}
       {scale > 1.02 && (

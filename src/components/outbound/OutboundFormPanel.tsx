@@ -20,7 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangleIcon, CheckIcon, PrinterIcon, XIcon } from "lucide-react";
 import { api } from "@/lib/api";
-import { GRADES, OUTBOUND_KIND, OUTBOUND_STATUS, PARTY_TYPE, type OutboundKind } from "@/lib/constants";
+import { OUTBOUND_KIND, OUTBOUND_STATUS, PARTY_TYPE, type OutboundKind } from "@/lib/constants";
 import { money, orDash, price, time, ton, weight } from "@/lib/format";
 import {
   EMPTY_OUTBOUND_DRAFT,
@@ -32,7 +32,7 @@ import {
   outboundWeighed,
   type OutboundDraft,
 } from "@/lib/outbound-form";
-import { useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
+import { useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
 import { actorId } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { NewPartyButton } from "@/components/outbound/NewPartyButton";
@@ -92,6 +92,8 @@ export function OutboundFormPanel({
   const activeWh = useMemo(() => warehouses.filter((w) => w.is_active === 1), [warehouses]);
 
   const [d, setD] = useState<OutboundDraft>(EMPTY_OUTBOUND_DRAFT);
+  // 出库等级下拉按所选品种的等级字典取数（§9.29）
+  const { options: gradeOptions } = useGradesForVariety(Number(d.variety_id) || null);
   /** 这份本地草稿对应库里哪张单（null＝还没落库的新单）：换单、新建、清空都从它判 */
   const [boundNo, setBoundNo] = useState<string | null>(null);
   /** 已经落库的那份草稿指纹：与当前指纹不等就是"有改动没存上" */
@@ -329,7 +331,7 @@ export function OutboundFormPanel({
                 disabled={locked}
                 value={d.grade}
                 onChange={(v) => patch({ grade: v })}
-                options={[{ value: "", label: "未定级" }, ...GRADES.map((g) => ({ value: g, label: g }))]}
+                options={[{ value: "", label: "未定级" }, ...gradeOptions]}
               />
             </Row>
             <Row label="出仓仓房">

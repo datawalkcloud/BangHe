@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 import type { PaperKind } from "@/lib/constants";
 import { hasContent } from "./content";
 import type { CodeScale } from "./code-size";
-import type { ReceiptLayout } from "./paper";
+import type { MarginMm, ReceiptLayout } from "./paper";
 import type {
   DailyReport,
   LedgerRow,
@@ -347,6 +347,20 @@ export interface ReceiptTemplate {
   font?: ReceiptFont;
   /** 票据大标题，如「收购码单（过磅单）」 */
   title: string;
+  /**
+   * 这张模板的可打区域内缩（mm），只写站点要在纸型默认边距之上**再让开**的那几边。
+   *
+   * 为什么要有它：241 联单出厂排的是 10/10 边距，正文恰好铺满针式机能打的那一条（221mm）。
+   * 现场装订时存根要打孔裁边，装订线一旦压进纸面一点，最左那一栏（单号、品种）就被吃掉半个字。
+   * 纸的标称宽度改不得（驱动按 241 送纸），能改的只有"内容允许站在哪一块"——所以这里是内缩，
+   * 不是页宽：`@page size` 仍是整张纸，只是 `margin` 变大、正文跟着收窄（`printPage.ts` 的视口宽同理）。
+   *
+   * 存在模板而不是站点设置里：同一台针式机上，收购凭证要留装订边、客户那一联不留，
+   * 这是那张票的版式属性。缺项与脏值一律退回纸型默认（`paper.ts::resolveMarginMm`），
+   * 存过旧版模板的站点票面分毫不动。只管走 DOM 的那两条路（窗口预览、编辑器打印测试）；
+   * 静默直打与热敏机按驱动/机头上报的可打区排（`queue_print.rs` 头注释：程序不选纸），不读这一项。
+   */
+  marginMm?: Partial<MarginMm>;
   /** 联次说明，如「第一联 存根（粮站留存）」 */
   copyNote: string;
   /** 是否允许在票面上显示「补打」角标（补打场景由打印入口传入，这里只是开关） */
