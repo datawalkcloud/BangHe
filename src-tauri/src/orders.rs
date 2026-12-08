@@ -448,6 +448,8 @@ pub struct CapturePhoto {
     pub id: i64,
     pub biz_type: String,
     pub label: String,
+    /// 这张属于哪一次称重（gross 毛重 / tare 皮重）。回皮比对（issue #5）靠它把首次毛重抓拍单独调出。
+    pub weigh_type: String,
     /// 这张是谁拍的（相机台账名）；缺图占位格没有来源相机，为 `None`
     pub device_label: Option<String>,
     pub tone: String,
@@ -1162,6 +1164,7 @@ pub(crate) fn build_capture_wall(conn: &Connection, records: &[WeighRecord]) -> 
                         id: *att_id,
                         biz_type: "scale_capture".into(),
                         label: head.into(),
+                        weigh_type: rec.weigh_type.clone(),
                         device_label: dev.clone(),
                         tone: "info".into(),
                         captured_at: at.clone(),
@@ -1175,6 +1178,7 @@ pub(crate) fn build_capture_wall(conn: &Connection, records: &[WeighRecord]) -> 
                     id: -rec.id,
                     biz_type: "scale_capture".into(),
                     label: head.into(),
+                    weigh_type: rec.weigh_type.clone(),
                     device_label: None,
                     tone: "danger".into(),
                     captured_at: rec.captured_at.clone(),

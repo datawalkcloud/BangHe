@@ -466,6 +466,9 @@ fn weigh_flow_drives_status_and_party_tare() {
     let photos = o.photos.as_ref().unwrap();
     assert_eq!(photos.len(), 2);
     assert!(photos.iter().all(|p| p.missing));
+    // issue #5 回皮比对依赖 weigh_type 把首次毛重抓拍单独筛出：两张必须一张 gross 一张 tare
+    assert!(photos.iter().any(|p| p.weigh_type == "gross"), "抓拍墙应带毛重照片的 weigh_type");
+    assert!(photos.iter().any(|p| p.weigh_type == "tare"), "抓拍墙应带皮重照片的 weigh_type");
 
     let last: Option<i64> = conn.query_row("SELECT last_tare_01kg FROM party WHERE id=?1", params![party], |r| r.get(0)).unwrap();
     assert_eq!(last, Some(100000), "皮重捕获要刷新最近皮重（§9.6 列职责）");

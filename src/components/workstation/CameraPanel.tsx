@@ -26,7 +26,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CctvIcon, FilterIcon, Maximize2Icon } from "lucide-react";
+import { CctvIcon, FilterIcon, Maximize2Icon, ShieldAlertIcon } from "lucide-react";
 import type { CapturePhoto, DeviceConfig } from "@/mock/types";
 import { api } from "@/lib/api";
 import { localCameraSpec } from "@/lib/local-camera";
@@ -63,6 +63,7 @@ export function CameraPanel({
   cameras,
   order,
   photos,
+  compareGross,
 }: {
   cameras: DeviceConfig[];
   order: CameraOrderRef | null;
@@ -71,6 +72,11 @@ export function CameraPanel({
    * 这里只给画面，免得同一批照片在一栏里出现两遍）。
    */
   photos?: CapturePhoto[];
+  /**
+   * 回皮比对（issue #5）：为真时把首次**毛重抓拍**单独调出、与实时画面并排，提示磅员人工核对
+   * 车牌/车型是否一致，防中途换牌作弊。只在「毛重已捕、皮重待捕」这一档由工作台点亮。
+   */
+  compareGross?: boolean;
 }) {
   const actorId = useSession((s) => s.session?.actor.id ?? null);
   const [compact, setCompact] = useState(false);
@@ -110,6 +116,8 @@ export function CameraPanel({
   const visible = useMemo(() => cameras.filter((c) => !hidden.includes(c.id)), [cameras, hidden]);
   const zoomCam = zoomId == null ? null : cameras.find((c) => c.id === zoomId) ?? null;
   const zoomOpen = showPhotosOnly || zoomCam != null;
+  // 回皮比对（issue #5）：首次毛重抓拍单独筛出来，与实时画面并排供人工核对车牌。
+  const grossPhotos = useMemo(() => (photos ?? []).filter((p) => p.weigh_type === "gross"), [photos]);
 
   return (
     <Card size="sm" className="min-w-0 py-0 gap-0">
@@ -202,6 +210,20 @@ export function CameraPanel({
                 }}
               />
             ))}
+          </div>
+        )}
+
+        {compareGross && grossPhotos.length > 0 && (
+          <div className="shrink-0 rounded-md border border-warning/50 bg-warning/10 p-1.5">
+            <p className="mb-1 flex items-center gap-1 text-[10px] font-medium text-warning">
+              <ShieldAlertIcon className="size-3.5 shrink-0" />
+              回皮核对：请与首次毛重画面比对车牌 / 车型是否一致，防中途换牌。
+            </p>
+            <div className="grid grid-cols-3 gap-1">
+              {grossPhotos.map((p) => (
+                <CapturePhotoThumb key={p.id} photo={p} />
+              ))}
+            </div>
           </div>
         )}
 

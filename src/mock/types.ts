@@ -348,6 +348,8 @@ export interface CapturePhoto {
   id: ID;
   biz_type: "scale_capture" | "id_card_photo" | "signature" | "sample_photo";
   label: string;
+  /** 这张属于哪一次称重（gross 毛重 / tare 皮重）。回皮比对（issue #5）靠它筛出首次毛重抓拍。 */
+  weigh_type: "gross" | "tare";
   /** 这张是哪台相机拍的（相机台账名）；缺图占位格为 null */
   device_label: string | null;
   /** mock 用占位渐变，真实为 attachment.file_path */

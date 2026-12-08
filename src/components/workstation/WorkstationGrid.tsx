@@ -75,7 +75,11 @@ export function WorkstationGrid({
 }) {
   const [ref, box] = useBox<HTMLDivElement>();
   const rowHeight = rowHeightFor(box.height);
-  const stacked = box.width < GRID_MIN_WIDTH || rowHeight === 0;
+  const gridReady = rowHeight > 0;
+  const narrow = box.width < GRID_MIN_WIDTH;
+  // issue #6：分辨率/窗口偏小时，编辑态也要能拖——只要测出了行高就铺网格，不再因窄而退回不可拖的堆叠。
+  // 日常（非编辑）态仍保留窄屏单列堆叠：那是可读性取舍，磅员不需要在挤成三栏的界面上干活。
+  const stacked = editing ? !gridReady : narrow || !gridReady;
 
   return (
     // 左右 0、上下 4（GRID_PADDING）：面板顶到侧栏和窗口边，两侧不留竖缝，宽度全还给内容。
@@ -94,9 +98,11 @@ export function WorkstationGrid({
       {editing && (
         <p className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
           <MoveHorizontalIcon className="size-3.5 shrink-0" />
-          {stacked
-            ? "窗口不足 1280 px，面板先按顺序堆着；拉宽窗口就能拖。收起在顶栏「面板」里。"
-            : "拖顶部把手换位置，拖右缘 / 下缘 / 右下角改大小，点 × 收起。"}
+          {!gridReady
+            ? "正在测量工作区…"
+            : narrow
+              ? "窗口偏窄，格子挤一点但照样能拖：拖顶部把手换位置，拖右缘 / 下缘 / 右下角改大小，点 × 收起。"
+              : "拖顶部把手换位置，拖右缘 / 下缘 / 右下角改大小，点 × 收起。"}
         </p>
       )}
       {stacked ? (

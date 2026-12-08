@@ -872,6 +872,8 @@ export function WorkstationPage() {
     scales.find((d) => d.is_default === 1) ??
     devices.find((d) => d.kind === "scale");
   const photos = order?.photos ?? [];
+  // 回皮比对（issue #5）：毛重已捕、皮重待捕这一档，把首次毛重抓拍与实时画面并排供人工核对车牌。
+  const compareGross = !!order && order.gross_weight_01kg != null && order.tare_weight_01kg == null;
 
   // ── 第三刷结算框：拿 settleNo 对应单的 order / variety / qc ──
   const { data: settleOrder } = useQuery({
@@ -948,7 +950,7 @@ export function WorkstationPage() {
         />
       ),
     tare: <TarePanel recent={tareRefRows(tareRecent)} last01kg={partyDetail?.last_tare_01kg ?? null} mean01kg={tareMean01kg} tolerancePct={tolerancePct} currentTare01kg={currentTare01kg} alert={tareAlert} partyId={partyId} />,
-    camera: <CameraPanel cameras={cameras} order={order ?? null} photos={photos} />,
+    camera: <CameraPanel cameras={cameras} order={order ?? null} photos={photos} compareGross={compareGross} />,
     weigh: (
       <WeighPanel
         order={order ?? null}
