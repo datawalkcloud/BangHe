@@ -32,12 +32,15 @@ export function UpdatePanel({
   version,
   channel,
   active = true,
+  preDiscovered,
 }: {
   /** package.json 的 version，调用方单源传入 */
   version: string;
   /** null = 还没问到手；问到手之前不渲染，免得商店版先闪出不该有的「检查更新」 */
   channel: UpdateChannel | null;
   active?: boolean;
+  /** 自动检查已发现的新版本信息；传入时面板挂载后自动进入"available"，无需用户手动点检查 */
+  preDiscovered?: { version: string; notes: string | null } | null;
 }) {
   const desktop = runningInTauri();
   const [phase, setPhase] = useState<Phase>("idle");
@@ -59,6 +62,17 @@ export function UpdatePanel({
     if (!active && phase === "available") dismissUpdate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, phase]);
+
+  // 自动检查发现更新后，面板挂载时直接触发一次检查拿到真实 Update 资源，跳过手动点击
+  const autoChecked = useRef(false);
+  useEffect(() => {
+    if (autoChecked.current) return;
+    if (preDiscovered && channel === "github" && runningInTauri()) {
+      autoChecked.current = true;
+      void checkUpdate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preDiscovered, channel]);
 
   async function checkUpdate() {
     setPhase("checking");

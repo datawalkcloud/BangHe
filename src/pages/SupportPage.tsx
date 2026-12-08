@@ -20,6 +20,7 @@ import { AlertTriangleIcon, CopyIcon } from "lucide-react";
 import { toast } from "sonner";
 import { SUPPORT_QQ, SUPPORT_WECHAT } from "@/lib/support";
 import { runningInTauri, updateChannel, type UpdateChannel } from "@/lib/native";
+import { useUpdateCheck } from "@/store/update-check";
 import { CallOut, InfoGrid, PAGE_CARD, PageHeader, SectionTitle } from "@/components/business/layout";
 import { UpdatePanel } from "@/components/business/UpdatePanel";
 import { Badge } from "@/components/ui/badge";
@@ -169,6 +170,20 @@ export function SupportPage() {
     };
   }, [desktop]);
 
+  // 自动更新检查结果：如果有未发现的新版本，进入本页时标记已读并传入面板
+  const updateStatus = useUpdateCheck((s) => s.status);
+  const updateVersion = useUpdateCheck((s) => s.version);
+  const updateNotes = useUpdateCheck((s) => s.notes);
+  const markSeen = useUpdateCheck((s) => s.markSeen);
+  useEffect(() => {
+    if (updateStatus === "available") markSeen();
+  }, [updateStatus, markSeen]);
+
+  const preDiscovered =
+    updateStatus === "available" && updateVersion
+      ? { version: updateVersion, notes: updateNotes }
+      : null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader title="技术支持" description="安装部署、外设对接、定制开发与日常使用中的需求，可通过以下方式联系服务人员。" />
@@ -207,7 +222,7 @@ export function SupportPage() {
               },
             ]}
           />
-          <UpdatePanel version={pkg.version} channel={channel} />
+          <UpdatePanel version={pkg.version} channel={channel} preDiscovered={preDiscovered} />
         </section>
 
         <div className="grid gap-4 md:grid-cols-2">

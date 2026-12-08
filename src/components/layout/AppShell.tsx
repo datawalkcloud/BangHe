@@ -21,6 +21,7 @@ import { PanelLeftCloseIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import { useScaleTick } from "@/store/device";
 import { useSession } from "@/store/session";
+import { useUpdateCheck } from "@/store/update-check";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
@@ -93,6 +94,7 @@ function Nav({ roomy }: { roomy: boolean }) {
   const navigate = useNavigate();
   const { state } = useSidebar();
   const showShortcut = state === "expanded" && roomy;
+  const updateAvailable = useUpdateCheck((s) => s.status === "available" && !s.seen);
   const select = (entry: NavEntry) => void navigate({ to: entry.href as never });
   return (
     <SidebarContent className="gap-0">
@@ -104,6 +106,7 @@ function Nav({ roomy }: { roomy: boolean }) {
             <SidebarMenu>
               {g.items.map((item) => {
                 const idx = NAV_FLAT.indexOf(item);
+                const showDot = item.href === "/support" && updateAvailable;
                 return (
                   <SidebarMenuItem key={item.label}>
                     <SidebarMenuButton
@@ -111,8 +114,16 @@ function Nav({ roomy }: { roomy: boolean }) {
                       tooltip={`${item.label}${idx >= 0 && idx < 9 ? ` (Alt+${idx + 1})` : ""}`}
                       onClick={() => select(item)}
                     >
-                      <item.icon />
+                      <span className="relative">
+                        <item.icon />
+                        {showDot && (
+                          <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-destructive" />
+                        )}
+                      </span>
                       <span>{item.label}</span>
+                      {showDot && !showShortcut && (
+                        <span className="ml-auto size-2 shrink-0 rounded-full bg-destructive" />
+                      )}
                       {showShortcut && idx >= 0 && idx < 9 && (
                         <span className="tnum ml-auto text-[10px] text-muted-foreground">Alt+{idx + 1}</span>
                       )}
@@ -256,6 +267,12 @@ export function AppShell() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [navigate, toggleDisplay, toggleSidebar]);
+
+  // 静默检查更新：延迟几秒让首屏渲染完再跑，避免跟初始资源加载抢带宽
+  useEffect(() => {
+    const t = setTimeout(() => useUpdateCheck.getState().startAutoCheck(), 4_000);
+    return () => clearTimeout(t);
+  }, []);
 
   return (
     <SidebarProvider
