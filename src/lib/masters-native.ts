@@ -117,7 +117,9 @@ export const mastersApi = {
 
   /** 品种等级字典（§9.29）：读某品种的等级；写走 input，返回后端重读的那一行 */
   varietyGrades: (varietyId: number): Promise<VarietyGrade[]> =>
-    runningInTauri() ? call<VarietyGrade[]>("master_variety_grades", { variety_id: varietyId }) : mock.varietyGrades(varietyId),
+    // Tauri v2 命令顶层入参按 camelCase 映射到 Rust 的 snake_case 参数（variety_id）；
+    // 这里必须发 varietyId，写成 variety_id 后端取不到参数、invoke 直接失败 → 等级恒空。
+    runningInTauri() ? call<VarietyGrade[]>("master_variety_grades", { varietyId }) : mock.varietyGrades(varietyId),
   saveVarietyGrade: routeSave<VarietyGrade, VarietyGradeInput>("master_save_variety_grade", (i) =>
     mock.saveVarietyGrade(i),
   ),
