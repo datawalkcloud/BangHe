@@ -41,8 +41,9 @@ export interface DateRangePickerProps {
 /**
  * 区间选择：shadcn Popover + Calendar（range 模式），对外仍是两个 `YYYY-MM-DD` 字符串。
  *
- * 半程选择（只点了起始日）只留在组件内部的 `draft`，不回写外部 value——
- * 否则筛选条件会被一个还没选完的区间触发刷新。
+ * 半程选择（只点了起始日）只留在组件内部的 `anchor`，不回写外部 value——
+ * 否则筛选条件会被一个还没选完的区间触发刷新。选第二个端点前，鼠标悬停会实时
+ * 铺一段预览区间（`displayRange`），让范围内的日期即时带上背景色。
  */
 export function DateRangePicker({
   value,
@@ -57,39 +58,50 @@ export function DateRangePicker({
 }: DateRangePickerProps) {
   const { from, to } = value
   const [open, setOpen] = React.useState(false)
-  const [draft, setDraft] = React.useState<RdpRange | undefined>(undefined)
+  // 锚点 = 已点下的起始日；悬停端点跟随鼠标，用来实时铺「范围内」背景。
+  // v10 的 DayPicker 不再有内置悬停预览（只有 selected 两端齐全时才会给
+  // range_start/middle/end 加修饰符），所以预览区间必须由这里自己喂给 Calendar。
+  const [anchor, setAnchor] = React.useState<Date | undefined>(undefined)
+  const [hover, setHover] = React.useState<Date | undefined>(undefined)
 
   function openPanel() {
-    const f = toDate(from)
-    const t = toDate(to)
-    setDraft(f || t ? { from: f, to: t } : undefined)
+    setAnchor(undefined)
+    setHover(undefined)
     setOpen(true)
   }
 
   function commit(nextFrom: string, nextTo: string) {
     onChange(nextFrom, nextTo)
+    setAnchor(undefined)
+    setHover(undefined)
     setOpen(false)
   }
 
-  function handleSelect(range: RdpRange | undefined, triggerDate: Date) {
-    // min=1 下「再点一次起始日」RDP 给的是 undefined；这里按单日区间理解，
-    // 不然想选同一天就得点三次，且第二次点击看起来像被清掉了。
-    if (!range?.from) {
-      const sameDayAgain =
-        !range && draft?.from && !draft.to && dayjs(triggerDate).isSame(draft.from, "day")
-      if (sameDayAgain && draft?.from) {
-        const iso = dayjs(draft.from).format(FMT)
-        setDraft(undefined)
-        commit(iso, iso)
-        return
-      }
-      setDraft(undefined)
+  // 喂给 Calendar 的选中区间：有锚点就按「锚点↔悬停」排序成预览区间（至少含锚点当天），
+  // 没锚点时回落到外部已提交的区间，保证重新打开也能看到整段高亮。
+  const displayRange: RdpRange | undefined = React.useMemo(() => {
+    if (anchor) {
+      const a = dayjs(anchor)
+      const b = dayjs(hover ?? anchor)
+      const [lo, hi] = a.isAfter(b) ? [b, a] : [a, b]
+      return { from: lo.toDate(), to: hi.toDate() }
+    }
+    const f = toDate(from)
+    const t = toDate(to)
+    if (!f && !t) return undefined
+    return { from: f ?? t, to: t ?? f }
+  }, [anchor, hover, from, to])
+
+  // 点击走原始日期，不依赖 RDP 的 range 计算——它在 resetOnSelect 下会把
+  // 悬停预览当成「完整区间」，第二下反而重开成新起点了。
+  function handleDayClick(date: Date) {
+    if (!anchor) {
+      setAnchor(date)
+      setHover(date)
       return
     }
-    setDraft(range)
-    if (!range.to) return // 半程：等第二个端点
-    const a = dayjs(range.from)
-    const b = dayjs(range.to)
+    const a = dayjs(anchor)
+    const b = dayjs(date)
     const [lo, hi] = a.isAfter(b) ? [b, a] : [a, b]
     commit(lo.format(FMT), hi.format(FMT))
   }
@@ -144,10 +156,7 @@ export function DateRangePicker({
                   size="xs"
                   variant="ghost"
                   className="justify-start text-muted-foreground"
-                  onClick={() => {
-                    setDraft(undefined)
-                    commit("", "")
-                  }}
+                  onClick={() => commit("", "")}
                 >
                   <XIcon className="size-3" />
                   清除
@@ -164,16 +173,19 @@ export function DateRangePicker({
             pagedNavigation
             // 沿用仓库一贯的日历口径：周日打头（zhCN 默认是周一起）
             weekStartsOn={0}
-            // 让第一次点击只定起始日；不加 min 的话 RDP 会当场补上 to=同一天并立刻收敛
-            min={1}
-            // 不带这个时，面板里残留完整区间（打开即回填 from~to）会让每次点击走
-            // 「延长旧区间」分支、当场提交——等于只能点一下，选不了起止两段
-            resetOnSelect
-            selected={draft}
+            selected={displayRange}
             defaultMonth={toDate(from) ?? toDate(to)}
             autoFocus
             className="shrink-0"
-            onSelect={handleSelect}
+            // 区间起点确定后，鼠标悬停到哪一天就实时把这段铺上背景（v10 已无内置预览）。
+            onDayMouseEnter={(date) => {
+              if (anchor) setHover(date)
+            }}
+            // 真正的起止由这里用原始日期自己算，绕开 v10 range 在 resetOnSelect 下的重开陷阱。
+            onDayClick={handleDayClick}
+            // 必须挂一个 onSelect 让 selected 受控（RDP 无 onSelect 时会回退到内部 state），
+            // 提交逻辑在 onDayClick 里，这里留空。
+            onSelect={() => {}}
           />
         </div>
       </PopoverContent>
