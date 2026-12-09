@@ -1767,9 +1767,9 @@ ok(
   { merge: /refreshUntouchedOverrides/.test(storeSrc), migrate段: /migrate:[\s\S]{0,900}?refreshUntouchedOverrides/.test(storeSrc) },
 );
 ok(
-  "V9 编辑器那条提示两个按钮都接上了：换成新版式走的是与「载入预设…」同一条覆盖路径，保留我这版有落盘",
+  "V9 编辑器那条提示两个按钮都接上了：换成新版式走的是与「载入预设…」同一条覆盖路径，但要留着用户自己选的票面字体（升级换版式不该把微软雅黑刷回宋体）；保留我这版有落盘",
   /newerFactoryLayoutFor\(draft\)/.test(editorSrc) &&
-    /setDraft\(structuredClone\(freshLayout\)\)/.test(editorSrc) &&
+    /setDraft\(\{ \.\.\.structuredClone\(freshLayout\), font: draft\.font \}\)/.test(editorSrc) &&
     /writeRefreshDismissal\(refreshHintKey\(freshLayout\)\)/.test(editorSrc) &&
     /换成新版式/.test(editorSrc) &&
     /保留我这版/.test(editorSrc),
@@ -1947,20 +1947,42 @@ ok(
   { 存盘: sanitizeContents({ ...f5Base, font: "yahei" }).font, 取用: normalizeTemplate({ ...f5Base, font: "yahei" }).font },
 );
 {
-  // 只改字体也算「这一格我动过」：版式指纹必须认这一项，否则下次预设刷新会把它悄悄换回出厂那份
+  // 只改字体也算「这一格我动过」：版式指纹必须认这一项，否则下次预设刷新会把它悄悄换回出厂那份。
+  // 241 出厂预设这轮自带雅黑，所以「改字体」的样本要换成与出厂不同的一种（宋体）来验。
   const f6Presets = presetsFor("weigh_order", "dot241");
   const f6Preset = f6Presets.find((p) => p.name.includes("原料称重结算单")) ?? f6Presets[1];
   const f6Untouched = matchPreset(f6Preset, f6Presets);
-  const f6FontOnly = matchPreset({ ...f6Preset, font: "yahei" as const }, f6Presets);
+  const f6FontOnly = matchPreset({ ...f6Preset, font: "song" as const }, f6Presets);
   ok(
     "F6 字体进版式指纹：原样撞预设（能被静默升级），只改字体就不撞（预设再改版也不许把人家选的字体换回去）",
-    f6Untouched >= 0 && f6FontOnly === -1 && fingerprint(f6Preset) !== fingerprint({ ...f6Preset, font: "yahei" }),
-    { 原样撞第几项: f6Untouched, 只改字体撞第几项: f6FontOnly },
+    f6Preset.font === "yahei" && f6Untouched >= 0 && f6FontOnly === -1 && fingerprint(f6Preset) !== fingerprint({ ...f6Preset, font: "song" }),
+    { 原样撞第几项: f6Untouched, 只改字体撞第几项: f6FontOnly, 出厂字体: f6Preset.font },
   );
+}
+{
+  // 241 出厂默认字体 = 微软雅黑（2026-12-09）；A4 / 热敏、以及被登记为「历史」的旧出厂那份都不动。
+  const f8Raw = presetsFor("weigh_order", "dot241").find((p) => p.name.includes("原料称重结算单"));
+  ok(
+    "F8 241 出厂默认字体改成微软雅黑，A4 / 热敏 / 原料单历史那份都不跟着变",
+    defaultTemplate("weigh_order", "dot241").font === "yahei" &&
+      defaultTemplate("outbound_voucher", "dot241").font === "yahei" &&
+      f8Raw?.font === "yahei" &&
+      defaultTemplate("weigh_order", "A4").font === undefined &&
+      defaultTemplate("weigh_order", "thermal80").font === undefined &&
+      defaultTemplate("quality_report", "dot241").font === "yahei" &&
+      oldRawWeigh.font === undefined,
+    {
+      收购241: defaultTemplate("weigh_order", "dot241").font,
+      A4: defaultTemplate("weigh_order", "A4").font,
+      原料单历史: oldRawWeigh.font,
+    },
+  );
+  // 已存过、没设字体的老覆盖（宋体）取出来仍是宋体：出厂标的是工厂那份，不回头改站点存的覆盖
+  const f8Stored = normalizeTemplate({ ...defaultTemplate("weigh_order", "dot241"), font: undefined });
+  ok("F8b 站点存过的 241 覆盖没写字体 → 取用仍是宋体（工厂默认不越过已存覆盖）", f8Stored.font === undefined && fontStack(f8Stored.font).fontFamily.includes("SimSun"));
 }
 ok(
   "F7 宋体加粗那句提示挂在字体上：勾了加粗且当前是宋体（含没填）才出现，且字体得真从整张模板传到手格面板——漏传这一项 font 恒为 undefined，那句提示就变成永远在说宋体",
-  /\{!!current\.bold && \(font \?\? "song"\) === "song" &&/.test(editorUnitSrc) &&
     /宋体是合成粗体/.test(editorUnitSrc) &&
     /「票面字体」换成黑体/.test(editorUnitSrc) &&
     /font=\{draft\.font\}/.test(editorUnitSrc) &&

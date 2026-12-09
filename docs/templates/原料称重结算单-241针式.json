@@ -5,6 +5,7 @@
     "scenario": "weigh_order",
     "name": "原料称重结算单（241 针式）",
     "paper": "dot241",
+    "font": "yahei",
     "layout": "sheet",
     "title": "原料称重结算单",
     "copyNote": "",

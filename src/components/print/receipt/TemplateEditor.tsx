@@ -709,7 +709,10 @@ export function ReceiptTemplateEditor() {
                     <Button
                       size="sm"
                       onClick={() => {
-                        setDraft(structuredClone(freshLayout));
+                        // 换版式只换「版式」那一层：票面字体是挂在模板顶层、独立于版式的用户偏好，
+                        // 整份 clone 出厂那份会连 font 一起换成宋体——站点只是点一下「换新版式」，
+                        // 不该被悄悄改回默认字体（与升级后「选的微软雅黑又变宋体」那条投诉同源）。
+                        setDraft({ ...structuredClone(freshLayout), font: draft.font });
                         setImportedFile(null);
                         setSelection({ sectionId: BASE_SETTINGS });
                         toast.message(`已换成新版式「${freshLayout.name}」`, { description: "点「保存模板」后，该场景打印即用这份版式。" });

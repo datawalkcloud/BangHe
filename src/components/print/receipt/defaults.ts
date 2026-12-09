@@ -177,13 +177,25 @@ export function uid(): string {
 }
 
 /**
+ * 241 联单的出厂默认字体改成微软雅黑（2026-12-09）：
+ * 现场反馈针式/激光打这台纸时宋体太细、雅黑更清楚，出厂那份直接标雅黑。
+ *
+ * 只标在**出厂那一份**、只标 dot241：站点自己存过的覆盖模板不带这一标（`effectiveTemplate` 用的是存的那份，
+ * 没写 `font` 就照旧回退宋体），A4 / 热敏一个都不动。热敏小票机打的是机头字库、`font` 本就不参与渲染
+ * （见 `types.ts::fontStack` 上方注释），所以这一标只影响预览与窗口打印那条 DOM 通道。
+ */
+function withDot241Font(t: ReceiptTemplate): ReceiptTemplate {
+  return t.paper === "dot241" && t.font === undefined ? { ...t, font: "yahei" } : t;
+}
+
+/**
  * 出厂版式：纸型说了算（热敏 → 小票风格，A4 / 针式 → 单据风格），单位按 `UNITS` 带在版式上。
  *
  * 落进模板里而不是每次渲染时再推，是为了让"版式"在编辑器里是个看得见、能改的字段：
  * 用户把纸型从 A4 改成 80 热敏时，编辑器顺手把版式切成小票风格，之后他还能改回去。
  */
 function withLayout(t: ReceiptTemplate): ReceiptTemplate {
-  return withFactoryUnits({ ...t, layout: t.layout ?? defaultLayout(t.paper) });
+  return withDot241Font(withFactoryUnits({ ...t, layout: t.layout ?? defaultLayout(t.paper) }));
 }
 
 /**
@@ -610,6 +622,7 @@ export function presetsFor(scenario: ReceiptScenario, paper?: PaperKind): Receip
     extras.push(acquisitionSheetTemplate("A4"), acquisitionSheetTemplate("dot241"));
     // 那份 JSON 是**磁盘上的**历史产物，可能是旧写法那一代存的（格子只有 `key`、单位分两个框）。
     // 直接当本版用会让取值格静默变成空白格，所以进来先折一次；文件本身已是本版写法时这是恒等的。
+    // 241 出厂字体这一标已经写进那份 JSON 自己带（`font: "yahei"`），这里不再叠一层，免得工厂源与预设两处各说各的。
     if (!paper || paper === "dot241") extras.push(liftLegacyContents(rawWeighTemplateFile.template as ReceiptTemplate));
   }
   if (scenario === "outbound_voucher") extras.push(outboundSheetTemplate("A4"), outboundSheetTemplate("dot241"));
