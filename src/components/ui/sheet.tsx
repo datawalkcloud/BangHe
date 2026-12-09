@@ -63,7 +63,10 @@ function SheetContent({
             render={
               <Button
                 variant="ghost"
-                className="absolute top-4 right-4"
+                // 与详情抽屉标题条（PageHeader）右侧那排动作按钮对齐：
+                // 二者同为 size-8/h-8，标题行紧贴 SheetContent 顶、按钮顶边落在 4px（row 的 py-1），
+                // 故关闭键也定在 top-1 才能顶边齐平；原 top-4 会低约 12px。
+                className="absolute top-1 right-4"
                 size="icon-sm"
               />
             }
