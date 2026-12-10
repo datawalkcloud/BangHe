@@ -34,7 +34,7 @@
  * 只有当天第一单、或从顶栏直接开单时才要磅员动一下手。服务端 `orders.rs::create_order`
  * 有同一道闸兜底，别只靠这里。
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronDownIcon, ChevronRightIcon, CreditCardIcon, SearchIcon, UserRoundPlusIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -59,7 +59,7 @@ import { QuickDetailLink } from "@/components/business/quickDetail";
 import { PartyPicker } from "@/components/workstation/PartyPicker";
 import { CardBindDialog } from "@/components/workstation/CardBindDialog";
 import { IdCardWatchHint } from "@/components/workstation/IdCardWatchHint";
-import { QuickPartyDialog } from "@/components/business/QuickPartyDialog";
+import { PartyFormDialog, PERSON_TYPES, emptyForm, formFromCard, type PartyForm } from "@/components/business/PartyFormDialog";
 import { SamePartyDialog } from "@/components/workstation/SamePartyDialog";
 import { OrderStatusBadge, ToneBadge } from "@/components/business/badges";
 import { Button } from "@/components/ui/button";
@@ -140,6 +140,12 @@ export function IdentityPanel({
    * 而确认框／快捷登记框开着期间还要拿它预填与写库，所以开框前先把这张卡留一份。
    */
   const [pendingCard, setPendingCard] = useState<IdCardResult | null>(null);
+  /**
+   * 就地建档表单的种子（`PartyFormDialog` 开框时按它重铺）：带着刚读到的那张卡开框就把
+   * 姓名/证号/住址/人像铺进去；手工「新档案」不带卡片，别把上一轮那张证的姓名住址预填进来。
+   * memo 保证开框期间种子引用恒定，父级重渲染不会把磅员填到一半的内容冲掉。
+   */
+  const enrollSeed: PartyForm = useMemo(() => (pendingCard ? formFromCard(pendingCard) : emptyForm()), [pendingCard]);
   /** 这次制单要绑的卡（刷到才非空）。绑卡与取号同一次事务，所以它只在号取成之前存在 */
   const [cardNo, setCardNo] = useState<string | null>(presetCardNo);
   /**
@@ -805,9 +811,10 @@ export function IdentityPanel({
       />
 
       {/* 自动建档走不通时才到这里：手工快捷登记，建好直接选为本单售粮人（02 §F1.1）。
+          表单与档案页共用 `PartyFormDialog`（字段全集 + 框内刷证），这里只收窄类型范围。
           卡片取 `pendingCard` 快照——`last` 在处理完那一刻就被清了（不清会把旧卡当新读卡重放）。
           关框即丢掉这份快照：不丢的话下次点「新档案」会拿上一个人的姓名住址预填 */}
-      <QuickPartyDialog
+      <PartyFormDialog
         open={enrollOpen}
         onOpenChange={(v) => {
           setEnrollOpen(v);
@@ -816,13 +823,14 @@ export function IdentityPanel({
             useDeviceStore.getState().reader.idcard.clear();
           }
         }}
-        card={pendingCard}
+        initial={enrollSeed}
         parties={parties}
-        onEnrolled={(p) => {
+        subject="售粮人"
+        types={PERSON_TYPES}
+        onSaved={(p) => {
           chooseParty(p);
           autoCreate(p); // 卡早就贴在感应区上了：人一定下来就没必要再等那一下点击
         }}
-        onSearchParty={() => setPickerOpen(true)}
       />
 
       {/* 读到没档案的证号、系统里却有同名且证号为空的老档案：认人这一步只能由人来点（02 §F3.1

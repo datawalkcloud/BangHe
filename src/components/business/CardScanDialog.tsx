@@ -67,7 +67,7 @@ const SCENE_COPY: Record<
 > = {
   enroll: {
     description: "放稳后不用点任何东西，读到证件会自动带出档案。",
-    timeoutDescription: "重新点一次「读卡建档」再来一轮；也可改用手工录入证号。",
+    timeoutDescription: "重新点一次「刷身份证建档」再来一轮；也可改用手工录入证号。",
     footerHint: "读不出来可以点「手工录入」，照样能建档。",
     manualLabel: "手工录入",
   },
