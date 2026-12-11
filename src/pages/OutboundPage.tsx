@@ -30,9 +30,9 @@ import { DataTable, type Column } from "@/components/ui/data-table";
 import { PaymentStatusBadge, ToneBadge, WeightSourceBadge } from "@/components/business/badges";
 import { useQuickDetail } from "@/components/business/quickDetail";
 import { PAGE_CARD, EmptyState, PageHeader } from "@/components/business/layout";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
 import { OutboundFormDialog } from "@/components/outbound/OutboundFormDialog";
 import { CloseOutboundDialog } from "@/components/outbound/CloseOutboundDialog";
@@ -206,20 +206,18 @@ export function OutboundPage() {
 
       <div className={PAGE_CARD}>
         <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-end gap-2">
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              业务日期
+          <div className="filter-bar flex flex-wrap items-center gap-x-2.5 gap-y-2">
+            <InlineField label="业务日期" className="w-80">
               <DateRangePicker
                 value={{ from: filters.date_from ?? "", to: filters.date_to ?? "" }}
                 onChange={(f, t) => patch({ date_from: f, date_to: t })}
-                className="w-72"
+                className={bareControl}
               />
-            </Label>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              性质
+            </InlineField>
+            <InlineField label="性质" className="w-40">
               <Choose
                 aria-label="出库性质"
-                className="w-28"
+                className={bareControl}
                 value={filters.kind ?? "all"}
                 onChange={(v) => patch({ kind: v as OutboundKind | "all" })}
                 options={[
@@ -227,12 +225,11 @@ export function OutboundPage() {
                   ...(Object.keys(OUTBOUND_KIND) as OutboundKind[]).map((k) => ({ value: k, label: OUTBOUND_KIND[k].label })),
                 ]}
               />
-            </Label>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              状态
+            </InlineField>
+            <InlineField label="状态" className="w-40">
               <Choose
                 aria-label="状态"
-                className="w-28"
+                className={bareControl}
                 value={filters.status ?? "all"}
                 onChange={(v) => patch({ status: v as OutboundStatus | "all" })}
                 options={[
@@ -240,12 +237,11 @@ export function OutboundPage() {
                   ...(Object.keys(OUTBOUND_STATUS) as OutboundStatus[]).map((k) => ({ value: k, label: OUTBOUND_STATUS[k].label })),
                 ]}
               />
-            </Label>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              仓房
+            </InlineField>
+            <InlineField label="仓房" className="w-48">
               <Choose
                 aria-label="仓房"
-                className="w-36"
+                className={bareControl}
                 value={filters.warehouse_id == null ? ALL : String(filters.warehouse_id)}
                 onChange={(v) => patch({ warehouse_id: v === ALL ? null : Number(v) })}
                 options={[
@@ -253,9 +249,8 @@ export function OutboundPage() {
                   ...warehouses.map((w) => ({ value: String(w.id), label: `${w.code} ${w.name}` })),
                 ]}
               />
-            </Label>
-            <Label className="flex min-w-[14rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
-              关键字
+            </InlineField>
+            <InlineField label="关键字" className="min-w-[18rem] flex-1">
               <Input
                 value={kw}
                 onChange={(e) => setKw(e.target.value)}
@@ -263,9 +258,9 @@ export function OutboundPage() {
                   if (e.key === "Enter") applyKeyword();
                 }}
                 placeholder="单号 / 领出方 / 领用方 / 车牌，回车查询"
-                className="h-8 text-sm"
+                className={bareControl}
               />
-            </Label>
+            </InlineField>
             <Button size="sm" onClick={applyKeyword}>
               <SearchIcon />
               查询

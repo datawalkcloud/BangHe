@@ -23,6 +23,7 @@ import { Choose } from "@/components/business/Choose";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { QcDecisionBadge, ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, EmptyState, Kbd, PageHeader } from "@/components/business/layout";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { detailColumn, QuickDetailLink } from "@/components/business/quickDetail";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -226,9 +227,8 @@ export function QcPage() {
       <div className={PAGE_CARD}>
         {tab === "reports" ? (
           <div className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-end gap-2">
-              <Label className="flex min-w-[16rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
-                关键字
+            <div className="filter-bar flex flex-wrap items-center gap-x-2.5 gap-y-2">
+              <InlineField label="关键字" className="min-w-[18rem] flex-1">
                 <Input
                   value={kw}
                   onChange={(e) => setKw(e.target.value)}
@@ -236,14 +236,13 @@ export function QcPage() {
                     if (e.key === "Enter") applyKeyword();
                   }}
                   placeholder="质检单号 / 磅单号 / 样品号 / 姓名，回车查询"
-                  className="h-8 text-sm"
+                  className={bareControl}
                 />
-              </Label>
-              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                判定
+              </InlineField>
+              <InlineField label="判定" className="w-40">
                 <Choose
                   aria-label="判定"
-                  className="w-28"
+                  className={bareControl}
                   value={decision}
                   onChange={(v) => setDecision(v as QcDecision | "all")}
                   options={[
@@ -251,8 +250,8 @@ export function QcPage() {
                     ...(Object.keys(QC_DECISION) as QcDecision[]).map((k) => ({ value: k, label: QC_DECISION[k].label })),
                   ]}
                 />
-              </Label>
-              <Label className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
+              </InlineField>
+              <Label className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Checkbox checked={onlyRecheck} onCheckedChange={(v) => setOnlyRecheck(v === true)} aria-label="只看复检" />
                 只看复检
               </Label>

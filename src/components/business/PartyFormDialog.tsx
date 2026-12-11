@@ -691,10 +691,7 @@ export function PartyFormDialog({
               inputClassName="tnum text-sm"
             />
           </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-xs text-muted-foreground">参考皮重</span>
-            <WeightField label="" keypad value01kg={form.tare01kg} onChange={(v) => patch({ tare01kg: v })} hint="仅供皮重比对" />
-          </div>
+          <WeightField label="参考皮重" keypad value01kg={form.tare01kg} onChange={(v) => patch({ tare01kg: v })} hint="仅供皮重比对" />
           {/*
             站长自建的档案字段（03 §9.31）。放在内置字段之后、启停与备注之前：
             这一屏是"本地要额外记的那些事"，不该插进证件/银行/挂账这条主线里打断录入节奏。
@@ -722,12 +719,6 @@ export function PartyFormDialog({
               <CreditCardIcon />
               刷身份证
             </Button>
-            {/* 必填没填时给一句人话点名，比只把按钮灰掉让人自己找强 */}
-            {missingCustom.length > 0 && (
-              <span className="text-xs text-destructive">
-                还需填写：{missingCustom.map((f) => f.label).join("、")}
-              </span>
-            )}
           </div>
           <div className="flex gap-2">
             <Button variant="ghost" onClick={() => onOpenChange(false)}>

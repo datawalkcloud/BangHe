@@ -31,12 +31,12 @@ import { BarList, MiniBars, RatioBar, SplitBar, StatCard, StatCardGrid } from "@
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { ToneBadge, WeightSourceBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, InfoGrid, PageHeader, SectionTitle } from "@/components/business/layout";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { IdCardText } from "@/components/business/IdCardText";
 import { detailColumn } from "@/components/business/quickDetail";
 import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/ui/date-picker";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
-import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Card } from "@/components/ui/card";
@@ -118,21 +118,18 @@ function RangeBar({
   // 当前区间落在哪个预设上；对不上任一个就一段都不亮（手改日期后不该假装还选着"今天"）
   const activePreset = presets.find((p) => p.range[0] === from && p.range[1] === to)?.label ?? "";
   return (
-    <div className="flex flex-wrap items-end gap-2">
+    <div className="filter-bar flex flex-wrap items-center gap-x-2.5 gap-y-2">
       {single ? (
-        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {singleLabel}
-          <DatePicker value={from} onChange={(v) => onChange(v, v)} className="w-40" />
-        </Label>
+        <InlineField label={singleLabel} className="w-56">
+          <DatePicker value={from} onChange={(v) => onChange(v, v)} className={bareControl} />
+        </InlineField>
       ) : (
-        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          统计期间
-          <DateRangePicker value={{ from, to }} onChange={onChange} className="w-72" />
-        </Label>
+        <InlineField label="统计期间" className="w-80">
+          <DateRangePicker value={{ from, to }} onChange={onChange} className={bareControl} />
+        </InlineField>
       )}
       {single && (
         <ToggleGroup
-          className="pb-1"
           variant="outline"
           size="sm"
           spacing={1}

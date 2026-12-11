@@ -51,6 +51,7 @@ import { useDeviceStore, type IdCardResult } from "@/store/device";
 import { useQuickOptions, useSetting } from "@/hooks/useLookups";
 import { actorId, useActor, useSession } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { ComboBox } from "@/components/business/ComboBox";
 import { IdCardText } from "@/components/business/IdCardText";
 import { PlateField } from "@/components/business/PlateField";
@@ -64,8 +65,7 @@ import { SamePartyDialog } from "@/components/workstation/SamePartyDialog";
 import { OrderStatusBadge, ToneBadge } from "@/components/business/badges";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { digitKeys, KeypadInput } from "@/components/ui/keypad";
-import { Label } from "@/components/ui/label";
+import { KeypadInput, digitKeys } from "@/components/ui/keypad";
 import { cn } from "cn";
 
 /** 制单前的草稿。放在这里导出，页面与面板共用同一份形状 */
@@ -621,14 +621,14 @@ export function IdentityPanel({
           )}
         </div>
 
-        <div className="grid gap-1">
-          <Label className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-            <span>收购品种 <span className="text-warning">*</span></span>
+        <div className="grid gap-1.5">
+          <InlineField label="收购品种" required>
             {/* 沿用的上一张单的品种已经预填（`emptyDraft` 的初值），多数时候磅员不用动这一格 */}
             <Choose
               aria-label="收购品种"
               id="ws-variety"
               invalid={varietyMissing && draft.varietyId == null}
+              className={bareControl}
               value={String(draft.varietyId ?? "")}
               onChange={(v) => {
                 const id = v ? Number(v) : null;
@@ -640,16 +640,16 @@ export function IdentityPanel({
                 ...activeVarieties.map((v) => ({ value: String(v.id), label: v.name })),
               ]}
             />
-          </Label>
-          <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-            <span>车牌号</span>
+          </InlineField>
+          <InlineField label="车牌号">
             <PlateField
               aria-label="车牌号"
+              className="min-w-0 flex-1"
+              inputClassName={cn(bareControl, "text-xs")}
               value={draft.vehicleNo}
               onChange={(v) => onDraft({ vehicleNo: v })}
-              inputClassName="h-7 text-xs"
             />
-          </div>
+          </InlineField>
           {/* 去向是可选登记项：默认折成一行，不跟品种/车牌抢主视线；填了就把值亮在行上，
               免得磅员不知道这单到底带没带去向 */}
           <div className="pt-2">
@@ -673,10 +673,10 @@ export function IdentityPanel({
             {destOpen && (
               <>
                 <div className="mt-1 grid grid-cols-2 gap-1.5">
-                  <Label className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-                    仓房
+                  <InlineField label="仓房">
                     <Choose
                       aria-label="仓房"
+                      className={bareControl}
                       value={String(draft.warehouseId ?? "")}
                       onChange={(v) => {
                         warehouseHandled.current = true; // 人已动手（含选回「未定」），这一单不再自动回填
@@ -687,11 +687,11 @@ export function IdentityPanel({
                         ...activeWarehouses.map((w) => ({ value: String(w.id), label: w.name })),
                       ]}
                     />
-                  </Label>
-                  <Label className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-                    货位
+                  </InlineField>
+                  <InlineField label="货位">
                     <Choose
                       aria-label="货位"
+                      className={bareControl}
                       value={String(draft.slotId ?? "")}
                       onChange={(v) => onDraft({ slotId: v ? Number(v) : null })}
                       options={[
@@ -699,7 +699,7 @@ export function IdentityPanel({
                         ...slotPool.map((s) => ({ value: String(s.id), label: s.label })),
                       ]}
                     />
-                  </Label>
+                  </InlineField>
                 </div>
                 <p className="pt-0.5 text-[11px] text-muted-foreground">
                   留空也能取号；这里选了只对本单生效，下一单沿用上一张的去向。
@@ -707,17 +707,18 @@ export function IdentityPanel({
               </>
             )}
           </div>
-          <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-            <span>备注（选填）</span>
-            <ComboBox
-              aria-label="备注"
-              presets={remarkOptions}
-              value={draft.remark}
-              onChange={(v) => onDraft({ remark: v })}
-              placeholder="选一条常用的，或自己写…"
-              className="h-8 py-0 text-xs"
-            />
-          </div>
+          <InlineField label="备注">
+            <div className="min-w-0 flex-1">
+              <ComboBox
+                aria-label="备注"
+                presets={remarkOptions}
+                value={draft.remark}
+                onChange={(v) => onDraft({ remark: v })}
+                placeholder="选一条常用的，或自己写…"
+                className={cn(bareControl, "text-xs")}
+              />
+            </div>
+          </InlineField>
         </div>
 
         <div className="flex flex-col gap-1 pt-2">
@@ -942,22 +943,22 @@ function OrderMetaEditor({ order, editable }: { order: WeighOrder; editable: boo
 
   return (
     <div className="flex flex-col gap-1 pt-2">
-      <div className="grid grid-cols-2 items-end gap-1.5">
-        <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
-          <span>车牌号</span>
-          <PlateField aria-label="车牌号" value={vehicleNo} onChange={setVehicleNo} inputClassName="h-7 text-xs" />
-        </div>
-        <div className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
-          <span>备注（选填）</span>
-          <ComboBox
-            aria-label="备注"
-            presets={remarkOptions}
-            value={remark}
-            onChange={setRemark}
-            placeholder="选一条常用的，或自己写…"
-            className="h-8 py-0 text-xs"
-          />
-        </div>
+      <div className="grid grid-cols-2 items-center gap-1.5">
+        <InlineField label="车牌号">
+          <PlateField aria-label="车牌号" className="min-w-0 flex-1" inputClassName={cn(bareControl, "text-xs")} value={vehicleNo} onChange={setVehicleNo} />
+        </InlineField>
+        <InlineField label="备注">
+          <div className="min-w-0 flex-1">
+            <ComboBox
+              aria-label="备注"
+              presets={remarkOptions}
+              value={remark}
+              onChange={setRemark}
+              placeholder="选一条常用的，或自己写…"
+              className={cn(bareControl, "text-xs")}
+            />
+          </div>
+        </InlineField>
       </div>
       {status !== "idle" && (
         <p className={cn("text-[11px]", status === "error" ? "text-warning" : "text-muted-foreground")}>
@@ -1011,6 +1012,18 @@ function PartyPhoneField({
   const [value, setValue] = useState(party.phone);
   const [failed, setFailed] = useState(false);
 
+  /**
+   * 外部改了这张档案的电话（弹窗「保存并应用到本单」、撞号变更回填等），而本组件的 `key`
+   * 只认 `party.id`、同一张档案不会重挂——不补这一步，`useState` 的初值会永远停在回填前的空号，
+   * 表现就是姓名/证号/住址都跟着更新了、唯独电话那一格还是空。
+   * 依赖取 `party.phone` 这个字符串、不是对象引用：档案列表刷新每次传下一个新对象，但号码没变时
+   * 值相等不会重跑，因此不会把磅员正在敲的半截号码连同光标一起冲掉（与文件头那条判断同一口径）。
+   */
+  useEffect(() => {
+    setValue(party.phone);
+    setFailed(false);
+  }, [party.phone]);
+
   /** 与后端 `phone_key`、mock `phoneKey` 同一口径：空白与 `-` 都不算号码的一部分 */
   const norm = (s: string) => s.replace(/[\s-]/g, "").toUpperCase();
   const dirty = norm(value) !== norm(party.phone);
@@ -1045,24 +1058,25 @@ function PartyPhoneField({
   return (
     <div className="pt-2">
       <div className="flex items-center gap-1.5">
-        <span className="shrink-0 text-xs text-muted-foreground">联系电话</span>
-        <KeypadInput
-          aria-label="联系电话"
-          value={value}
-          onChangeValue={(v) => {
-            setValue(v);
-            setFailed(false);
-          }}
-          keys={digitKeys()}
-          columns={6}
-          maxLength={20}
-          toggleLabel="数字"
-          inputMode="tel"
-          autoComplete="off"
-          placeholder="选填"
-          className="min-w-0 flex-1"
-          inputClassName="tnum h-7 text-xs"
-        />
+        <InlineField label="联系电话" className="min-w-0 flex-1">
+          <KeypadInput
+            aria-label="联系电话"
+            value={value}
+            onChangeValue={(v) => {
+              setValue(v);
+              setFailed(false);
+            }}
+            keys={digitKeys()}
+            columns={6}
+            maxLength={20}
+            toggleLabel="数字"
+            inputMode="tel"
+            autoComplete="off"
+            placeholder="选填"
+            className="min-w-0 flex-1"
+            inputClassName={cn(bareControl, "tnum text-xs")}
+          />
+        </InlineField>
         <Button
           type="button"
           size="sm"

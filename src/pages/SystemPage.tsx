@@ -40,6 +40,7 @@ import { IdCardText } from "@/components/business/IdCardText";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { OrderStatusBadge, ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, InfoGrid, PageHeader, SectionBar, SectionTitle } from "@/components/business/layout";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { BasicsSection } from "@/components/business/BasicsSection";
 import { ThemeSettingsPanel } from "@/components/business/ThemeSettingsPanel";
 import { WindowBehaviorPanel } from "@/components/business/WindowBehaviorPanel";
@@ -695,14 +696,13 @@ function AuditSection() {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-end gap-2">
-        <Label className="flex min-w-56 flex-1 flex-col gap-1 text-xs text-muted-foreground">
-          按人名 / 动作 / 单号检索
-          <Input value={kw} onChange={(e) => setKw(e.target.value)} placeholder="如 张伟、BD2026…、tare.override" className="h-8 text-sm" />
-        </Label>
-        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          结果
+      <div className="filter-bar flex flex-wrap items-center gap-x-2.5 gap-y-2">
+        <InlineField label="检索" className="min-w-[20rem] flex-1">
+          <Input value={kw} onChange={(e) => setKw(e.target.value)} placeholder="如 张伟、BD2026…、tare.override" className={bareControl} />
+        </InlineField>
+        <InlineField label="结果" className="w-36">
           <Choose
+            className={bareControl}
             value={result}
             onChange={setResult}
             options={[
@@ -714,20 +714,19 @@ function AuditSection() {
             size="sm"
             aria-label="按结果筛选"
           />
-        </Label>
-        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          时间范围
+        </InlineField>
+        <InlineField label="时间范围" className="w-72">
           <DateRangePicker
             value={{ from, to }}
             onChange={(f, t) => { setFrom(f); setTo(t); }}
             presets={false}
             allowClear
             placeholder="全部时间"
-            className="w-auto"
+            className={bareControl}
             aria-label="留痕时间范围"
           />
-        </Label>
-        <div className="flex gap-2 pb-0.5">
+        </InlineField>
+        <div className="flex gap-2">
           <Button size="sm" variant="outline" onClick={() => window.print()}>
             <PrinterIcon />
             打印

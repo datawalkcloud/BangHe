@@ -28,6 +28,7 @@ export function CustomFieldControl({
   onChange: (v: string) => void;
 }) {
   const label = field.unit ? `${field.label}（${field.unit}）` : field.label;
+  const isMissing = field.required === 1 && value.trim() === "";
   const head = (
     <span className="text-xs text-muted-foreground">
       {label}
@@ -42,6 +43,9 @@ export function CustomFieldControl({
   const hint = field.description?.trim() ? (
     <span className="text-[11px] leading-snug text-muted-foreground">{field.description}</span>
   ) : null;
+  const errHint = isMissing ? (
+    <span className="text-xs text-destructive">此项为必填</span>
+  ) : null;
 
   /*
    * 控件本体。`wrap` 决定外层用 Label 还是 div：单行文本与多行文本用 Label，
@@ -51,17 +55,18 @@ export function CustomFieldControl({
    */
   const box = (control: ReactNode, wrap: "label" | "div") => {
     const cls = "flex flex-col gap-1 text-xs text-muted-foreground";
-    const inner = [head, control, hint];
+    const inner = [head, control, errHint, hint];
     return wrap === "label" ? <Label className={cls}>{inner}</Label> : <div className={cls}>{inner}</div>;
   };
 
   switch (field.data_type) {
     case "textarea":
-      return box(<Textarea rows={2} value={value} onChange={(e) => onChange(e.target.value)} className="text-sm" />, "label");
+      return box(<Textarea rows={2} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={isMissing || undefined} className="text-sm" />, "label");
     case "number":
       return box(
         <KeypadInput
           aria-label={label}
+          aria-invalid={isMissing || undefined}
           value={value}
           onChangeValue={onChange}
           keys={digitKeys({ decimalPoint: true })}
@@ -76,11 +81,12 @@ export function CustomFieldControl({
         "div",
       );
     case "date":
-      return box(<DatePicker value={value} onChange={onChange} aria-label={label} placeholder="选择日期" />, "div");
+      return box(<DatePicker value={value} onChange={onChange} aria-label={label} aria-invalid={isMissing || undefined} placeholder="选择日期" />, "div");
     case "bool":
       return box(
         <Choose
           aria-label={label}
+          aria-invalid={isMissing || undefined}
           value={value === "1" ? "1" : value === "0" ? "0" : ""}
           onChange={onChange}
           options={[
@@ -96,6 +102,7 @@ export function CustomFieldControl({
       return box(
         <CreatableChoose
           aria-label={label}
+          aria-invalid={isMissing || undefined}
           value={value}
           onChange={onChange}
           options={field.dict_values}
@@ -104,7 +111,7 @@ export function CustomFieldControl({
         "div",
       );
     default:
-      return box(<Input value={value} onChange={(e) => onChange(e.target.value)} className="text-sm" />, "label");
+      return box(<Input value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={isMissing || undefined} className="text-sm" />, "label");
   }
 }
 
@@ -135,26 +142,21 @@ export function CustomFieldBlock({
   values,
   onChange,
   title = "自定义字段",
-  note = "在「系统设置 › 基础设置」里增删，这里跟着长出来",
 }: {
   fields: readonly CustomField[];
   values: CustomFieldValues;
   onChange: (next: CustomFieldValues) => void;
   title?: string;
-  note?: string;
 }) {
   if (fields.length === 0) return null;
   return (
-    <div className="sm:col-span-2 flex flex-col gap-2 border bg-muted/20 p-2.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+    <>
+      <div className="sm:col-span-2 flex flex-wrap items-baseline justify-between gap-2 border-t pt-1">
         <span className="text-xs font-medium">{title}</span>
-        <span className="text-[11px] text-muted-foreground">{note}</span>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        {fields.map((f) => (
-          <CustomFieldControl key={f.id} field={f} value={values[f.id] ?? ""} onChange={(v) => onChange({ ...values, [f.id]: v })} />
-        ))}
-      </div>
-    </div>
+      {fields.map((f) => (
+        <CustomFieldControl key={f.id} field={f} value={values[f.id] ?? ""} onChange={(v) => onChange({ ...values, [f.id]: v })} />
+      ))}
+    </>
   );
 }

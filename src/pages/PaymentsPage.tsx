@@ -25,11 +25,11 @@ import { BarList, StatCard, StatCardGrid } from "@/components/business/StatCard"
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { QuickDetailLink } from "@/components/business/quickDetail";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
-import { Label } from "@/components/ui/label";
 import { cn } from "cn";
 
 export function PaymentsPage() {
@@ -257,11 +257,10 @@ export function PaymentsPage() {
             </CallOut>
           )}
 
-          <div className="flex flex-wrap items-end gap-2">
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              统计期间
-              <DateRangePicker value={{ from, to }} onChange={(f, t) => { setFrom(f); setTo(t); }} className="w-72" />
-            </Label>
+          <div className="filter-bar flex flex-wrap items-center gap-x-2.5 gap-y-2">
+            <InlineField label="统计期间" className="w-80">
+              <DateRangePicker value={{ from, to }} onChange={(f, t) => { setFrom(f); setTo(t); }} className={bareControl} />
+            </InlineField>
           </div>
 
           <DataTable

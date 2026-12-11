@@ -27,10 +27,10 @@ import { ALL, Choose } from "@/components/business/Choose";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PAGE_CARD, EmptyState, PageHeader } from "@/components/business/layout";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { ToneBadge } from "@/components/business/badges";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "cn";
@@ -207,34 +207,31 @@ export function StockPage() {
 
       <div className={PAGE_CARD}>
         {/* 两个视图共用这一排筛选：从结存某一格下钻到流水，靠的就是同一组 仓房 + 品种 */}
-        <div className="mb-3 flex flex-wrap items-end gap-2">
-          <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            仓房
+        <div className="filter-bar mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-2">
+          <InlineField label="仓房" className="w-48">
             <Choose
               aria-label="仓房"
-              className="w-40"
+              className={bareControl}
               value={wh == null ? ALL : String(wh)}
               onChange={(v) => setWh(v === ALL ? null : Number(v))}
               options={[{ value: ALL, label: "全部" }, ...warehouses.map((w) => ({ value: String(w.id), label: `${w.code} ${w.name}` }))]}
             />
-          </Label>
-          <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            品种
+          </InlineField>
+          <InlineField label="品种" className="w-40">
             <Choose
               aria-label="品种"
-              className="w-32"
+              className={bareControl}
               value={variety == null ? ALL : String(variety)}
               onChange={(v) => setVariety(v === ALL ? null : Number(v))}
               options={[{ value: ALL, label: "全部" }, ...varieties.map((v) => ({ value: String(v.id), label: v.name }))]}
             />
-          </Label>
+          </InlineField>
           {tab === "ledger" ? (
             <>
-              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                方向
+              <InlineField label="方向" className="w-36">
                 <Choose
                   aria-label="方向"
-                  className="w-24"
+                  className={bareControl}
                   value={movFilters.kind ?? "all"}
                   onChange={(v) => setMovFilters((f) => ({ ...f, kind: v as MovementFilters["kind"] }))}
                   options={[
@@ -243,15 +240,14 @@ export function StockPage() {
                     { value: "out", label: "出仓" },
                   ]}
                 />
-              </Label>
-              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                业务日期
+              </InlineField>
+              <InlineField label="业务日期" className="w-80">
                 <DateRangePicker
                   value={{ from: movFilters.date_from ?? "", to: movFilters.date_to ?? "" }}
                   onChange={(f, t) => setMovFilters((x) => ({ ...x, date_from: f, date_to: t }))}
-                  className="w-72"
+                  className={bareControl}
                 />
-              </Label>
+              </InlineField>
             </>
           ) : null}
           <Button

@@ -14,7 +14,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CreditCardIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
+import { CreditCardIcon, PlusIcon, RotateCcwIcon, SlidersHorizontalIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { Party } from "@/mock/types";
@@ -34,17 +34,32 @@ import { IdCardText } from "@/components/business/IdCardText";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { useQuickDetail } from "@/components/business/quickDetail";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup,
+  DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { usePartyColumnsPref } from "@/hooks/usePartyColumnsPref";
+import { usePartyBuiltinColumnsPref, usePartyColumnsPref } from "@/hooks/usePartyColumnsPref";
 import { useCustomFields, useCustomFieldValueRows } from "@/hooks/useLookups";
 import { formatCustomFieldValue } from "@/lib/custom-fields";
+
+/** 档案编码 / 姓名 / 操作是锚列，恒定显示；其余内置列收进「列」下拉按人习惯藏。 */
+const OPTIONAL_PARTY_COLUMNS = [
+  { key: "party_type", label: "身份" },
+  { key: "id_card", label: "证件号" },
+  { key: "phone", label: "电话" },
+  { key: "address", label: "住址" },
+  { key: "tare", label: "上次皮重" },
+  { key: "vehicle", label: "默认车牌" },
+  { key: "credit", label: "挂账额度" },
+  { key: "account", label: "结算账户" },
+] as const;
 
 export function PartiesPage() {
   const queryClient = useQueryClient();
@@ -55,8 +70,13 @@ export function PartiesPage() {
   const { data: customFields = [] } = useCustomFields("party");
   const { data: fieldValueRows = [] } = useCustomFieldValueRows("party");
   const { shown: shownFieldIds, toggle: toggleShownField } = usePartyColumnsPref();
+  const { hidden: hiddenColumns, toggle: toggleColumn } = usePartyBuiltinColumnsPref();
   const [kw, setKw] = useState("");
   const [type, setType] = useState<PartyType | "all">("all");
+  /** 按自定义字段结构化筛选（03 §9.31）：选中哪个字段 + 那格的匹配值。
+   *  与关键字框互补——关键字是"整串 contains"，这里能精确到"某字段=某值/含某文本"。 */
+  const [cfFieldId, setCfFieldId] = useState<number | "all">("all");
+  const [cfValue, setCfValue] = useState("");
   const [open, setOpen] = useState(false);
   /** 「读卡建档」的放卡监听弹窗：开着就一直寻卡，读到卡或被关掉才停 */
   const [scanOpen, setScanOpen] = useState(false);
@@ -158,8 +178,37 @@ export function PartiesPage() {
     [customFields, shownFieldIds],
   );
 
-  const columns = useMemo<Column<Party>[]>(
-    () => [
+  /** 当前可筛的自定义字段（启用、按维护页顺序）：字段下拉与勾选列共用同一份口径 */
+  const activePartyFields = useMemo(
+    () => customFields.filter((f) => f.is_active === 1).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+    [customFields],
+  );
+  /** 正在筛的那个字段定义（决定值那一格显下拉 / 是·否 / 文本框） */
+  const cfField = cfFieldId === "all" ? null : activePartyFields.find((f) => f.id === cfFieldId) ?? null;
+
+  /**
+   * 就地按自定义字段收窄列表。值匹配随类型走，与建档、列表显示的口径一致：
+   *  · 下拉 / 布尔——库里存的是那个 token（`select` 存候选文本、`bool` 存 `1`/`0`），按**精确相等**比；
+   *  · 文本 / 数字——按**忽略大小写的子串**比，跟关键字框手感一致。
+   * 没选字段或没填值都不收窄（交回关键字那一维），避免"筛了个空字段"把全表挡掉。
+   */
+  const filteredRows = useMemo(() => {
+    if (!cfField) return rows;
+    const q = cfValue.trim();
+    if (q === "") return rows;
+    const exact = cfField.data_type === "select" || cfField.data_type === "bool";
+    const needle = q.toLowerCase();
+    return rows.filter((p) => {
+      const raw = (p.custom_fields?.find((v) => v.field_id === cfField.id)?.value_text ?? "").trim();
+      if (raw === "") return false; // 这格没填值的档案不该被"有值=该值"命中
+      return exact ? raw === q : raw.toLowerCase().includes(needle);
+    });
+  }, [rows, cfField, cfValue]);
+
+  const columns = useMemo<Column<Party>[]>(() => {
+    // 锚列恒在，内置列按个人偏好收放；隐藏的列连数据渲染都省掉，不只是视觉藏起来
+    const shown = (key: string, col: Column<Party>) => (hiddenColumns.includes(key) ? [] : [col]);
+    return [
       { key: "code", header: "档案编码", cell: (p) => <span className="tnum text-muted-foreground">{p.code}</span>, sortValue: (p) => p.code },
       {
         key: "name",
@@ -172,8 +221,8 @@ export function PartiesPage() {
         ),
         sortValue: (p) => p.name,
       },
-      { key: "party_type", header: "身份", cell: (p) => PARTY_TYPE[p.party_type] },
-      {
+      ...shown("party_type", { key: "party_type", header: "身份", cell: (p) => PARTY_TYPE[p.party_type] }),
+      ...shown("id_card", {
         key: "id_card_no",
         header: "证件号",
         cell: (p) => (
@@ -188,25 +237,25 @@ export function PartiesPage() {
               ))}
           </span>
         ),
-      },
-      { key: "phone", header: "电话", cell: (p) => <span className="tnum">{orDash(p.phone)}</span> },
-      { key: "address", header: "住址", cell: (p) => <span className="block max-w-[16rem] truncate">{orDash(p.address)}</span> },
-      {
+      }),
+      ...shown("phone", { key: "phone", header: "电话", cell: (p) => <span className="tnum">{orDash(p.phone)}</span> }),
+      ...shown("address", { key: "address", header: "住址", cell: (p) => <span className="block max-w-[16rem] truncate">{orDash(p.address)}</span> }),
+      ...shown("tare", {
         key: "tare",
         header: "上次皮重",
         align: "right",
         cell: (p) => <span className="tnum">{p.last_tare_01kg == null ? "—" : weight(p.last_tare_01kg)}</span>,
         sortValue: (p) => p.last_tare_01kg,
-      },
-      { key: "vehicle", header: "默认车牌", cell: (p) => <span className="tnum">{orDash(p.default_vehicle_no)}</span> },
-      {
+      }),
+      ...shown("vehicle", { key: "vehicle", header: "默认车牌", cell: (p) => <span className="tnum">{orDash(p.default_vehicle_no)}</span> }),
+      ...shown("credit", {
         key: "credit",
         header: "挂账额度",
         align: "right",
         cell: (p) => <span className="tnum">{p.credit_limit_fen ? money(p.credit_limit_fen) : "—"}</span>,
         sortValue: (p) => p.credit_limit_fen,
-      },
-      { key: "account", header: "结算账户", cell: (p) => <span className="tnum text-xs">{orDash(p.bank_account)}</span> },
+      }),
+      ...shown("account", { key: "account", header: "结算账户", cell: (p) => <span className="tnum text-xs">{orDash(p.bank_account)}</span> }),
       // 勾选出来的自定义字段列（03 §9.31）。没填的格子显式给「—」而不是空着：
       // 空着看起来像"这列没数据"，而「—」说的是"这张档案确实没填这一格"
       ...shownFields.map<Column<Party>>((f) => ({
@@ -264,9 +313,8 @@ export function PartiesPage() {
           </span>
         ),
       },
-    ],
-    [detailOpen, shownFields, valueIndex],
-  );
+    ];
+  }, [detailOpen, hiddenColumns, shownFields, valueIndex]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -300,12 +348,11 @@ export function PartiesPage() {
               {cardError}。仍可手工录入档案。
             </CallOut>
           )}
-          <div className="flex flex-wrap items-end gap-2">
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              身份类型
+          <div className="filter-bar flex flex-wrap items-center gap-x-2.5 gap-y-2">
+            <InlineField label="身份类型" className="w-44">
               <Choose
                 aria-label="身份类型"
-                className="w-32"
+                className={bareControl}
                 value={type}
                 onChange={(v) => setType(v as PartyType | "all")}
                 options={[
@@ -313,59 +360,131 @@ export function PartiesPage() {
                   ...(Object.keys(PARTY_TYPE) as PartyType[]).map((k) => ({ value: k, label: PARTY_TYPE[k] })),
                 ]}
               />
-            </Label>
-            <Label className="flex min-w-[16rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
-              关键字
+            </InlineField>
+            <InlineField label="关键字" className="min-w-[18rem] flex-1">
               <Input
                 value={kw}
                 onChange={(e) => setKw(e.target.value)}
                 placeholder="姓名 / 证号 / 电话 / 编码"
-                className="h-8 text-sm"
+                className={bareControl}
               />
-            </Label>
+            </InlineField>
+            {activePartyFields.length > 0 && (
+              <>
+                <InlineField label="按字段筛选" className="w-52">
+                  <Choose
+                    aria-label="按字段筛选"
+                    className={bareControl}
+                    value={String(cfFieldId)}
+                    onChange={(v) => {
+                      setCfFieldId(v === "all" ? "all" : Number(v));
+                      setCfValue(""); // 换字段，值那一维的类型也变了，清空免得拿旧值去比新类型
+                    }}
+                    options={[
+                      { value: "all", label: "不限字段" },
+                      ...activePartyFields.map((f) => ({ value: String(f.id), label: f.label })),
+                    ]}
+                  />
+                </InlineField>
+                {cfField && (
+                  <InlineField
+                    label={cfField.label}
+                    className={cfField.data_type === "bool" ? "w-40" : "w-52"}
+                  >
+                    {cfField.data_type === "bool" ? (
+                      <Choose
+                        aria-label={`「${cfField.label}」筛选值`}
+                        className={bareControl}
+                        value={cfValue}
+                        onChange={setCfValue}
+                        options={[
+                          { value: "", label: "不限" },
+                          { value: "1", label: "是" },
+                          { value: "0", label: "否" },
+                        ]}
+                      />
+                    ) : cfField.data_type === "select" ? (
+                      <Choose
+                        aria-label={`「${cfField.label}」筛选值`}
+                        className={bareControl}
+                        value={cfValue}
+                        onChange={setCfValue}
+                        options={[{ value: "", label: "不限" }, ...cfField.dict_values.map((d) => ({ value: d, label: d }))]}
+                      />
+                    ) : (
+                      <Input
+                        value={cfValue}
+                        onChange={(e) => setCfValue(e.target.value)}
+                        placeholder={cfField.data_type === "number" && cfField.unit ? `含…（${cfField.unit}）` : "包含"}
+                        className={bareControl}
+                      />
+                    )}
+                  </InlineField>
+                )}
+              </>
+            )}
             <Button
               size="sm"
               variant="ghost"
               onClick={() => {
                 setKw("");
                 setType("all");
+                setCfFieldId("all");
+                setCfValue("");
               }}
             >
               <RotateCcwIcon />
               清空条件
             </Button>
+            {/*
+              列显示控制：档案编码 / 姓名 / 操作是锚列，内置列按个人偏好收放（默认全显示），
+              自定义字段沿用 §9.31 的偏好（勾了才显示）。两处选择都记在 user_preference，
+              磅员勾村组、出纳勾面积，互不干扰。
+            */}
+            <DropdownMenu>
+              <DropdownMenuTrigger render={<Button size="sm" variant="outline" />}>
+                <SlidersHorizontalIcon />
+                列
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>内置列</DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  {OPTIONAL_PARTY_COLUMNS.map((c) => (
+                    <DropdownMenuCheckboxItem
+                      key={c.key}
+                      checked={!hiddenColumns.includes(c.key)}
+                      onCheckedChange={() => toggleColumn(c.key)}
+                    >
+                      {c.label}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                  {activePartyFields.length > 0 && (
+                    <>
+                      <DropdownMenuLabel>自定义字段</DropdownMenuLabel>
+                      <DropdownMenuSeparator />
+                      {activePartyFields.map((f) => (
+                        <DropdownMenuCheckboxItem
+                          key={`cf-${f.id}`}
+                          checked={shownFieldIds.includes(f.id)}
+                          onCheckedChange={() => toggleShownField(f.id)}
+                        >
+                          {f.label}
+                        </DropdownMenuCheckboxItem>
+                      ))}
+                      <p className="px-2 py-1 text-[11px] leading-snug text-muted-foreground">
+                        自定义字段也能按关键字筛
+                      </p>
+                    </>
+                  )}
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
-
-          {/*
-            把哪些自定义字段铺成列（03 §9.31）。默认一列都不加：这张表本来已经十列，
-            没人勾之前就把它撑宽是添乱。选择记在人自己的界面偏好里（与工作台布局同一条路子），
-            磅员勾村组、出纳勾面积，互不干扰。
-          */}
-          {customFields.some((f) => f.is_active === 1) && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
-              <span className="shrink-0">列表显示字段</span>
-              {customFields
-                .filter((f) => f.is_active === 1)
-                .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
-                .map((f) => (
-                  <Label key={f.id} className="flex items-center gap-1.5 font-normal">
-                    <Checkbox
-                      checked={shownFieldIds.includes(f.id)}
-                      onCheckedChange={() => toggleShownField(f.id)}
-                      aria-label={`列表显示「${f.label}」`}
-                    />
-                    {f.label}
-                  </Label>
-                ))}
-              <span className="text-[11px]">
-                关键字那一格也能按这些字段的值找人
-              </span>
-            </div>
-          )}
 
           <DataTable
             columns={columns}
-            rows={rows}
+            rows={filteredRows}
             rowKey={(p) => p.id}
             loading={isPending}
             rowHref={(p) => `/parties/${p.id}`}

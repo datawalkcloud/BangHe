@@ -22,7 +22,8 @@ import { ORDER_STATUS, PARTY_TYPE, PAYMENT_STATUS, WEIGHT_SOURCE, OPEN_STATUSES 
 import { money, orDash, priceNumber, shiftDay, toKg, toYuanPerKg, todayISO, weight, varietyLabel } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { exportCsvFile } from "@/lib/export-csv";
-import { useStaffNames, useVarieties } from "@/hooks/useLookups";
+import { useStaffNames, useVarieties, useCustomFields, useCustomFieldValueRows } from "@/hooks/useLookups";
+import { formatCustomFieldValue } from "@/lib/custom-fields";
 import { useHotkey } from "@/hooks/useHotkey";
 import { actorId, useSession } from "@/store/session";
 import { ALL, Choose } from "@/components/business/Choose";
@@ -40,8 +41,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
-import { Label } from "@/components/ui/label";
 import { EmptyState, PAGE_CARD, PageHeader } from "@/components/business/layout";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { useQuickDetail } from "@/components/business/quickDetail";
 import { cn } from "cn";
 
@@ -57,6 +58,26 @@ export function OrdersPage() {
   const can = useSession((s) => s.can);
   const names = useStaffNames();
   const { data: varieties = [] } = useVarieties();
+
+  /** 售粮人自定义字段：定义 + 已填值，铺成磅单表的附加列 */
+  const { data: partyFields = [] } = useCustomFields("party");
+  const { data: partyFieldValues = [] } = useCustomFieldValueRows("party");
+  const [showCf, setShowCf] = useState<Record<number, boolean>>({});
+  /** field_id → 定义，只取启用的、按 sort_order */
+  const activePartyFields = useMemo(
+    () => partyFields.filter((f) => f.is_active === 1).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+    [partyFields],
+  );
+  /** party_id → (field_id → value_text) */
+  const cfValueIndex = useMemo(() => {
+    const m = new Map<number, Map<number, string>>();
+    for (const r of partyFieldValues) {
+      let inner = m.get(r.entity_id);
+      if (!inner) { inner = new Map(); m.set(r.entity_id, inner); }
+      inner.set(r.field_id, r.value_text);
+    }
+    return m;
+  }, [partyFieldValues]);
 
   // 「类别」下拉候选 = 现有品种的 category 去重（每个选项都筛得到行，不列字典里没被任何品种用的空类）。
   // 与「品种」是父级 / 叶子的关系：先按类别收窄，再按品种定位。
@@ -260,8 +281,19 @@ export function OrdersPage() {
         </div>
       ),
     };
-    return [...slots.filter((s) => !s.opt || show[s.opt]).map((s) => s.col), actionColumn];
-  }, [show, summary, navigate]);
+    const cfCols: Column<OrderRow>[] = activePartyFields
+      .filter((f) => showCf[f.id])
+      .map((f) => ({
+        key: `cf-${f.id}`,
+        header: f.label,
+        cell: (r) => {
+          const text = formatCustomFieldValue(f, cfValueIndex.get(r.party_id)?.get(f.id));
+          return <span className="block max-w-[10rem] truncate">{text === "" ? "—" : text}</span>;
+        },
+        sortValue: (r) => formatCustomFieldValue(f, cfValueIndex.get(r.party_id)?.get(f.id)),
+      }));
+    return [...slots.filter((s) => !s.opt || show[s.opt]).map((s) => s.col), ...cfCols, actionColumn];
+  }, [show, showCf, activePartyFields, cfValueIndex, summary, navigate]);
 
   async function exportCsv() {
     if (rows.length === 0) {
@@ -350,67 +382,60 @@ export function OrdersPage() {
 
       {/* 页面主体就是一张大白卡（PAGE_CARD，与 PageBody 同一常量），卡内不再分块包卡 */}
       <div className={cn(PAGE_CARD, "flex flex-col gap-3")}>
-          <div className="flex flex-wrap items-end gap-2">
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              业务日期
+          <div className="filter-bar flex flex-wrap items-center gap-x-2.5 gap-y-2">
+            <InlineField label="业务日期" className="w-72">
               <DateRangePicker
                 value={{ from: filters.dateFrom ?? "", to: filters.dateTo ?? "" }}
                 onChange={(f, t) => patch({ dateFrom: f, dateTo: t })}
-                className="w-72"
+                className={bareControl}
               />
-            </Label>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              状态
+            </InlineField>
+            <InlineField label="状态" className="w-40">
               <Choose
                 aria-label="状态"
-                className="w-28"
+                className={bareControl}
                 value={filters.status ?? "all"}
                 onChange={(v) => patch({ status: v as OrderStatus | "all" })}
                 options={[{ value: "all", label: "全部" }, ...(Object.keys(ORDER_STATUS) as OrderStatus[]).map((k) => ({ value: k, label: ORDER_STATUS[k].label }))]}
               />
-            </Label>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              品种
+            </InlineField>
+            <InlineField label="品种" className="w-40">
               <Choose
                 aria-label="品种"
-                className="w-28"
+                className={bareControl}
                 value={filters.varietyId === "all" || filters.varietyId == null ? ALL : String(filters.varietyId)}
                 onChange={(v) => patch({ varietyId: v === ALL ? "all" : Number(v) })}
                 options={[{ value: ALL, label: "全部" }, ...varieties.map((v) => ({ value: String(v.id), label: v.name }))]}
               />
-            </Label>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              类别
+            </InlineField>
+            <InlineField label="类别" className="w-40">
               <Choose
                 aria-label="类别"
-                className="w-28"
+                className={bareControl}
                 value={filters.category ?? "all"}
                 onChange={(v) => patch({ category: v as string })}
                 options={[{ value: "all", label: "全部" }, ...categories.map((c) => ({ value: c, label: c }))]}
               />
-            </Label>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              付款
+            </InlineField>
+            <InlineField label="付款" className="w-40">
               <Choose
                 aria-label="付款状态"
-                className="w-28"
+                className={bareControl}
                 value={filters.paymentStatus ?? "all"}
                 onChange={(v) => patch({ paymentStatus: v as PaymentStatus | "all" })}
                 options={[{ value: "all", label: "全部" }, ...(Object.keys(PAYMENT_STATUS) as PaymentStatus[]).map((k) => ({ value: k, label: PAYMENT_STATUS[k].label }))]}
               />
-            </Label>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              称重来源
+            </InlineField>
+            <InlineField label="称重来源" className="w-44">
               <Choose
                 aria-label="称重来源"
-                className="w-28"
+                className={bareControl}
                 value={filters.weightSource ?? "all"}
                 onChange={(v) => patch({ weightSource: v as WeightSource | "all" })}
                 options={[{ value: "all", label: "全部" }, ...(Object.keys(WEIGHT_SOURCE) as WeightSource[]).map((k) => ({ value: k, label: WEIGHT_SOURCE[k].label }))]}
               />
-            </Label>
-            <Label className="flex min-w-[14rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
-              关键字
+            </InlineField>
+            <InlineField label="关键字" className="min-w-[16rem] flex-1">
               <Input
                 value={kw}
                 onChange={(e) => setKw(e.target.value)}
@@ -418,9 +443,9 @@ export function OrdersPage() {
                   if (e.key === "Enter") applyKeyword();
                 }}
                 placeholder="单号 / 姓名 / 证号后 4 位 / 车牌，回车查询"
-                className="h-8 text-sm"
+                className={cn(bareControl, "text-sm")}
               />
-            </Label>
+            </InlineField>
             <Button size="sm" onClick={applyKeyword}>
               <SearchIcon />
               查询
@@ -451,6 +476,15 @@ export function OrdersPage() {
                       onCheckedChange={(v) => setShow((s) => ({ ...s, [k]: v === true }))}
                     >
                       {OPTIONAL_LABEL[k]}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                  {activePartyFields.map((f) => (
+                    <DropdownMenuCheckboxItem
+                      key={`cf-${f.id}`}
+                      checked={showCf[f.id] === true}
+                      onCheckedChange={(v) => setShowCf((s) => ({ ...s, [f.id]: v === true }))}
+                    >
+                      {f.label}
                     </DropdownMenuCheckboxItem>
                   ))}
                 </DropdownMenuGroup>

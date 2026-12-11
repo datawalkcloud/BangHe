@@ -363,6 +363,47 @@ textarea[data-slot="textarea"],
   color: var(--foreground);
 }
 
+/* 搜索筛选条的控件统一 32px：Choose 默认 36px、Input 默认 36px（部分调用点自带 h-8）、
+   Button sm / 日期选择器本来就是 32px。只收口筛选条这一层，不改普通表单的 36px 口径，
+   免得为了对齐搜索框把弹窗里的大字段一起压小。写在层外，压过组件自带的高度工具类。 */
+.filter-bar :is(
+  input[data-slot="input"],
+  button[data-slot="select-trigger"],
+  button[data-slot="popover-trigger"],
+  button[data-slot="button"],
+  div[data-slot="input-group"]
+) {
+  height: 2rem;
+}
+
+/* 「标签内联」字段（InlineField）：外壳已经画了边框，内层控件自带的边框 / 背景 / 聚焦环一律
+   抹掉，避免叠成两层框。这条对所有 .filter-field 生效（筛选条、制单表单都用），写在这里
+   （不靠 tailwind class 合并）保证压过组件自带的 border-input、bg-input/30、ring。 */
+.filter-field :is(
+  input[data-slot="input"],
+  textarea[data-slot="textarea"],
+  button[data-slot="select-trigger"],
+  button[data-slot="popover-trigger"],
+  div[data-slot="input-group"]
+) {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding-inline: 0;
+  min-height: 0;
+}
+
+/* 筛选条里控件被上面那条 `.filter-bar` 钉成 2rem，比外壳内容区（2rem 减上下边框）还高、会顶出
+   外壳。这里再把它撑满外壳内容区，只作用于筛选条，制单表单的控件用自身自然高度。 */
+.filter-bar .filter-field :is(
+  input[data-slot="input"],
+  button[data-slot="select-trigger"],
+  button[data-slot="popover-trigger"],
+  div[data-slot="input-group"]
+) {
+  height: 100%;
+}
+
 /* ============================================================ 输入框占位符（05 §6.4） */
 
 /* 占位符单独一个令牌，不复用 --muted-foreground。muted-foreground 同时承担字段标签、

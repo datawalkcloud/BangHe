@@ -23,12 +23,12 @@ import { ALL, Choose } from "@/components/business/Choose";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { PaymentStatusBadge, ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
+import { InlineField, bareControl } from "@/components/business/InlineField";
 import { detailColumn } from "@/components/business/quickDetail";
 import { BatchPayDialog } from "@/components/settlement/BatchPayDialog";
 import { StatCard, StatCardGrid } from "@/components/business/StatCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 
 /** 结算单的付款状态不含 not_required，所以这里不用 PaymentStatus 全集 */
 type SettlePayStatus = "unpaid" | "partial" | "paid";
@@ -235,12 +235,11 @@ export function SettlementsPage() {
             </CallOut>
           )}
 
-          <div className="flex flex-wrap items-end gap-2">
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              付款状态
+          <div className="filter-bar flex flex-wrap items-center gap-x-2.5 gap-y-2">
+            <InlineField label="付款状态" className="w-44">
               <Choose
                 aria-label="付款状态"
-                className="w-32"
+                className={bareControl}
                 value={status === "all" ? ALL : status}
                 onChange={(v) => setStatus(v === ALL ? "all" : (v as SettlePayStatus))}
                 options={[
@@ -248,9 +247,8 @@ export function SettlementsPage() {
                   ...(Object.keys(PAYMENT_STATUS) as SettlePayStatus[]).map((k) => ({ value: k, label: PAYMENT_STATUS[k].label })),
                 ]}
               />
-            </Label>
-            <Label className="flex min-w-[16rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
-              关键字
+            </InlineField>
+            <InlineField label="关键字" className="min-w-[18rem] flex-1">
               <Input
                 value={kw}
                 onChange={(e) => setKw(e.target.value)}
@@ -258,9 +256,9 @@ export function SettlementsPage() {
                   if (e.key === "Enter") applyKeyword();
                 }}
                 placeholder="结算单号 / 售粮人，回车查询"
-                className="h-8 text-sm"
+                className={bareControl}
               />
-            </Label>
+            </InlineField>
             <Button size="sm" onClick={applyKeyword}>
               查询
             </Button>
