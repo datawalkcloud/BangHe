@@ -40,6 +40,7 @@ import { IdCardText } from "@/components/business/IdCardText";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { OrderStatusBadge, ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, InfoGrid, PageHeader, SectionBar, SectionTitle } from "@/components/business/layout";
+import { BasicsSection } from "@/components/business/BasicsSection";
 import { ThemeSettingsPanel } from "@/components/business/ThemeSettingsPanel";
 import { WindowBehaviorPanel } from "@/components/business/WindowBehaviorPanel";
 import { SoftKeyboardPanel } from "@/components/business/SoftKeyboardPanel";
@@ -60,7 +61,7 @@ import {
 import { cn } from "cn";
 import { digitKeys, KeypadInput, type KeypadKey } from "@/components/ui/keypad";
 
-export type SystemSection = "users" | "staff" | "audit" | "backup" | "shift" | "window" | "appearance" | "templates";
+export type SystemSection = "users" | "staff" | "audit" | "backup" | "shift" | "window" | "appearance" | "basics" | "templates";
 
 const SECTIONS: { key: SystemSection; label: string; desc: string }[] = [
   { key: "users", label: "登录与权限", desc: "当前操作员与岗位可见范围" },
@@ -70,6 +71,7 @@ const SECTIONS: { key: SystemSection; label: string; desc: string }[] = [
   { key: "shift", label: "日结交班", desc: "封账前的挂起清单" },
   { key: "window", label: "窗口", desc: "关闭主窗口是退出还是藏进托盘，只影响本机" },
   { key: "appearance", label: "外观与主题", desc: "显示模式与色板，只影响本机" },
+  { key: "basics", label: "基础设置", desc: "给各类档案加自己的栏（自定义字段），按对象分" },
   { key: "templates", label: "打印模板", desc: "按纸张分存的票据版式与可打印字段" },
 ];
 
@@ -113,6 +115,7 @@ export function SystemPage({ section }: { section: SystemSection }) {
           </div>
         )}
         {section === "appearance" && <ThemeSettingsPanel />}
+        {section === "basics" && <BasicsSection />}
         {section === "templates" && <ReceiptTemplateEditor />}
       </div>
     </div>

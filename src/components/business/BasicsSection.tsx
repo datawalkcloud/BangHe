@@ -1,7 +1,12 @@
 /**
- * 自定义字段（03 §9.31 / §9.32，迁移 0043/0044 建表、0045 泛化成按对象分）。
+ * 「系统设置 › 基础设置」这一节：自定义字段（03 §9.31 / §9.32，迁移 0043/0044 建表、
+ * 0045 泛化成按对象分）。
  *
- * 左侧按**对象**分（照云效「项目 / 工作项」那层结构），右侧是所选对象的字段表。
+ * 放在系统设置里而不是单独一页、也不挂在「基础档案」的 tab 下：它改的是**数据结构**
+ * （哪些栏存在），与登录权限、打印模板同类，都是站长配的站点行为；而「基础档案」那几页
+ * 改的是数据内容（品种、仓房、价目）。
+ *
+ * 节内左侧按**对象**分（照云效「项目 / 工作项」那层结构），右侧是所选对象的字段表。
  * 本轮只有「农户单位」接通：其余对象在 `masters.rs::CUSTOM_FIELD_ENTITIES` 里 `enabled=false`，
  * 这里灰显不可点。之所以宁可列出来也不藏起来——现场一看就明白"这套机制是按对象设计的"，
  * 而不是一个只给农户用的孤立开关；但灰显项一律不给写入口，否则就做出
@@ -24,7 +29,7 @@ import { Choose } from "@/components/business/Choose";
 import { DecimalField } from "@/components/business/NumField";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { ToneBadge } from "@/components/business/badges";
-import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
+import { CallOut, EmptyState } from "@/components/business/layout";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -83,7 +88,7 @@ function fieldForm(f?: CustomField): CustomFieldForm {
 const hasUnit = (t: CustomFieldType) => t === "number";
 const hasDict = (t: CustomFieldType) => t === "select";
 
-export function CustomFieldsPage() {
+export function BasicsSection() {
   const { data: entities = [] } = useCustomFieldEntities();
   const [entity, setEntity] = useState<CustomFieldEntity>("party");
   const active = entities.find((e) => e.code === entity) ?? { code: entity, label: "农户单位", scope_hint: "", enabled: true };
@@ -284,34 +289,36 @@ export function CustomFieldsPage() {
   const pendingUsed = pendingDelete ? (usedBy.get(pendingDelete.id)?.size ?? 0) : 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader
-        title="自定义字段"
-        description="给各类档案加自己的栏。停用只是从表单里拿掉，已填的值照旧保留、可导出；删除会连带清掉这些格。"
-        actions={
-          <>
-            <Input
-              value={kwInput}
-              onChange={(e) => {
-                setKwInput(e.target.value);
-                // 清空输入即清空查询：留着上一次的词会让"全清掉了列表却没变"变成一次误判
-                if (e.target.value === "") setKw("");
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") setKw(kwInput);
-              }}
-              placeholder="输入字段名称，回车查询"
-              aria-label="搜索字段"
-              className="h-8 w-64 text-sm"
-            />
-            <Button size="sm" disabled={!editable || !active.enabled} onClick={() => setForm(fieldForm())}>
-              {editable ? <PlusIcon /> : <LockIcon />}
-              新建
-            </Button>
-          </>
-        }
-      />
-      <div className="flex min-h-0 flex-1">
+    <div className="flex flex-col gap-3">
+      {/*
+        这一节嵌在「系统设置 › 基础设置」里，页头与 tab 条由 SystemPage 出，这里只给
+        本节自己的说明与工具条。搜索框与「新建」放在这一行的右侧——新建不能只藏在空态里：
+        站长加完一根还想加第二根时，空态已经不见了，入口不能跟着一起消失。
+      */}
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+          给各类档案加自己的栏。停用只是从表单里拿掉，已填的值照旧保留、可导出；删除会连带清掉这些格。
+        </p>
+        <Input
+          value={kwInput}
+          onChange={(e) => {
+            setKwInput(e.target.value);
+            // 清空输入即清空查询：留着上一次的词会让"全清掉了列表却没变"变成一次误判
+            if (e.target.value === "") setKw("");
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") setKw(kwInput);
+          }}
+          placeholder="输入字段名称，回车查询"
+          aria-label="搜索字段"
+          className="h-8 w-64 text-sm"
+        />
+        <Button size="sm" disabled={!editable || !active.enabled} onClick={() => setForm(fieldForm())}>
+          {editable ? <PlusIcon /> : <LockIcon />}
+          新建
+        </Button>
+      </div>
+      <div className="flex min-h-0">
         {/*
           左侧对象列表（照云效「项目 / 工作项」那层）。用原生 button + aria-current 而不是
           路由链接：对象只是本页的一个筛选维度，切换不该产生历史记录、也不该改 URL——
@@ -348,7 +355,7 @@ export function CustomFieldsPage() {
           </ul>
         </nav>
 
-        <div className={cn(PAGE_CARD, "flex min-w-0 flex-1 flex-col gap-3")}>
+        <div className="flex min-w-0 flex-1 flex-col gap-3 pl-3">
           {!active.enabled ? (
             <CallOut tone="neutral" title={`「${active.label}」还不能加自定义字段`}>
               这个对象的表单与导出还没接上字段值，先列在这里是为了说明这套机制按对象分。接通要同时改后端写入/读取与界面，
