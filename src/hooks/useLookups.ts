@@ -165,11 +165,19 @@ export function useCustomFieldValueRows(entity: CustomFieldEntity) {
 }
 
 /**
- * 某张档案当前该渲哪些自定义字段（启用 + 适用于该身份，按 sort_order）。
- * 判据本身在 `lib/custom-fields`，这里只负责接缓存——详情页/列表/CSV/小票都走那一份，不另写一遍。
+ * 某个对象行当前该渲哪些自定义字段（启用 + 适用于该范围，按 sort_order）。
+ * 判据本身在 `lib/custom-fields`，这里只负责接缓存——建档表单、品种表单、详情、列表、CSV、
+ * 小票都走那一份，不另写一遍。
+ *
+ * `scope` 对 `party` 是身份、对 `grain_variety` 是品种分类；该对象没有子集维度时传 null。
  */
-export function useVisibleCustomFields(partyType: PartyType | null | undefined) {
-  const { data = [], ...rest } = useCustomFields("party");
-  const fields = useMemo(() => visibleCustomFields(data, "party", partyType), [data, partyType]);
+export function useVisibleFields(entity: CustomFieldEntity, scope: string | null | undefined) {
+  const { data = [], ...rest } = useCustomFields(entity);
+  const fields = useMemo(() => visibleCustomFields(data, entity, scope), [data, entity, scope]);
   return { fields, ...rest };
+}
+
+/** 农户档案的便捷包装：少写一处字面量，也少一处把 entity 传错的机会 */
+export function useVisibleCustomFields(partyType: PartyType | null | undefined) {
+  return useVisibleFields("party", partyType);
 }
