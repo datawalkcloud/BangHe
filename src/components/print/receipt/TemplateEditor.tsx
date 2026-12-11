@@ -36,10 +36,11 @@ import { defaultTemplate, normalizeTemplate, presetsFor, uid } from "./defaults"
 import { newerFactoryLayoutFor, refreshHintKey } from "./preset-refresh";
 import { canMoveGridRow, editGrid, gridCellNeighbors, placeGridCells, type GridOperation, type GridPosition } from "./grid-layout";
 import { fingerprint, matchPreset } from "./preset-match";
-import { MAX_CONTENT_CHARS, MAX_TEMPLATE_JSON_BYTES, parseTemplateJson, serializeTemplateJson, unavailableTemplateBindings } from "./template-json";
+import { MAX_CONTENT_CHARS, MAX_TEMPLATE_JSON_BYTES, parseTemplateJson, serializeTemplateJson, staleArchivedBindings, unavailableTemplateBindings } from "./template-json";
 import { receiptLines } from "./escpos";
 import { printJob } from "../printPage";
-import { SCENARIOS } from "./scenarios";
+import { SCENARIOS, partyFieldsInScope, withPartyFields } from "./scenarios";
+import { usePartyFields } from "@/hooks/useLookups";
 import { PaperFrame, ReceiptDocument } from "./render";
 import { measureQr } from "./QrGraphic";
 import { measureCode128 } from "./code128";
@@ -47,7 +48,7 @@ import { CODE_SCALE_DOTS, CODE_SCALE_LABEL, type CodeScale, dotsToMm, printableD
 import { contentBoxMm, DOT241_DIVISIONS, effectivePaperSpec, parseDot241Division, PAPER_SPEC, toMarginOverride } from "./paper";
 import { activePaper, supportedPapers } from "./silent";
 import { effectiveTemplate, useReceiptStore } from "./store";
-import type { BlockKind, CodeStyle, GridCell, ReceiptContext, ReceiptFont, ReceiptScenario, ReceiptSection, ReceiptTemplate } from "./types";
+import type { BlockKind, CodeStyle, GridCell, ReceiptContext, ReceiptFont, ReceiptScenario, ReceiptSection, ReceiptTemplate, ScenarioSpec } from "./types";
 import { BLOCK_LABEL, CODE_STYLE_LABEL, FONT_LABEL } from "./types";
 import { displaySegments, insertMention, mapCaret, mentionAt, parseDisplay, primaryBinding, segmentDisplay, segmentsToDisplay, suspiciousParts, toDisplay, type ContentSegment } from "./content";
 
@@ -91,6 +92,24 @@ const SCENARIO_LIST = (Object.values(SCENARIOS) as { id: ReceiptScenario; label:
   (s) => s.id !== "outbound_order",
 );
 
+/**
+ * 编辑器用的「这一票能选哪些数据」目录 = 场景固定字段 + 站长自建的档案字段（03 §9.31）。
+ *
+ * 并进而不是替换：档案字段用的是 `cf:<id>` 这种带冒号的键，与场景目录里既有的键天然不重名，
+ * 所以直接接在后面即可，取值仍走同一套 `{{字段}}` 解析——三条渲染路（预览 DOM / 静默 PDF /
+ * 热敏 ESC/POS）本来就认它，不必为档案字段另开一条通道。
+ *
+ * 只有磅单这类带档案上下文的场景才并（见 `PARTY_FIELD_SCENARIOS`）：其余票的打印入口压根没取
+ * 档案，列进目录就等于让人选一个纸上必定印「—」的格子。
+ */
+function useCatalogSpec(scenario: ReceiptScenario): ScenarioSpec {
+  const { data } = usePartyFields();
+  return useMemo(
+    () => withPartyFields(SCENARIOS[scenario], partyFieldsInScope(scenario) ? data : undefined),
+    [scenario, data],
+  );
+}
+
 export function ReceiptTemplateEditor() {
   const canEdit = useSession((s) => s.can("setting.write"));
   const save = useReceiptStore((s) => s.saveTemplate);
@@ -129,7 +148,7 @@ export function ReceiptTemplateEditor() {
   const papers = useMemo(() => supportedPapers(devices), [devices]);
 
   const [scenario, setScenario] = useState<ReceiptScenario>("weigh_order");
-  const spec = SCENARIOS[scenario];
+  const spec = useCatalogSpec(scenario);
   /** 站长在纸张标签页上手动切过的那一档；没手动切过就跟随打印机 */
   const [pickedPaper, setPickedPaper] = useState<PaperKind | null>(null);
   // 当前编辑的纸型：手动切的 > 台账那台机选的纸 > 该场景出厂那张纸（没配机器时）
@@ -164,6 +183,19 @@ export function ReceiptTemplateEditor() {
   const freshLayout = useMemo(() => newerFactoryLayoutFor(draft), [draft]);
   const [refreshDismissals, setRefreshDismissals] = useState<string[]>(readRefreshDismissals);
   const showRefreshHint = !!freshLayout && !refreshDismissals.includes(refreshHintKey(freshLayout));
+  /** 字典本体：子组件走 `useCatalogSpec` 各自取，这里只要一份用于算「已删除的引用」 */
+  const { data: partyFieldDict } = usePartyFields();
+  /**
+   * 这张模板还在引用哪些已被删除的档案字段（03 §9.31）。
+   *
+   * 只在磅单这类带档案字段的场景上算——别的场景目录里根本不会出现 `cf:` 绑定，
+   * 真出现说明这是从别处导进来的模板，那一头由「本机无法识别的字段」那条 toast 报过。
+   * 出票侧那几行已经不印了（`render.tsx::kvClusters`），这里只负责把位置说清楚、点得过去。
+   */
+  const staleArchived = useMemo(
+    () => (partyFieldsInScope(draft.scenario) ? staleArchivedBindings(draft, partyFieldDict ?? []) : []),
+    [draft, partyFieldDict],
+  );
   /**
    * 预设下拉显示哪一项，看的是**当前草稿撞上了哪一份预设**，不是"上次点了什么"。
    *
@@ -206,7 +238,8 @@ export function ReceiptTemplateEditor() {
     setSelection({ sectionId: BASE_SETTINGS });
     propertiesRef.current?.scrollTo({ top: 0 });
     previewRef.current?.scrollTo({ top: 0, left: 0 });
-    const missing = unavailableTemplateBindings(template);
+    // 档案字段按本机字典判存在与否，否则同站自己导回自己的模板会被报一堆「无法识别」
+    const missing = unavailableTemplateBindings(template, (partyFieldDict ?? []).map((f) => f.id));
     if (missing.length) {
       toast.warning("模板里有本机无法识别的字段", {
         description: missing.slice(0, 6).join("、") + (missing.length > 6 ? `等 ${missing.length} 项` : ""),
@@ -725,6 +758,39 @@ export function ReceiptTemplateEditor() {
                     </Button>
                   </div>
                 )}
+                {/*
+                  模板还指着已删除的档案字段（03 §9.31）。出票时那几行已经整个不印了，
+                  纸面上不会留 `cf:12` 那种残渣；但站长得知道是哪几块在引用、点了能跳过去改。
+                  不自动清绑定：格子里写的是「{{cf:12}} 亩」，替他一删就剩个孤零零的「亩」，
+                  那是拿别人调好的版式赌一个提示按钮。
+                */}
+                {staleArchived.length > 0 && (
+                  <div className="flex flex-col gap-1.5 rounded-md border border-warning/40 bg-warning-bg px-2.5 py-2 text-xs">
+                    <span>
+                      这张票版上有 <span className="tnum font-medium">{staleArchived.length}</span> 处还在引用已删除的档案字段，
+                      打印时那些行会自动空掉。到对应块里把它们换成别的字段或删掉那一格。
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {staleArchived.map((s) => {
+                        const sec = draft.sections.find((x) => x.id === s.sectionId);
+                        const where = sec ? `${BLOCK_LABEL[sec.kind]}${sec.title ? `「${sec.title}」` : ""}` : "未知块";
+                        return (
+                          <Button
+                            key={s.sectionId}
+                            size="xs"
+                            variant="outline"
+                            onClick={() => {
+                              setSelection({ sectionId: s.sectionId });
+                              revealOnPaper(s.sectionId);
+                            }}
+                          >
+                            {where} · {s.ids.length} 个
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 {presets.length > 1 && (
                   <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                     载入版式预设
@@ -980,7 +1046,7 @@ function SectionEditor({
   onMove: (d: -1 | 1) => void;
   onRemove: () => void;
 }) {
-  const spec = SCENARIOS[scenario];
+  const spec = useCatalogSpec(scenario);
 
   return (
     <section className="space-y-3">
@@ -1069,7 +1135,7 @@ function CodeEditor({
   sample: ReceiptContext;
   onPatch: (p: Partial<ReceiptSection>) => void;
 }) {
-  const spec = SCENARIOS[scenario];
+  const spec = useCatalogSpec(scenario);
   // 本场景里能当载荷用的凭据字段（约定：key 以 _code 结尾的都是"可扫码的定位符"）
   const codeFields = spec.fields.filter((f) => f.key.endsWith("_code"));
   const style: CodeStyle = sec.codeStyle ?? "qr";
@@ -1658,7 +1724,7 @@ function KvPicker({
   scenario: ReceiptScenario;
   onPatch: (p: Partial<ReceiptSection>) => void;
 }) {
-  const spec = SCENARIOS[scenario];
+  const spec = useCatalogSpec(scenario);
   const selected = sec.fields ?? [];
   const defOf = (k: string) => spec.fields.find((f) => f.key === k);
 
@@ -1792,7 +1858,7 @@ function GridEditor({
   selected?: GridPosition;
   onSelect: (cell: GridPosition) => void;
 }) {
-  const spec = SCENARIOS[scenario];
+  const spec = useCatalogSpec(scenario);
   const fieldLabel = (k: string) => spec.fields.find((f) => f.key === k)?.label;
   const rows = sec.rows ?? [];
   const at = selected ?? { r: 0, c: 0 };
@@ -2127,7 +2193,7 @@ function TablePicker({
   scenario: ReceiptScenario;
   onPatch: (p: Partial<ReceiptSection>) => void;
 }) {
-  const spec = SCENARIOS[scenario];
+  const spec = useCatalogSpec(scenario);
   const tables = spec.tables ?? [];
   const current = tables.find((t) => t.dataset === sec.dataset) ?? tables[0];
   const cols = sec.columns ?? current?.columns.map((c) => c.key) ?? [];

@@ -3,8 +3,10 @@ import { PAPER_KINDS } from "@/lib/constants";
 import { normalizeTemplate, withFactoryUnits } from "./defaults";
 import { LAYOUT } from "./paper";
 import { SCENARIOS } from "./scenarios";
-import { BLOCK_LABEL, CODE_STYLE_LABEL, FONT_LABEL, type FieldKind, type ReceiptFont, type ReceiptScenario, type ReceiptTemplate } from "./types";
+import { BLOCK_LABEL, CODE_STYLE_LABEL, FONT_LABEL, type FieldKind, type ReceiptFont, type ReceiptScenario, type ReceiptSection, type ReceiptTemplate } from "./types";
 import { bindingsOf, liftLegacyContents } from "./content";
+import { parsePartyFieldId } from "@/lib/party-fields";
+import type { PartyField } from "@/mock/types";
 
 const FORMAT = "banghe.receipt-template";
 /**
@@ -162,9 +164,18 @@ export function serializeTemplateJson(draft: ReceiptTemplate): string {
   return json;
 }
 
-export function unavailableTemplateBindings(template: ReceiptTemplate): string[] {
+/**
+ * 模板里有哪些绑定在本机取不到值。
+ *
+ * `aliveArchivedIds` 是**本机现在的档案字段 id**（03 §9.31）。不传就等于说「本机一个自建字段
+ * 都没有」，于是同一个站点把自己导出的模板再导回来时，`cf:12` 会被报成「本机无法识别的字段」——
+ * 那字段明明就在自己的字典里，只是它不在场景目录的静态清单上。调用方（编辑器导入那条路）
+ * 手上有字典，必须传进来；不传的场景（自检脚本断言固定字段）才图省事省掉它。
+ */
+export function unavailableTemplateBindings(template: ReceiptTemplate, aliveArchivedIds?: readonly number[]): string[] {
   const spec = SCENARIOS[template.scenario];
   const available = new Set(spec.fields.map(({ key }) => key));
+  const alive = new Set(aliveArchivedIds ?? []);
   const missing = new Set<string>();
   for (const section of template.sections) {
     if (section.kind === "table" && section.dataset) {
@@ -180,7 +191,45 @@ export function unavailableTemplateBindings(template: ReceiptTemplate): string[]
     const fields = section.kind === "kv" ? [...(section.fields ?? []), ...Object.values(section.fieldContents ?? {}).flatMap(bindingsOf)]
       : section.kind === "grid" ? section.rows?.flatMap(({ cells }) => cells.flatMap((c) => bindingsOf(c.content))) ?? []
         : [...(section.text ?? "").matchAll(/\{\{(.+?)\}\}/g)].map((match) => match[1].trim());
-    for (const key of fields) if (!available.has(key)) missing.add(key);
+    for (const key of fields) {
+      const id = parsePartyFieldId(key);
+      if (id !== null) {
+        // 档案字段认本机字典，不认场景目录；字典里没有了才算缺（那一行出票时也会整个不印）
+        if (!alive.has(id)) missing.add(key);
+        continue;
+      }
+      if (!available.has(key)) missing.add(key);
+    }
   }
   return [...missing];
+}
+
+/** 一处模板引用了哪些档案字段 id（`cf:<id>`，03 §9.31）：扫 kv 清单、内容串、格子、文本行/码载荷 */
+function archivedBindings(section: ReceiptSection): number[] {
+  const raw: string[] = [];
+  if (section.kind === "kv") {
+    raw.push(...(section.fields ?? []), ...Object.values(section.fieldContents ?? {}).flatMap(bindingsOf));
+  } else if (section.kind === "grid") {
+    raw.push(...(section.rows ?? []).flatMap(({ cells }) => cells.flatMap((c) => bindingsOf(c.content))));
+  } else if (section.kind === "table") {
+    raw.push(...Object.values(section.columnContents ?? {}).flatMap(bindingsOf));
+  } else {
+    // text / qr / sign：只有内容串里的绑定算（sign 那几栏是纯标签，不取数）
+    raw.push(...bindingsOf(section.text));
+  }
+  return [...new Set(raw.map(parsePartyFieldId).filter((x): x is number => x !== null))];
+}
+
+/**
+ * 这张模板还指着哪些**已被删除**的档案字段，按区块列出。
+ *
+ * 出票侧那一行已经整行不印了（`render.tsx::kvClusters`：宁缺毋滥，不能把 `cf:12` 印到客户手上），
+ * 但站长得知道是哪几块在引用、点了才能去改——所以这里只报位置，不替他动版式：
+ * 自动删绑定会把「{{cf:12}} 亩」这种串剩成一个「亩」，那是拿别人的排版赌一个提示按钮。
+ */
+export function staleArchivedBindings(template: ReceiptTemplate, dict: readonly PartyField[]): { sectionId: string; ids: number[] }[] {
+  const alive = new Set(dict.map((f) => f.id));
+  return template.sections
+    .map((section) => ({ sectionId: section.id, ids: archivedBindings(section).filter((id) => !alive.has(id)) }))
+    .filter((x) => x.ids.length > 0);
 }

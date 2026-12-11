@@ -24,6 +24,7 @@ import { measureCode128 } from "./code128";
 import { printableDots, scaleOf } from "./code-size";
 import { BLOCK_LABEL, fontStack, gridValueLines, isValueCell, type CodeStyle, type FieldKind, type ReceiptContext, type ReceiptScenario, type ReceiptSection, type ReceiptTemplate, type ScenarioSpec } from "./types";
 import { fillContent, hasContent, primaryBinding, renderContent } from "./content";
+import { isPartyFieldBinding, readPartyFieldBinding } from "@/lib/party-fields";
 
 interface EditorSelection {
   sectionId?: string;
@@ -174,10 +175,20 @@ export function kvClusters(
   // 内容模板里的 {{字段}} 认本场景字段，与区块正文/二维码同一套解析
   const resolve = (key: string) => asPlainText(spec.resolveField(key, ctx));
   for (const key of fields) {
+    // 档案字段（`cf:<id>`，03 §9.31）的标签出票那一刻按 id 现取：站长改了字段名，
+    // 票面跟着换名，与台账 / 详情 / 列表同一条口径。模板里存死的只有 id。
+    const archived = readPartyFieldBinding(key, ctx);
+    // 取不到档案字段就整行不印，两种情形都要挡：
+    //  · deleted —— 站长了这个字段、模板还指着它。票上留一行「已删除的档案字段 —」比这行
+    //    直接消失更糟，那是要交给客户的东西；站长在模板编辑器里看得到并一键摘掉。
+    //  · off —— 这份上下文压根不带档案字段（其余七种票）。真出现只可能是把磅单模板绑着
+    //    档案字段导给了别的场景，宁可少一行，也不能把 `cf:12` 原样印到纸上。
+    if (isPartyFieldBinding(key) && archived.state !== "ok") continue;
     const def = spec.fields.find((f) => f.key === key);
+    const label = archived.state === "ok" ? archived.field.label : (def?.label ?? key);
     const row = {
       key,
-      label: def?.label ?? key,
+      label,
       kind: def?.kind ?? ("text" as FieldKind),
       value: contentNode(contents?.[key], key, spec.resolveField(key, ctx), resolve),
     };

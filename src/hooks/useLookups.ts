@@ -134,9 +134,20 @@ export function useGradesForVariety(varietyId: number | null | undefined) {
 
 /* ------------------------------------------ 档案自定义字段字典（§9.31 / §9.32） */
 
+/**
+ * 字段字典的查询定义。单独抽出来是为了 `ensureQueryData` 也能用同一份 ——
+ * 出票那一刻必须拿到字典（`cf:<id>` 那一行的名字按 id 现取），手快的人点开详情页就按补打时，
+ * 靠 React 的渲染时序保证不了。两处共用这一份定义，缓存键与取数函数都不会分叉。
+ */
+export const partyFieldsQueryOptions = () => ({
+  queryKey: ["party-fields"],
+  queryFn: () => api.partyFields(),
+  staleTime: 300_000,
+});
+
 /** 字段定义整表（含停用行）：维护页要看得到停用的，档案表单按身份 + is_active 过滤 */
 export function usePartyFields() {
-  return useQuery({ queryKey: ["party-fields"], queryFn: () => api.partyFields(), staleTime: 300_000 });
+  return useQuery(partyFieldsQueryOptions());
 }
 
 /** 列表侧的批量字段值：铺列与按值筛选共用这一份缓存，档案保存后一起失效重取 */

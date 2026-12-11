@@ -24,7 +24,7 @@ import { exportCsvFile } from "@/lib/export-csv";
 import { RANGE_PRESETS, resolveRange } from "@/lib/date-range";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useStation, usePartyFields, usePartyFieldValueRows, useStaffNames } from "@/hooks/useLookups";
-import { formatPartyFieldValueForExport, partyFieldCsvHeader } from "@/lib/party-fields";
+import { formatPartyFieldBareValue, partyFieldCsvHeader } from "@/lib/party-fields";
 import { useSession } from "@/store/session";
 import { ReceiptPrintPreview } from "@/components/print/receipt/ReceiptPrintPreview";
 import { BarList, MiniBars, RatioBar, SplitBar, StatCard, StatCardGrid } from "@/components/business/StatCard";
@@ -342,7 +342,7 @@ function LedgerReport() {
         r.address,
         // 自定义字段列插在住址之后、品种之前：住址与它们同属"这个人是谁"，别把品种那条粮的线索挤散。
         // 值走导出专用口径：数字给裸值（单位已在表头），Excel 里那一列还能求和
-        ...cfFields.map((f) => formatPartyFieldValueForExport(f, valueIndex.get(r.party_id)?.get(f.id))),
+        ...cfFields.map((f) => formatPartyFieldBareValue(f, valueIndex.get(r.party_id)?.get(f.id))),
         r.variety_name,
         r.grade ?? "",
         r.vehicle_no ?? "",

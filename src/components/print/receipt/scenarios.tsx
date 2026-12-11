@@ -35,19 +35,21 @@ import {
 } from "@/lib/format";
 import { encodeOrderCode, encodeTicketCode } from "@/lib/ticket-code";
 import { settlePreview, type SettlePreview } from "@/lib/settle-defaults";
+import { partyFieldBinding, readPartyFieldBinding } from "@/lib/party-fields";
 import { EST_SUFFIX } from "./content";
 import type {
   DailyReport,
   LedgerRow,
   OutboundDetail,
   Party,
+  PartyField,
   PaymentRecord,
   QcReport,
   Settlement,
   Station,
   WeighOrder,
 } from "@/mock/types";
-import type { FieldDef, NameResolver, ReceiptScenario, ScenarioSpec } from "./types";
+import type { FieldDef, NameResolver, ReceiptContext, ReceiptScenario, ScenarioSpec } from "./types";
 
 /* ----------------------------------------------------------------- 样例数据 */
 
@@ -152,9 +154,28 @@ const SAMPLE_PARTY: Party = {
   status: "active",
   created_at: "2026-08-01T09:00:00+08:00",
   photo_attachment_id: null,
-  // 小票模板这一轮不吃自定义字段（03 §9.31 的使用面先落档案四处），样例给空数组占位
-  custom_fields: [],
+  // 演示站长自建的两栏（字典见下面 SAMPLE_PARTY_FIELDS）：编辑器里「档案字段」那一组要有东西可选、
+  // 票面预览也要看得出绑定确实取了值，而不是永远一条「—」
+  custom_fields: [
+    { field_id: 1, value_text: "三桥村集体经济" },
+    // 库里存的是裸值：单位由字段定义的 `unit` 在出票那一刻补上（写「52 亩」会渲成「52 亩 亩」）
+    { field_id: 2, value_text: "52" },
+  ],
 };
+
+/**
+ * 编辑器样例用的字段字典。
+ *
+ * 只给三条、且刻意带上一个已停用的：站长在「可选数据」面板里要能看出「停用不等于消失」，
+ * 而第三条（`是否示范户`）故意不在上面那张档案里填值 —— 预览里那一格印「—」，
+ * 这才是现场最常见的真实形状（字段建了、这户还没填）。
+ */
+const SAMPLE_PARTY_FIELDS: PartyField[] = [
+  { id: 1, label: "所属村集体经济组织", data_type: "select", unit: null, dict_values: ["三桥村集体经济", "石桥村集体经济"], party_types: ["farmer", "large_grower"], required: 0, sort_order: 10, is_active: 1 },
+  { id: 2, label: "种植面积", data_type: "number", unit: "亩", dict_values: [], party_types: ["farmer", "large_grower"], required: 0, sort_order: 20, is_active: 1 },
+  { id: 3, label: "是否示范户", data_type: "bool", unit: null, dict_values: [], party_types: ["farmer"], required: 0, sort_order: 30, is_active: 1 },
+  { id: 4, label: "旧版粮号", data_type: "text", unit: null, dict_values: [], party_types: ["farmer"], required: 0, sort_order: 40, is_active: 0 },
+];
 
 const SAMPLE_QC: QcReport = {
   id: 551,
@@ -344,6 +365,75 @@ const SAMPLE_DAILY: DailyReport = {
 
 function mk(key: string, label: string, group: string, kind: FieldDef["kind"]): FieldDef {
   return { key, label, group, kind };
+}
+
+/* ---------------------------------------------- 档案自定义字段（03 §9.31）接入 */
+
+/** 「可选数据」面板里那一组的组名。与站点字段（售粮人 / 车辆 …）分开，站长一眼看得出这是自己加的那批 */
+export const PARTY_FIELD_GROUP = "档案字段";
+
+/**
+ * 哪些场景可以把档案字段目录化。
+ *
+ * 判据只有一条：**这条打印路径的上下文里带不带 `party`**。磅单的两个人工入口（工作台、
+ * 磅单详情）都取过档案、静默直打也沿用同一个 context，所以带得了；结算凭证 / 付款小票 /
+ * 质检单这些入口压根没取档案，若把字段列进目录，站长选完打出来就是一排「—」——
+ * 屏幕上挑得动、纸上打不出，是最该避免的那类坑。要扩场景先把 `party` / `partyFields`
+ * 带进那个入口，再往这个数组里加一项，别只改目录。
+ */
+export const PARTY_FIELD_SCENARIOS: ReceiptScenario[] = ["weigh_order"];
+
+/**
+ * 把站长字典里的字段折成场景目录的条目，接在 `spec.fields` 后面。
+ *
+ * 含**已停用**的字段：停用的意思是「建档时别再填」，而这张档案上从前填过的值照旧印得出来
+ * （与详情页、导出 CSV 同一条口径）。真从字典里消失（删除）的不在这里，由
+ * `render.tsx::kvClusters` 那一侧整行跳过。
+ *
+ * `kind` 一律给 `text`：这个字段只决定票面那格用不用等宽字体，而档案字段是站长自己建的，
+ * 单位、格式都在内容串里写（`{{cf:12}} 亩`），不该替他把数字栏排成重量栏那种千分位。
+ */
+export function partyFieldDefs(dict: readonly PartyField[] | undefined): FieldDef[] {
+  if (!dict) return [];
+  return dict
+    .slice()
+    .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+    .map((f) => mk(partyFieldBinding(f.id), f.label, PARTY_FIELD_GROUP, "text"));
+}
+
+/** 这个场景要不要把档案字段并进目录 */
+export const partyFieldsInScope = (scenario: ReceiptScenario): boolean => PARTY_FIELD_SCENARIOS.includes(scenario);
+
+/**
+ * 把字典并进某个场景的目录，供编辑器与预览当"这一票能选哪些数据"用。
+ *
+ * 分组顺序追加一条「档案字段」，且只在字典非空时加——没有自建字段的站点，面板上根本不该
+ * 多出这么一组空目录。返回的是新对象，不改 `SCENARIOS` 里那份静态规格（它是模块级共享的，
+ * 改了会串到别的场景与别的字典快照上去）。
+ */
+export function withPartyFields(spec: ScenarioSpec, dict: readonly PartyField[] | undefined): ScenarioSpec {
+  const defs = partyFieldDefs(dict);
+  if (defs.length === 0) return spec;
+  return {
+    ...spec,
+    fields: [...spec.fields, ...defs],
+    groups: spec.groups.includes(PARTY_FIELD_GROUP) ? spec.groups : [...spec.groups, PARTY_FIELD_GROUP],
+  };
+}
+
+/**
+ * 档案字段绑定的取值，接在各场景 `resolveField` 的兜底分支上。
+ *
+ * 三种情形分开：不是 `cf:` 键（交回调用方继续走「—」）、这个场景压根没带字典（同样给「—」，
+ * 但界面上根本不会让人选出这种绑定）、字段还在（给格式化好的值，没填过印「—」）。
+ */
+function resolveArchivedBinding(key: string, ctx: ReceiptContext): string | null {
+  const read = readPartyFieldBinding(key, ctx);
+  if (read.state === "off") return null;
+  // 字段被删了：票上留一行「已删除的档案字段 —」比这一行直接消失更糟，取值给空串，
+  // 于是内容模板里的「整串不印」规则（`content.ts::renderContent` 第 3 条）把它自然吃掉
+  if (read.state === "deleted") return "";
+  return read.text === "" ? "—" : read.text;
 }
 
 function indicatorValue(qc: QcReport | null | undefined, code: string): number | null {
@@ -692,7 +782,7 @@ const WEIGH_SPEC: ScenarioSpec = {
   entry: "工作台过磅完成 / 磅单详情 / 快捷详情",
   fields: WEIGH_FIELDS,
   groups: WEIGH_GROUPS,
-  sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, order: SAMPLE_ORDER, qc: SAMPLE_QC, party: SAMPLE_PARTY, printNumber: 1 }),
+  sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, order: SAMPLE_ORDER, qc: SAMPLE_QC, party: SAMPLE_PARTY, partyFields: SAMPLE_PARTY_FIELDS, printNumber: 1 }),
   resolveField: (key, ctx) => {
     const o = ctx.order;
     if (!o) return "—";
@@ -776,7 +866,9 @@ const WEIGH_SPEC: ScenarioSpec = {
       // 载荷就是本单的单号，一字不加（02 §F1.4 本版契约）：票面那行「单号」与右下角的码是同一串。
       // 金额、扣量、证号照旧不进码——票先打、价后算，金额进码等于允许客户自己改价
       case "ticket_code": return encodeOrderCode(o.order_no);
-      default: return "—";
+      // 站长自建的档案字段（`cf:<id>`，03 §9.31）：磅单是五类票里唯一带档案上下文的，
+      // 所以只有这一场景的目录里会出现它们（见 PARTY_FIELD_SCENARIOS 的说明）
+      default: return resolveArchivedBinding(key, ctx) ?? "—";
     }
   },
 };

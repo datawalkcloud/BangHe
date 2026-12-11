@@ -26,7 +26,7 @@ import {
 import {
   displayablePartyFields,
   formatPartyFieldValue,
-  formatPartyFieldValueForExport,
+  formatPartyFieldBareValue,
   partyFieldCsvHeader,
   partyFieldDisplay,
   visiblePartyFields as libVisible,
@@ -139,10 +139,10 @@ ok("布尔屏显翻成「是」", formatPartyFieldValue(yes, "1") === "是", for
 ok("布尔屏显翻成「否」", formatPartyFieldValue(yes, "0") === "否");
 ok("空值回空串（由调用方决定显示 — 还是留白）", formatPartyFieldValue(yes, "") === "" && formatPartyFieldValue(yes, null) === "");
 ok("数字屏显带单位", formatPartyFieldValue(area, "50") === "50 亩", formatPartyFieldValue(area, "50"));
-ok("CSV 单元格是裸值，单位不进列", formatPartyFieldValueForExport(area, "50") === "50", formatPartyFieldValueForExport(area, "50"));
+ok("CSV 单元格是裸值，单位不进列", formatPartyFieldBareValue(area, "50") === "50", formatPartyFieldBareValue(area, "50"));
 ok("CSV 表头带单位", partyFieldCsvHeader(area) === "种植面积(亩)", partyFieldCsvHeader(area));
 ok("CSV 表头：非数字类型不拼单位", partyFieldCsvHeader(org) === "所属村集体经济组织");
-ok("CSV 里布尔仍写「是」而不是 1", formatPartyFieldValueForExport(yes, "1") === "是");
+ok("CSV 里布尔仍写「是」而不是 1", formatPartyFieldBareValue(yes, "1") === "是");
 
 /* -------------------------------------------------- 详情页该列哪些格 */
 

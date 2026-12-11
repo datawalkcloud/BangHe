@@ -41,7 +41,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ExternalLinkIcon, PrinterIcon, Maximize2Icon, Minimize2Icon, LayoutGridIcon, CheckIcon, PlusIcon, RotateCcwIcon, UserRoundPlusIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 import { api } from "@/lib/api";
-import { useSetting, useStaffNames, useStation, useVarieties, useWarehouses, useSlots, usePrices } from "@/hooks/useLookups";
+import { useSetting, useStaffNames, useStation, usePartyFields, useVarieties, useWarehouses, useSlots, usePrices } from "@/hooks/useLookups";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useScannerCapture } from "@/hooks/useScannerCapture";
 import { useVoiceMasterSwitch } from "@/hooks/useVoicePrompt";
@@ -921,24 +921,31 @@ export function WorkstationPage() {
     queryFn: () => (printOrder?.party_id != null ? api.getParty(printOrder.party_id) : Promise.resolve(null)),
     enabled: printOrder?.party_id != null,
   });
+  /**
+   * 档案字段字典（03 §9.31）：票上 `cf:<id>` 那一行的**名字**出票时按 id 现取，
+   * 所以这份要和 party 一起等到手再出票——没读到就打印，站长自建的那几行会在纸上凭空消失
+   * （`kvClusters` 认「字典没给」为不印，宁可少一行也不印一串 `cf:12` 上去）。
+   * 与上面 `loadingPrintParty` 同一道闸门，不另起一套等待。
+   */
+  const { data: partyFields, isLoading: loadingPartyFields } = usePartyFields();
   const printQc = printOrder?.qc_report_id != null ? printQcRows.find((r) => r.id === printOrder.qc_report_id) ?? null : null;
   /** 只认 print_log 里成功的那几条（补打角标进监管台账，不能由"对话框开合过"决定） */
   const printTimes = (printOrder?.prints ?? []).filter((p) => p.doc_type === "weigh_order" && p.result === "success").length;
 
   /** 直打触发点（净重刚定自动 / F9·按钮手动）：先无预览直打，失败（hook 回 "preview"）才弹预览框兜底 */
   useEffect(() => {
-    if (printSeq === 0 || !printTarget || !station || !printOrder || loadingPrintParty) return;
+    if (printSeq === 0 || !printTarget || !station || !printOrder || loadingPrintParty || loadingPartyFields) return;
     if (printedFor.current === printTarget) return;
     printedFor.current = printTarget;
     void printReceipt({
       scenario: "weigh_order",
       docNo: printTarget,
       isReprint: printTimes > 0,
-      context: { station, names, order: printOrder, qc: printQc, party: printParty ?? null, printNumber: printTimes + 1 },
+      context: { station, names, order: printOrder, qc: printQc, party: printParty ?? null, partyFields, printNumber: printTimes + 1 },
     });
     // 刻意不回头"清零" printSeq：它只表示"出票意图发生过第几次"，重复出票由上面的 `printedFor` 挡。
     // 清一个布尔量回来，反倒会把"目标单号已改、而 station/printOrder 还没就绪"的那一轮一起抹掉。
-  }, [printSeq, printTarget, station, printOrder, printQc, printParty, loadingPrintParty, names, printTimes, printReceipt]);
+  }, [printSeq, printTarget, station, printOrder, printQc, printParty, loadingPrintParty, partyFields, loadingPartyFields, names, printTimes, printReceipt]);
 
   /** 面板本体按 id 收在这儿；凭票与打印进了结算弹窗，制单弹窗开着时「身份与制单」这一格让位 */
   const bodies: Record<PanelId, ReactNode> = {

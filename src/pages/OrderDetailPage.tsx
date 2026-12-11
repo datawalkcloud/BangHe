@@ -26,7 +26,7 @@ import type { WeighRecord } from "@/mock/types";
 import { INDICATORS, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_METHOD, PAYMENT_STATUS, TEST_METHOD, VOID_REASON_MIN } from "@/lib/constants";
 import { dateTime, money, orDash, percent, price as fmtPrice, density, weight, varietyLabel } from "@/lib/format";
 import { awaitingPayment, creditPayGate, unpaidFen } from "@/lib/settle-gate";
-import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots } from "@/hooks/useLookups";
+import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots, partyFieldsQueryOptions } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -396,15 +396,22 @@ export function OrderDetailBody({
   /**
    * 补打：无预览直打，出纸口/纸型全交给设备中心台账（与磅房工作台 F9 同一条路）；
    * 直打失败时 hook 自己弹预览框兜底。
+   *
+   * 字典必须先拿到手再出票：票上「档案字段」那几行（03 §9.31 的 `cf:<id>` 绑定）的名字是
+   * 出票那一刻按 id 现取的，`ensureQueryData` 保证哪怕刚点开页面就按补打也拿得到；
+   * 拿不到时 `kvClusters` 会让那一行整个不印，宁可少一行也不能把 `cf:12` 印到客户手上。
    */
   const reprintWeighOrder = () => {
     if (!station) return;
-    void printReceipt({
-      scenario: "weigh_order",
-      docNo: order.order_no,
-      isReprint: weighPrinted > 0,
-      context: { station, names, order, qc, party: partyDetail ?? null, printNumber: weighPrinted + 1 },
-    });
+    void (async () => {
+      const dict = await queryClient.ensureQueryData(partyFieldsQueryOptions());
+      printReceipt({
+        scenario: "weigh_order",
+        docNo: order.order_no,
+        isReprint: weighPrinted > 0,
+        context: { station, names, order, qc, party: partyDetail ?? null, partyFields: dict, printNumber: weighPrinted + 1 },
+      });
+    })();
   };
   const reprintQcReport = () => {
     if (!station || !qc) return;
