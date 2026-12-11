@@ -63,7 +63,7 @@ import { digitKeys, KeypadInput, type KeypadKey } from "@/components/ui/keypad";
 
 export type SystemSection = "users" | "staff" | "audit" | "backup" | "shift" | "window" | "appearance" | "basics" | "templates";
 
-const SECTIONS: { key: SystemSection; label: string; desc: string }[] = [
+const SECTIONS: { key: SystemSection; label: string; desc?: string }[] = [
   { key: "users", label: "登录与权限", desc: "当前操作员与岗位可见范围" },
   { key: "staff", label: "员工与岗位", desc: "人员档案、岗位权限矩阵（仅站长可改）" },
   { key: "audit", label: "操作审计", desc: "关键动作留痕，迎检必查" },
@@ -71,7 +71,8 @@ const SECTIONS: { key: SystemSection; label: string; desc: string }[] = [
   { key: "shift", label: "日结交班", desc: "封账前的挂起清单" },
   { key: "window", label: "窗口", desc: "关闭主窗口是退出还是藏进托盘，只影响本机" },
   { key: "appearance", label: "外观与主题", desc: "显示模式与色板，只影响本机" },
-  { key: "basics", label: "基础设置", desc: "给各类档案加自己的栏（自定义字段），按对象分" },
+  // 这一节不给 desc：页头那句「基础设置 · …」之前重复了节内已经在说的东西，去掉后只剩标题本身
+  { key: "basics", label: "基础设置" },
   { key: "templates", label: "打印模板", desc: "按纸张分存的票据版式与可打印字段" },
 ];
 
@@ -83,7 +84,7 @@ export function SystemPage({ section }: { section: SystemSection }) {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="系统与审计"
-        description={`${current.label} · ${current.desc}`}
+        description={current.desc ? `${current.label} · ${current.desc}` : current.label}
         tabs={
           <Tabs value={section} className="gap-0">
             <TabsList className="mb-1 h-auto max-w-full flex-wrap justify-start">
