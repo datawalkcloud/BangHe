@@ -36,18 +36,25 @@ import { ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
 import { useQuickDetail } from "@/components/business/quickDetail";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { usePartyColumnsPref } from "@/hooks/usePartyColumnsPref";
+import { usePartyFields, usePartyFieldValueRows } from "@/hooks/useLookups";
+import { formatPartyFieldValue } from "@/lib/party-fields";
 
 export function PartiesPage() {
   const queryClient = useQueryClient();
   const detailOpen = useQuickDetail((s) => s.open);
   const cardError = useDeviceStore((s) => s.reader.idcard.error);
   const lastCard = useDeviceStore((s) => s.reader.idcard.last);
-
+  /** 站长自建的档案字段与已填值（03 §9.31）：列表默认不铺这些列，勾选后才加进来 */
+  const { data: partyFields = [] } = usePartyFields();
+  const { data: fieldValueRows = [] } = usePartyFieldValueRows();
+  const { shown: shownFieldIds, toggle: toggleShownField } = usePartyColumnsPref();
   const [kw, setKw] = useState("");
   const [type, setType] = useState<PartyType | "all">("all");
   const [open, setOpen] = useState(false);
@@ -130,6 +137,27 @@ export function PartiesPage() {
     onError: (e: Error) => toast.error(`删除失败：${e.message}`),
   });
 
+  /**
+   * `party_id → field_id → 值`。值本身已经随 `listParties` 带在每行上（`p.custom_fields`），
+   * 这里只是把勾选的那几列转成可索引的形状——档案量级下重算一次比每格 find 一趟划算。
+   */
+  const valueIndex = useMemo(() => {
+    void fieldValueRows; // 值表变动（停用字段被别的档案清过）靠这份缓存的失效信号触发重算
+    const m = new Map<number, Map<number, string>>();
+    for (const p of rows) {
+      const one = new Map<number, string>();
+      for (const v of p.custom_fields ?? []) one.set(v.field_id, v.value_text);
+      m.set(p.id, one);
+    }
+    return m;
+  }, [rows, fieldValueRows]);
+
+  /** 勾中的字段按维护页的 sort_order 排，列顺序与表单里那一屏一致 */
+  const shownFields = useMemo(
+    () => partyFields.filter((f) => shownFieldIds.includes(f.id)).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+    [partyFields, shownFieldIds],
+  );
+
   const columns = useMemo<Column<Party>[]>(
     () => [
       { key: "code", header: "档案编码", cell: (p) => <span className="tnum text-muted-foreground">{p.code}</span>, sortValue: (p) => p.code },
@@ -179,6 +207,17 @@ export function PartiesPage() {
         sortValue: (p) => p.credit_limit_fen,
       },
       { key: "account", header: "结算账户", cell: (p) => <span className="tnum text-xs">{orDash(p.bank_account)}</span> },
+      // 勾选出来的自定义字段列（03 §9.31）。没填的格子显式给「—」而不是空着：
+      // 空着看起来像"这列没数据"，而「—」说的是"这张档案确实没填这一格"
+      ...shownFields.map<Column<Party>>((f) => ({
+        key: `cf-${f.id}`,
+        header: f.label,
+        cell: (p) => {
+          const text = formatPartyFieldValue(f, valueIndex.get(p.id)?.get(f.id));
+          return <span className="block max-w-[12rem] truncate">{text === "" ? "—" : text}</span>;
+        },
+        sortValue: (p) => formatPartyFieldValue(f, valueIndex.get(p.id)?.get(f.id)),
+      })),
       {
         key: "__actions",
         header: "操作",
@@ -226,7 +265,7 @@ export function PartiesPage() {
         ),
       },
     ],
-    [detailOpen],
+    [detailOpen, shownFields, valueIndex],
   );
 
   return (
@@ -296,6 +335,33 @@ export function PartiesPage() {
               清空条件
             </Button>
           </div>
+
+          {/*
+            把哪些自定义字段铺成列（03 §9.31）。默认一列都不加：这张表本来已经十列，
+            没人勾之前就把它撑宽是添乱。选择记在人自己的界面偏好里（与工作台布局同一条路子），
+            磅员勾村组、出纳勾面积，互不干扰。
+          */}
+          {partyFields.some((f) => f.is_active === 1) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+              <span className="shrink-0">列表显示字段</span>
+              {partyFields
+                .filter((f) => f.is_active === 1)
+                .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+                .map((f) => (
+                  <Label key={f.id} className="flex items-center gap-1.5 font-normal">
+                    <Checkbox
+                      checked={shownFieldIds.includes(f.id)}
+                      onCheckedChange={() => toggleShownField(f.id)}
+                      aria-label={`列表显示「${f.label}」`}
+                    />
+                    {f.label}
+                  </Label>
+                ))}
+              <span className="text-[11px]">
+                关键字那一格也能按这些字段的值找人
+              </span>
+            </div>
+          )}
 
           <DataTable
             columns={columns}

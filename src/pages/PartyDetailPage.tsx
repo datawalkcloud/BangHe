@@ -19,7 +19,8 @@ import type { OrderRow } from "@/mock/api";
 import { PARTY_TYPE } from "@/lib/constants";
 import { maskIdCard, money, orDash, shiftDay, todayISO, weight, varietyLabel } from "@/lib/format";
 import { tareMean01kg as tareMeanOf, tareOverTolerance } from "@/lib/tare-ref";
-import { useSetting } from "@/hooks/useLookups";
+import { usePartyFields, useSetting } from "@/hooks/useLookups";
+import { partyFieldDisplay } from "@/lib/party-fields";
 import type { IdCardResult } from "@/store/device";
 import { backfillPartyPhotoFromCard } from "@/lib/party-photo";
 import { upgradeVerifiedFromCard } from "@/lib/party-verify";
@@ -67,6 +68,8 @@ export function PartyDetailBody({
    */
   const [scanOpen, setScanOpen] = useState(false);
   const tolerancePct = useSetting("tare_tolerance_pct").num / 100;
+  /** 字段定义整表（含停用行）：详情页要能把档案上留着的旧值也念出名字 */
+  const { data: partyFields = [] } = usePartyFields();
 
   const { data: detail, isLoading } = useQuery({
     queryKey: ["party", partyId],
@@ -326,6 +329,17 @@ export function PartyDetailBody({
                     { label: "默认仓房", value: detail.default_warehouse_id == null ? "未预设" : `#${detail.default_warehouse_id}` },
                     { label: "默认货位", value: detail.default_slot_id == null ? "未预设" : `#${detail.default_slot_id}` },
                     { label: "备注", value: orDash(detail.remark), span: 2 },
+                    /*
+                     * 站长自建的档案字段（03 §9.31）。只列**填过值**的那些，含已停用字段的旧值
+                     * ——停用只是不再出现在编辑表单里，不代表这张档案上那格该凭空消失（迎检要看得境）。
+                     * 一格都没有时整段不出现，不留一个空标题。
+                     */
+                    ...partyFieldDisplay(partyFields, detail.custom_fields ?? []).map(({ field, text }) => ({
+                      label: field.label,
+                      value: text,
+                      // 长文本（多行/下拉里现填的）给整行，免得挤成两列看不全
+                      span: text.length > 12 ? 2 : 1,
+                    })),
                   ]}
                 />
               </div>

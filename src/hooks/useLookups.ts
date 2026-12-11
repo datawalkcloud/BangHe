@@ -7,7 +7,8 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import type { QuickOptionKind } from "@/lib/constants";
+import { visiblePartyFields } from "@/lib/party-fields";
+import type { PartyType, QuickOptionKind } from "@/lib/constants";
 
 export function useStaff() {
   return useQuery({ queryKey: ["staff"], queryFn: () => api.staff(), staleTime: 300_000 });
@@ -82,7 +83,6 @@ export function useQuickOptions(kind: QuickOptionKind) {
 }
 
 /* ------------------------------------------------------ 品种分类字典（§9.30） */
-
 /** 两级分类的父级整表（软删行不出现）；分类下拉、档案分区、报表分组共用同一份缓存 */
 export function useVarietyCategories() {
   return useQuery({ queryKey: ["variety-categories"], queryFn: () => api.varietyCategories(), staleTime: 300_000 });
@@ -130,4 +130,26 @@ export function useGradesForVariety(varietyId: number | null | undefined) {
     [data],
   );
   return { options, names: options.map((o) => o.value), ...rest };
+}
+
+/* ------------------------------------------ 档案自定义字段字典（§9.31 / §9.32） */
+
+/** 字段定义整表（含停用行）：维护页要看得到停用的，档案表单按身份 + is_active 过滤 */
+export function usePartyFields() {
+  return useQuery({ queryKey: ["party-fields"], queryFn: () => api.partyFields(), staleTime: 300_000 });
+}
+
+/** 列表侧的批量字段值：铺列与按值筛选共用这一份缓存，档案保存后一起失效重取 */
+export function usePartyFieldValueRows() {
+  return useQuery({ queryKey: ["party-field-values"], queryFn: () => api.partyFieldValueRows(), staleTime: 300_000 });
+}
+
+/**
+ * 某张档案当前该渲哪些自定义字段（启用 + 适用于该身份，按 sort_order）。
+ * 判据本身在 `lib/party-fields`，这里只负责接缓存——详情页/列表/CSV 都走那一份，不另写一遍。
+ */
+export function useVisiblePartyFields(partyType: PartyType | null | undefined) {
+  const { data = [], ...rest } = usePartyFields();
+  const fields = useMemo(() => visiblePartyFields(data, partyType), [data, partyType]);
+  return { fields, ...rest };
 }

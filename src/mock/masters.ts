@@ -7,6 +7,8 @@ import type {
   DeviceConfig,
   GrainVariety,
   Party,
+  PartyField,
+  PartyFieldValue,
   PriceList,
   QuickOption,
   Station,
@@ -27,6 +29,7 @@ import {
   VOID_REASONS,
 } from "@/lib/constants";
 import { demoSettings } from "@/lib/settings-catalog";
+import { visiblePartyFields as libVisiblePartyFields } from "@/lib/party-fields";
 import { captureAlign } from "@/lib/scale-align";
 import { addDays, atTime, dateKey, makeIdCard, makePlate, mulberry32, pad, todayBase } from "./rng";
 
@@ -325,6 +328,9 @@ export const parties: Party[] = [];
         // 人像选填：自然人多走"刷证建档"，卡面照片当时就带进来了；单位是手工建的，本来就没照片
         photo_attachment_id:
           plan.type === "farmer" || plan.type === "large_grower" ? (chance(0.62) ? 9000 + seq : null) : null,
+        // 自定义字段与真库同口径地**不预置**：0043 建的是空字典，演示模式也一样从空开始，
+        // 免得浏览器预览里看得到、装到桌面端却发现没有（两边"返回同一份字段"这条不变量）。
+        custom_fields: [],
       });
     }
   }
@@ -462,6 +468,104 @@ function seedQuickOptions(): QuickOption[] {
 }
 
 export const quickOptions: QuickOption[] = seedQuickOptions();
+
+/* ------------------------------------------- 档案自定义字段（03 §9.31 / §9.32） */
+
+/**
+ * 字段定义字典，浏览器预览的常驻小表（桌面端读 `party_field` 表）。
+ *
+ * 与 0043 迁移同口径地**从空表开始**：真库不预置任何字段，演示模式也不凭空多几根，
+ * 否则站长照着预览里的样子去桌面端找那几个字段会找不到。在这里加一条，
+ * 档案表单、详情页、列表列与收购台账 CSV 四处立刻跟着出现。
+ */
+export const partyFields: PartyField[] = [];
+
+/**
+ * 档案值，`party_id → 行` 的堆。库里是 `(party_id, field_id)` 复合主键、清空即删行，
+ * 这里同口径：值为空的行一律不落堆，读侧只见"有值"的格。
+ */
+export const partyFieldValues: { party_id: number; field_id: number; value_text: string }[] = [];
+
+/** 某档的字段值，按 field_id 有序返回（与真库 `party_field_values` 同一排序） */
+export function valuesOfParty(partyId: number): PartyFieldValue[] {
+  return partyFieldValues
+    .filter((v) => v.party_id === partyId)
+    .sort((a, b) => a.field_id - b.field_id)
+    .map((v) => ({ field_id: v.field_id, value_text: v.value_text }));
+}
+
+/** 一格值的长度上限，与真库 `masters::VALUE_MAX_CHARS` 同值 */
+const VALUE_MAX_CHARS = 500;
+
+/**
+ * 按字段定义校验并归一一格值，返回 `null` 表示「这格等于没填」。
+ * 与真库 `masters::normalize_field_value` 同一套判据：只守形状（数字可解析、日期
+ * `YYYY-MM-DD`、布尔只有 `1`/`0`），不守 `select` 的候选集——历史值不能因为站长
+ * 删了某个候选就写不进去，且候选为空时控件本来就退化成可自造项（§9.31）。
+ */
+function normalizeFieldValue(field: PartyField, raw: string): string | null {
+  const v = raw.trim();
+  if (!v) return null;
+  if (v.length > VALUE_MAX_CHARS) {
+    throw new Error(`「${field.label}」最长 ${VALUE_MAX_CHARS} 字，当前 ${v.length} 字`);
+  }
+  if (field.data_type === "number" && !Number.isFinite(Number(v))) {
+    throw new Error(`「${field.label}」要填数字${field.unit ? `（单位：${field.unit}）` : ""}`);
+  }
+  if (field.data_type === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+    throw new Error(`「${field.label}」要填日期，形如 2026-05-01`);
+  }
+  if (field.data_type === "bool" && v !== "1" && v !== "0") {
+    throw new Error(`「${field.label}」的值格式不对`);
+  }
+  return v;
+}
+
+/**
+ * 当前身份下该出现在表单里的字段（启用 + 适用身份）。
+ * 判据只有一份，在 `lib/party-fields` —— mock 与页面共用，不在这儿重写第二遍。
+ */
+export const visiblePartyFields = (partyType: Party["party_type"]): PartyField[] =>
+  libVisiblePartyFields(partyFields, partyType);
+
+/**
+ * 把表单提交的一批值算成「该落库的行」。抛错即整次保存作废（真库靠 `write_tx` 回滚，
+ * mock 靠"先算后写"达到同一效果），必填没填也在这里拦。
+ *
+ * 只圈当前身份可见的启用字段：交空串＝清空那一格；**不可见的字段一律不动**（含已停用的与
+ * 别的身份时期填的），与真库 `apply_party_field_values` 同一口径。
+ */
+export function planPartyFieldValues(
+  partyType: Party["party_type"],
+  values: PartyFieldValue[],
+): { field_id: number; value_text: string }[] {
+  const submitted = new Map(values.map((v) => [v.field_id, v.value_text]));
+  const rows: { field_id: number; value_text: string }[] = [];
+  for (const f of visiblePartyFields(partyType)) {
+    const text = normalizeFieldValue(f, submitted.get(f.id) ?? "");
+    if (text === null) {
+      if (f.required === 1) throw new Error(`「${f.label}」是必填字段`);
+      continue;
+    }
+    rows.push({ field_id: f.id, value_text: text });
+  }
+  return rows;
+}
+
+/** 把 [`planPartyFieldValues`] 算好的行落到那张堆上：先清可见字段的旧行，再写入非空值 */
+export function commitPartyFieldValues(
+  partyId: number,
+  partyType: Party["party_type"],
+  rows: { field_id: number; value_text: string }[],
+): void {
+  const visible = new Set(visiblePartyFields(partyType).map((f) => f.id));
+  for (let i = partyFieldValues.length - 1; i >= 0; i--) {
+    if (partyFieldValues[i].party_id === partyId && visible.has(partyFieldValues[i].field_id)) {
+      partyFieldValues.splice(i, 1);
+    }
+  }
+  for (const r of rows) partyFieldValues.push({ party_id: partyId, ...r });
+}
 
 /* --------------------------------------------------------- 单据号生成器 */
 

@@ -59,6 +59,7 @@ fn new_party(conn: &Connection, name: &str, idc: &str) -> i64 {
             remark: None,
             id_card_verified: None,
             status: None,
+            custom_values: None,
             operator_id: None,
         },
     )

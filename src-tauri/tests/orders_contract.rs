@@ -64,6 +64,7 @@ fn new_party(conn: &Connection, name: &str, idc: &str) -> i64 {
             remark: None,
             id_card_verified: None,
             status: None,
+            custom_values: None,
             operator_id: None,
         },
     )
@@ -883,7 +884,7 @@ fn party_id_card_fingerprint_merges_and_blocks_duplicates() {
     save_party(
         &conn,
         &actor(1, "station_master"),
-        PartySaveInput { id: Some(a), name: None, party_type: None, id_card_no: None, phone: Some("13800000000".into()), address: None, bank_name: None, bank_account: None, credit_limit_fen: None, default_warehouse_id: None, default_vehicle_no: None, last_tare_01kg: None, remark: None, id_card_verified: Some(1), status: None, operator_id: None },
+        PartySaveInput { id: Some(a), name: None, party_type: None, id_card_no: None, phone: Some("13800000000".into()), address: None, bank_name: None, bank_account: None, credit_limit_fen: None, default_warehouse_id: None, default_vehicle_no: None, last_tare_01kg: None, remark: None, id_card_verified: Some(1), status: None, custom_values: None, operator_id: None },
     )
     .unwrap();
     let p = get_party(&conn, a).unwrap().unwrap();
@@ -1260,7 +1261,7 @@ fn empty_party_input() -> PartySaveInput {
     PartySaveInput {
         id: None, name: None, party_type: None, id_card_no: None, phone: None, address: None, bank_name: None,
         bank_account: None, credit_limit_fen: None, default_warehouse_id: None, default_vehicle_no: None,
-        last_tare_01kg: None, remark: None, id_card_verified: None, status: None, operator_id: None,
+        last_tare_01kg: None, remark: None, id_card_verified: None, status: None, custom_values: None, operator_id: None,
     }
 }
 
@@ -2312,6 +2313,7 @@ fn new_party_without_id_card(conn: &Connection, name: &str, phone: &str) -> i64 
             remark: None,
             id_card_verified: None,
             status: None,
+            custom_values: None,
             operator_id: None,
         },
     )

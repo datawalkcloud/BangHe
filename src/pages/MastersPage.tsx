@@ -19,13 +19,13 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LockIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import type { AppSetting, GrainVariety, PriceList, QuickOption, VarietyCategory, VarietyGrade, Warehouse } from "@/mock/types";
-import type { Grade, QuickOptionKind } from "@/lib/constants";
-import { INDICATORS, QUICK_OPTION_KINDS } from "@/lib/constants";
+import type { AppSetting, GrainVariety, PartyField, PriceList, QuickOption, VarietyCategory, VarietyGrade, Warehouse } from "@/mock/types";
+import type { Grade, PartyFieldType, PartyType, QuickOptionKind } from "@/lib/constants";
+import { INDICATORS, PARTY_FIELD_TYPE, PARTY_TYPE, QUICK_OPTION_KINDS } from "@/lib/constants";
 import { density, fromPercent, fromYuanPerKg, percent, price as fmtPrice, priceNumber, toYuanPerKg, todayISO, weight } from "@/lib/format";
 import { needsPrintVerify, verifyReceiptPrinter, type PrintVerify } from "@/lib/print-guard";
 import { SETTINGS_GROUP } from "@/lib/settings-catalog";
-import { useAllQuickOptions, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useWarehouses, usePrices, useSettings } from "@/hooks/useLookups";
+import { useAllQuickOptions, useCategoryOptions, useGradesForVariety, usePartyFields, usePartyFieldValueRows, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useWarehouses, usePrices, useSettings } from "@/hooks/useLookups";
 import { actorId, useActor, useSession } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { CreatableChoose } from "@/components/business/CreatableChoose";
@@ -43,10 +43,11 @@ import { digitKeys, KeypadInput } from "@/components/ui/keypad";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
-export type MastersSection = "varieties" | "categories" | "grades" | "warehouses" | "prices" | "options" | "settings";
+export type MastersSection = "varieties" | "categories" | "grades" | "warehouses" | "prices" | "options" | "fields" | "settings";
 
 const SECTIONS: { key: MastersSection; label: string }[] = [
   { key: "varieties", label: "品种与指标" },
@@ -55,6 +56,7 @@ const SECTIONS: { key: MastersSection; label: string }[] = [
   { key: "warehouses", label: "仓房与货位" },
   { key: "prices", label: "收购价目表" },
   { key: "options", label: "常用语/快捷选项" },
+  { key: "fields", label: "档案自定义字段" },
   { key: "settings", label: "站点参数" },
 ];
 
@@ -93,6 +95,7 @@ export function MastersPage({ section }: { section: MastersSection }) {
         {section === "warehouses" && <WarehousesSection />}
         {section === "prices" && <PricesSection />}
         {section === "options" && <QuickOptionsSection />}
+        {section === "fields" && <PartyFieldsSection />}
         {section === "settings" && <SettingsSection />}
       </div>
     </div>
@@ -1380,6 +1383,342 @@ function QuickOptionsSection() {
               onClick={() => pendingDelete && del.mutate(pendingDelete.id)}
             >
               {del.isPending ? "删除中…" : "确认删除"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------- 档案自定义字段（§9.31） */
+
+/**
+ * 一条字段的编辑态。`dictText` 是「一行一个候选」的原始文本，保存时才拆成数组——
+ * 站长要的是能一行行往下敲，不是拼 JSON 字符串。
+ */
+interface PartyFieldForm {
+  id: number | null;
+  label: string;
+  data_type: PartyFieldType;
+  unit: string;
+  dictText: string;
+  partyTypes: PartyType[];
+  required: boolean;
+  sortOrder: string;
+  active: boolean;
+}
+
+function partyFieldForm(f?: PartyField): PartyFieldForm {
+  if (!f) {
+    // 新建默认只勾农户：这一轮的现场诉求就是农户档案，别一上来就把五类全勾上
+    return { id: null, label: "", data_type: "text", unit: "", dictText: "", partyTypes: ["farmer"], required: false, sortOrder: "", active: true };
+  }
+  return {
+    id: f.id,
+    label: f.label,
+    data_type: f.data_type,
+    unit: f.unit ?? "",
+    dictText: f.dict_values.join("\n"),
+    partyTypes: [...f.party_types],
+    required: f.required === 1,
+    sortOrder: String(f.sort_order),
+    active: f.is_active === 1,
+  };
+}
+
+/** 类型换了之后哪些输入项还有意义：只有数字带单位、只有下拉带候选 */
+const hasUnit = (t: PartyFieldType) => t === "number";
+const hasDict = (t: PartyFieldType) => t === "select";
+
+function PartyFieldsSection() {
+  const { data: rows = [] } = usePartyFields();
+  const { data: valueRows = [] } = usePartyFieldValueRows();
+  const queryClient = useQueryClient();
+  const can = useSession((s) => s.can);
+  const editable = can("setting.write");
+
+  const [form, setForm] = useState<PartyFieldForm | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PartyField | null>(null);
+  const patch = (p: Partial<PartyFieldForm>) => setForm((f) => (f ? { ...f, ...p } : f));
+
+  /** 字段用侧（档案表单/详情/列表/CSV）共用这几份缓存，改完一起失效 */
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["party-fields"] });
+    void queryClient.invalidateQueries({ queryKey: ["party-field-values"] });
+    void queryClient.invalidateQueries({ queryKey: ["parties"] });
+    void queryClient.invalidateQueries({ queryKey: ["party"] });
+    void queryClient.invalidateQueries({ queryKey: ["audits"] });
+  };
+
+  /** 每个字段已被多少张档案填过：删除要连带清掉这些格，先把数摊出来给人看 */
+  const usedBy = useMemo(() => {
+    const m = new Map<number, Set<number>>();
+    for (const v of valueRows) {
+      if (!m.has(v.field_id)) m.set(v.field_id, new Set());
+      m.get(v.field_id)!.add(v.party_id);
+    }
+    return m;
+  }, [valueRows]);
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.savePartyField({
+        id: form?.id ?? undefined,
+        operator_id: actorId(),
+        label: (form?.label ?? "").trim(),
+        data_type: (form?.data_type ?? "text") as PartyFieldType,
+        unit: (form?.unit ?? "").trim() || null,
+        dict_values: hasDict(form?.data_type as PartyFieldType)
+          ? (form?.dictText ?? "").split(/[\n,，]/).map((s) => s.trim()).filter(Boolean)
+          : [],
+        party_types: (form?.partyTypes ?? []) as PartyType[],
+        required: form?.required ? 1 : 0,
+        sort_order: Number(form?.sortOrder) || 0,
+        is_active: form?.active ? 1 : 0,
+      }),
+    onSuccess: (f) => {
+      toast.success(`字段「${f.label}」已保存`);
+      setForm(null);
+      refresh();
+    },
+    onError: (e: Error) => toast.error(`保存失败：${e.message}`),
+  });
+
+  const del = useMutation({
+    mutationFn: (id: number) => api.deletePartyField({ id, operator_id: actorId() }),
+    onSuccess: (f) => {
+      toast.success(`已删除字段「${f.label}」`);
+      setPendingDelete(null);
+      refresh();
+    },
+    onError: (e: Error) => toast.error(`删除失败：${e.message}`),
+  });
+
+  const columns: Column<PartyField>[] = [
+    {
+      key: "label",
+      header: "字段名称",
+      cell: (f) => (
+        <span className="flex items-center gap-1.5">
+          <span>{f.label}</span>
+          {f.required === 1 && <ToneBadge tone="warning">必填</ToneBadge>}
+          {f.is_active === 0 && <ToneBadge tone="neutral">停用</ToneBadge>}
+        </span>
+      ),
+      sortValue: (f) => f.label,
+    },
+    { key: "type", header: "类型", cell: (f) => PARTY_FIELD_TYPE[f.data_type] ?? f.data_type },
+    {
+      key: "shapes",
+      header: "单位 / 候选",
+      cell: (f) =>
+        hasUnit(f.data_type) ? (
+          <span className="text-xs text-muted-foreground">{f.unit ? `单位：${f.unit}` : "未设单位"}</span>
+        ) : hasDict(f.data_type) ? (
+          <span className="block max-w-[18rem] truncate text-xs text-muted-foreground">
+            {f.dict_values.length > 0 ? `${f.dict_values.length} 项：${f.dict_values.join("、")}` : "空＝可自填"}
+          </span>
+        ) : (
+          <span className="text-xs text-muted-foreground">—</span>
+        ),
+    },
+    {
+      key: "scope",
+      header: "适用身份",
+      cell: (f) => <span className="text-xs">{f.party_types.map((t) => PARTY_TYPE[t] ?? t).join("、")}</span>,
+    },
+    {
+      key: "used",
+      header: "已填",
+      align: "right",
+      cell: (f) => <span className="tnum">{usedBy.get(f.id)?.size ?? 0} 档</span>,
+      sortValue: (f) => usedBy.get(f.id)?.size ?? 0,
+    },
+    { key: "sort", header: "排序", align: "right", cell: (f) => <span className="tnum">{f.sort_order}</span>, sortValue: (f) => f.sort_order },
+    {
+      key: "op",
+      header: "操作",
+      cell: (f) => (
+        <span className="flex items-center gap-1">
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={!editable}
+            onClick={(e) => {
+              e.stopPropagation();
+              setForm(partyFieldForm(f));
+            }}
+          >
+            编辑
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            disabled={!editable}
+            onClick={(e) => {
+              e.stopPropagation();
+              setPendingDelete(f);
+            }}
+          >
+            <Trash2Icon /> 删除
+          </Button>
+        </span>
+      ),
+    },
+  ];
+
+  const labelErr = form && !form.label.trim() ? "字段名称必填" : "";
+  const typesErr = form && form.partyTypes.length === 0 ? "至少勾一种身份" : "";
+  const unitErr = form && hasUnit(form.data_type) && form.unit.trim().length > 8 ? "单位太长（≤8 字）" : "";
+  const hasErr = !!(labelErr || typesErr || unitErr);
+  const pendingUsed = pendingDelete ? (usedBy.get(pendingDelete.id)?.size ?? 0) : 0;
+
+  const toggleType = (t: PartyType) =>
+    setForm((f) =>
+      f ? { ...f, partyTypes: f.partyTypes.includes(t) ? f.partyTypes.filter((x) => x !== t) : [...f.partyTypes, t] } : f,
+    );
+
+  return (
+    <div className="flex flex-col gap-3">
+      <SectionBar note="这里加出来的字段会出现在档案表单、详情页、档案列表与收购台账 CSV。停用只是从表单里拿掉，已填的值照旧保留可导出；删除会连带清掉这些格。" />
+      {!editable && (
+        <CallOut tone="neutral" title="当前岗位只能查看">
+          需要站长岗位才能维护档案自定义字段。
+        </CallOut>
+      )}
+      <DataTable
+        columns={columns}
+        rows={rows.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)}
+        rowKey={(f) => f.id}
+        rowClassName={(f) => (f.is_active === 1 ? undefined : "text-muted-foreground")}
+        empty={
+          <EmptyState
+            title="还没有自定义字段"
+            description="农户档案目前只有内置那几格。加一个「所属村集体经济组织」之类的字段，它就会出现在建档表单里。"
+            action={
+              <Button size="sm" disabled={!editable} onClick={() => setForm(partyFieldForm())}>
+                {editable ? <PlusIcon /> : <LockIcon />}
+                新增字段
+              </Button>
+            }
+          />
+        }
+        toolbar={
+          <span className="text-xs text-muted-foreground">
+            共 {rows.length} 个字段，{rows.filter((r) => r.is_active === 1).length} 个启用中
+          </span>
+        }
+      />
+
+      <Dialog open={form !== null} onOpenChange={(v) => !v && setForm(null)}>
+        <DialogContent className="max-w-[560px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm">{form?.id == null ? "新增档案字段" : `编辑字段「${form?.label}」`}</DialogTitle>
+            <DialogDescription className="text-xs">
+              字段名会同时出现在建档表单、详情页、档案列表表头和导出的 CSV 表头，写短一点、写现场人看得懂的说法。
+            </DialogDescription>
+          </DialogHeader>
+          {form && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="字段名称 *" error={labelErr || undefined}>
+                <Input value={form.label} onChange={(e) => patch({ label: e.target.value })} aria-invalid={labelErr ? true : undefined} className="text-sm" placeholder="所属村集体经济组织" />
+              </Field>
+              <Field label="填写控件">
+                <Choose
+                  aria-label="填写控件"
+                  value={form.data_type}
+                  onChange={(v) => patch({ data_type: v })}
+                  options={(Object.keys(PARTY_FIELD_TYPE) as PartyFieldType[]).map((k) => ({ value: k, label: PARTY_FIELD_TYPE[k] }))}
+                />
+              </Field>
+              <div className="flex flex-col gap-1.5 text-xs text-muted-foreground sm:col-span-2">
+                <span>出现在哪些档案上 *</span>
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                  {(Object.keys(PARTY_TYPE) as PartyType[]).map((t) => (
+                    <Label key={t} className="flex items-center gap-1.5 font-normal">
+                      <Checkbox checked={form.partyTypes.includes(t)} onCheckedChange={() => toggleType(t)} aria-label={PARTY_TYPE[t]} />
+                      {PARTY_TYPE[t]}
+                    </Label>
+                  ))}
+                </div>
+                {typesErr && <span className="text-destructive">{typesErr}</span>}
+              </div>
+              {hasUnit(form.data_type) && (
+                <Field label="单位（选填）" error={unitErr || undefined}>
+                  <Input value={form.unit} onChange={(e) => patch({ unit: e.target.value })} aria-invalid={unitErr ? true : undefined} className="text-sm" placeholder="亩 / 公斤 / 袋" />
+                </Field>
+              )}
+              <DecimalField label="排序号" value={form.sortOrder} onChange={(v) => patch({ sortOrder: v })} placeholder="留空排到末尾" />
+              {hasDict(form.data_type) && (
+                <Field label="下拉候选（一行一个，可留空）" className="sm:col-span-2">
+                  <Textarea
+                    rows={4}
+                    value={form.dictText}
+                    onChange={(e) => patch({ dictText: e.target.value })}
+                    className="text-sm"
+                    placeholder={"第一集体经济组织\n第二集体经济组织"}
+                  />
+                  <span className="text-[11px] text-muted-foreground">
+                    留空＝这一格变成可以现填现造的下拉；已存的档案值不会因为以后删了某个候选而丢掉。
+                  </span>
+                </Field>
+              )}
+              <Label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Switch checked={form.required} onCheckedChange={(v) => patch({ required: v === true })} aria-label="建档必填" />
+                建档必填（只拦档案表单，不影响过磅与结算）
+              </Label>
+              <Label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="启用字段" />
+                启用（停用后不再出现在表单里，已填的值保留）
+              </Label>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setForm(null)}>
+              取消
+            </Button>
+            <Button disabled={hasErr || save.isPending} onClick={() => save.mutate()}>
+              {save.isPending ? "保存中…" : "保存"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pendingDelete !== null}
+        onOpenChange={(v) => {
+          if (!v) setPendingDelete(null);
+        }}
+      >
+        <DialogContent className="max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm">删除字段</DialogTitle>
+            <DialogDescription className="text-xs">
+              将从档案表单中移除
+              {pendingDelete ? <span className="font-medium"> 「{pendingDelete.label}」</span> : null}。
+              {pendingUsed > 0 ? (
+                <>
+                  这个字段目前已被 <span className="font-medium tnum">{pendingUsed}</span> 张档案填写，删除会
+                  <span className="font-medium"> 连带清掉这些格里的值</span>，且不可撤销。
+                </>
+              ) : (
+                "这个字段还没有任何档案填过。"
+              )}
+              只是暂时不想用它，请改用「停用」——停用保留数据、也随时能再启用。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPendingDelete(null)}>
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={del.isPending}
+              onClick={() => pendingDelete && del.mutate(pendingDelete.id)}
+            >
+              {del.isPending ? "删除中…" : pendingUsed > 0 ? `确认删除并清空 ${pendingUsed} 档` : "确认删除"}
             </Button>
           </DialogFooter>
         </DialogContent>

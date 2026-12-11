@@ -22,7 +22,7 @@ import { ArrowRightIcon, ContactIcon, CreditCardIcon, Trash2Icon, UploadIcon } f
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import type { Party } from "@/mock/types";
+import type { Party, PartyField } from "@/mock/types";
 import type { PartyType } from "@/lib/constants";
 import { PARTY_TYPE } from "@/lib/constants";
 import { validateIdCard } from "@/lib/format";
@@ -43,7 +43,9 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { WeightField } from "@/components/business/NumField";
 import { PlateField } from "@/components/business/PlateField";
-import { useWarehouses } from "@/hooks/useLookups";
+import { useWarehouses, useVisiblePartyFields } from "@/hooks/useLookups";
+import { CreatableChoose } from "@/components/business/CreatableChoose";
+import { DatePicker } from "@/components/ui/date-picker";
 
 /** 表单态用「元 / 十进制」的人话单位，提交时才换算回分值与 0.1 kg */
 export interface PartyForm {
@@ -62,6 +64,14 @@ export interface PartyForm {
   tare01kg: number | null;
   remark: string;
   active: boolean;
+  /**
+   * 自定义字段（03 §9.31）的值：`field_id → 那格文本`。
+   *
+   * 只装**当前身份可见**的那些字段（`useVisiblePartyFields` 筛出来的），切换身份时
+   * 已填的值留在对象里不删——否则磅员手滑点错一下类型，整屏填过的东西就没了。
+   * 提交时按当时的可见集交出去（含空串＝清空那一格），不可见的字段后端一律不动。
+   */
+  custom: Record<number, string>;
   /**
    * 核验来源凭证：本轮读卡带进来的那个证号（"" 表示没读过卡）。
    * 只活在表单里、不落库，保存时拿它和表单证号比一次，决定 `id_card_verified`。
@@ -119,6 +129,7 @@ export function emptyForm(): PartyForm {
     tare01kg: null,
     remark: "",
     active: true,
+    custom: {},
     read_card_no: "",
     photo_attachment_id: null,
     pending_photo: null,
@@ -142,6 +153,9 @@ export function formOf(p: Party): PartyForm {
     tare01kg: p.last_tare_01kg,
     remark: p.remark ?? "",
     active: p.status === "active",
+    // 已存的自定义值整份铺进来，含已停用字段与别的身份时期填的：切回那个身份时那一格还在，
+    // 提交时又不在当前可见集里，后端不动它（见 §9.32 的写入范围）
+    custom: Object.fromEntries((p.custom_fields ?? []).map((v) => [v.field_id, v.value_text])),
     // 已核验的档案把证号本身当作凭证带进来：改电话、改额度这类无关编辑不该把核验状态弄丢，
     // 但一改证号就对不上了，自动回落成未核验。未核验的留空，避免凭空升级。
     read_card_no: p.id_card_verified === 1 ? p.id_card_no : "",
@@ -190,6 +204,9 @@ function mergeIntoArchive(base: Party, typed: PartyForm): PartyForm {
     defaultVehicleNo: filled(typed.defaultVehicleNo) ?? f.defaultVehicleNo,
     tare01kg: typed.tare01kg ?? f.tare01kg,
     remark: filled(typed.remark) ?? f.remark,
+    // 自定义字段逐格合：磅员填过的那格赢，空着的沿用老档——与上面每一格同一条规则。
+    // 老档里磅员没碰过的字段（含别的身份时期的值）整份留着，不能因为这次撞号变更就丢掉。
+    custom: { ...f.custom, ...Object.fromEntries(Object.entries(typed.custom).filter(([, v]) => v.trim() !== "")) },
     read_card_no: proof && proof.toUpperCase() === idCardNo.trim().toUpperCase() ? proof : f.read_card_no,
     pending_photo: f.photo_attachment_id == null ? typed.pending_photo : null,
     photo_cleared: false,
@@ -229,6 +246,111 @@ export interface PartyFormDialogApi {
 /** 读卡能带出证号的都是自然人；出库的领出方常是合作社/企业，那边才放开五类 */
 export const PERSON_TYPES: PartyType[] = ["farmer", "large_grower", "broker"];
 
+/**
+ * 一个自定义字段的控件（03 §9.31）。值一律是字符串——数字与日期也按文本提交，
+ * 形状校验在 `masters.rs::normalize_field_value` 兜底，界面上只做"填得进去"的引导，
+ * 不重复实现一套解析（两处判据迟早分叉）。
+ *
+ * `select` 在候选为空时退化成可自造项的下拉：站长建字段时往往先只起个名，
+ * 候选等用的人多了再补；这时若给一个空死的下拉，这一格就填不进去。
+ */
+function CustomFieldControl({
+  field,
+  value,
+  onChange,
+}: {
+  field: PartyField;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const label = field.unit ? `${field.label}（${field.unit}）` : field.label;
+  const head = (
+    <span className="text-xs text-muted-foreground">
+      {label}
+      {field.required === 1 && <span className="ml-0.5 text-destructive">*</span>}
+    </span>
+  );
+  switch (field.data_type) {
+    case "textarea":
+      return (
+        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {head}
+          <Textarea rows={2} value={value} onChange={(e) => onChange(e.target.value)} className="text-sm" />
+        </Label>
+      );
+    case "number":
+      return (
+        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {head}
+          <KeypadInput
+            aria-label={label}
+            value={value}
+            onChangeValue={onChange}
+            keys={digitKeys({ decimalPoint: true })}
+            columns={6}
+            maxLength={16}
+            toggleLabel="数字"
+            inputMode="decimal"
+            autoComplete="off"
+            placeholder={field.unit ?? "数字"}
+            inputClassName="tnum text-sm"
+          />
+        </div>
+      );
+    case "date":
+      return (
+        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {head}
+          <DatePicker value={value} onChange={onChange} aria-label={label} placeholder="选择日期" />
+        </div>
+      );
+    case "bool":
+      return (
+        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {head}
+          <Choose
+            aria-label={label}
+            value={value === "1" ? "1" : value === "0" ? "0" : ""}
+            onChange={onChange}
+            options={[
+              { value: "", label: "未填" },
+              { value: "1", label: "是" },
+              { value: "0", label: "否" },
+            ]}
+          />
+        </div>
+      );
+    case "select":
+      if (field.dict_values.length === 0) {
+        return (
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            {head}
+            <CreatableChoose aria-label={label} value={value} onChange={onChange} options={[]} placeholder="填写，可留空" />
+          </div>
+        );
+      }
+      return (
+        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {head}
+          <CreatableChoose
+            aria-label={label}
+            value={value}
+            onChange={onChange}
+            options={field.dict_values}
+            placeholder="从清单里选，也可现填"
+          />
+        </div>
+      );
+    default:
+      return (
+        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {head}
+          <Input value={value} onChange={(e) => onChange(e.target.value)} className="text-sm" />
+        </Label>
+      );
+  }
+}
+
 export function PartyFormDialog({
   open,
   onOpenChange,
@@ -257,6 +379,11 @@ export function PartyFormDialog({
   const qc = useQueryClient();
   const { data: warehouses = [] } = useWarehouses();
   const [form, setForm] = useState<PartyForm>(initial);
+  /**
+   * 站长自建的档案字段（03 §9.31），已按当前身份筛成「这一张表单该渲的那几根」。
+   * 切身份不删已填的值（都留在 `form.custom` 里），只是这一屏不再出现那几格。
+   */
+  const { fields: customFields } = useVisiblePartyFields(form.party_type);
   /** 框内「刷身份证」的放卡监听：开着就一直寻卡，读到卡或被关掉才停 */
   const [scanOpen, setScanOpen] = useState(false);
 
@@ -377,6 +504,9 @@ export function PartyFormDialog({
         status: form.active ? "active" : "disabled",
         // 读卡带入且没改过证号才算核验过；真库与 mock 都认这个值（03 §9.6 id_card_verified）
         id_card_verified: cardVerified(form),
+        // 当前身份可见字段各交一格，空串照交（＝清空那一格）。不可见的字段（已停用的、
+        // 别的身份时期填的）后端一律不动，所以切身份不会顺手抹掉历史值。
+        custom_values: customFields.map((f) => ({ field_id: f.id, value_text: (form.custom[f.id] ?? "").trim() })),
       });
       /**
        * 照片是档案落成之后的**独立一步**（`party_photo_set`，空串＝清除）：一张读不到、
@@ -419,6 +549,8 @@ export function PartyFormDialog({
       onOpenChange(false);
       void qc.invalidateQueries({ queryKey: ["parties"] });
       void qc.invalidateQueries({ queryKey: ["party", p.id] });
+      // 列表勾选的自定义字段列与收购台账的导出列都吃这份批量值缓存
+      void qc.invalidateQueries({ queryKey: ["party-field-values"] });
       void qc.invalidateQueries({ queryKey: ["audits"] });
       onSaved?.(p);
     },
@@ -458,7 +590,12 @@ export function PartyFormDialog({
     ? parties.find((p) => p.id !== form.id && p.phone.replace(/[\s-]/g, "") === phoneKey)
     : undefined;
   const creditErr = form.creditYuan !== "" && !(Number(form.creditYuan) >= 0) ? "挂账额度不能为负" : "";
-  const hasErr = !!(nameErr || pairErr || idFormatErr || idDup || phoneDup || creditErr);
+  /**
+   * 必填自定义字段就地标红。后端同样会拦（`apply_party_field_values`），但磅房现场要的是
+   * "点保存之前就知道哪格没填"，而不是弹一句报错再自己找——与姓名/证号同一套归位显示。
+   */
+  const missingCustom = customFields.filter((f) => f.required === 1 && (form.custom[f.id] ?? "").trim() === "");
+  const hasErr = !!(nameErr || pairErr || idFormatErr || idDup || phoneDup || creditErr || missingCustom.length > 0);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -658,6 +795,31 @@ export function PartyFormDialog({
             <span className="text-xs text-muted-foreground">参考皮重</span>
             <WeightField label="" keypad value01kg={form.tare01kg} onChange={(v) => patch({ tare01kg: v })} hint="仅供皮重比对" />
           </div>
+          {/*
+            站长自建的档案字段（03 §9.31）。放在内置字段之后、启停与备注之前：
+            这一屏是"本地要额外记的那些事"，不该插进证件/银行/挂账这条主线里打断录入节奏。
+            一个字段都没有时整块不渲——首次用的粮站不该看见一块空壳。
+          */}
+          {customFields.length > 0 && (
+            <div className="sm:col-span-2 flex flex-col gap-2 border bg-muted/20 p-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-xs font-medium">自定义字段</span>
+                <span className="text-[11px] text-muted-foreground">
+                  在「基础档案 › 档案自定义字段」里增删，这里跟着长出来
+                </span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {customFields.map((f) => (
+                  <CustomFieldControl
+                    key={f.id}
+                    field={f}
+                    value={form.custom[f.id] ?? ""}
+                    onChange={(v) => patch((cur) => ({ ...cur, custom: { ...cur.custom, [f.id]: v } }))}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
           <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
             <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="档案启用" />
             档案启用（停用后不能再用此人制单）
@@ -669,12 +831,18 @@ export function PartyFormDialog({
         </div>
 
         <DialogFooter className="sm:justify-between">
-          <div className="flex gap-2">
+          <div className="flex flex-col gap-2">
             {/* 框内刷证摆在左下角：新建到一半发现证件就在手边，就地刷一下把卡面铺进这张表 */}
             <Button size="sm" variant="outline" onClick={() => setScanOpen(true)}>
               <CreditCardIcon />
               刷身份证
             </Button>
+            {/* 必填没填时给一句人话点名，比只把按钮灰掉让人自己找强 */}
+            {missingCustom.length > 0 && (
+              <span className="text-xs text-destructive">
+                还需填写：{missingCustom.map((f) => f.label).join("、")}
+              </span>
+            )}
           </div>
           <div className="flex gap-2">
             <Button variant="ghost" onClick={() => onOpenChange(false)}>

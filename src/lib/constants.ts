@@ -225,6 +225,23 @@ export const PARTY_TYPE: Record<PartyType, string> = {
   company: "企业",
 };
 
+/**
+ * 档案自定义字段的控件类型（03 §9.31，迁移 0043）。值域与后端
+ * `domain::enums::PartyFieldType::VALUES`、库里 `data_type` 的 CHECK 三处同源，
+ * 由 `tests/schema_contract.rs` 逐值比对——加一个类型必须同时补控件，否则表单里会出现填不进去的一格。
+ */
+export type PartyFieldType = "text" | "textarea" | "number" | "date" | "select" | "bool";
+
+/** 维护页上给站长看的话术（不是值域，只是标签） */
+export const PARTY_FIELD_TYPE: Record<PartyFieldType, string> = {
+  text: "单行文本",
+  textarea: "多行文本",
+  number: "数字",
+  date: "日期",
+  select: "下拉选择",
+  bool: "是 / 否",
+};
+
 /* ------------------------------------------------------------------ 岗位角色 */
 
 export type Role =

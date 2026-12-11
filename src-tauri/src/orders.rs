@@ -42,7 +42,7 @@ use tauri::{AppHandle, Manager};
 use crate::auth::{self, AuthProfile};
 use crate::camera;
 use crate::db::{locked, Db};
-use crate::masters::grade_names_for;
+use crate::masters::{grade_names_for, PartyFieldValue};
 
 type Pool = Arc<Mutex<Connection>>;
 
@@ -508,6 +508,11 @@ pub struct Party {
     /// 人像照片（§9.6 `photo_attachment_id`）。**选填**：手工上传与读卡自动带入都落这一列，
     /// `NULL` 就是"这张档案没有照片"，界面按"无照片"显示，不当成缺数据。
     pub photo_attachment_id: Option<i64>,
+    /// 站长按 §9.31 自定义字段填的值（含已停用字段的旧值，详情页与导出照旧展示）。
+    /// 由 [`crate::masters`] 那两张表带出，不在 `PARTY_SELECT` 里——`map_party_row` 一律给空，
+    /// 由确实要展示/检索字段的入口显式挂上，免得每次内部读档案都白跑一趟值表。
+    #[serde(default)]
+    pub custom_fields: Vec<PartyFieldValue>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1221,7 +1226,14 @@ pub(crate) fn map_party_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Party> {
         status: r.get(16)?,
         created_at: r.get(17)?,
         photo_attachment_id: r.get(18)?,
+        custom_fields: Vec::new(),
     })
+}
+
+/// 把一张档案的自定义字段值挂上（档案详情/列表/保存回显这三处用）。
+fn attach_custom_fields(conn: &Connection, party: &mut Party) -> Result<(), String> {
+    party.custom_fields = crate::masters::party_field_values(conn, party.id)?;
+    Ok(())
 }
 
 pub fn list_parties(conn: &Connection, keyword: &str, ptype: Option<&str>) -> Result<Vec<Party>, String> {
@@ -1245,26 +1257,52 @@ pub fn list_parties(conn: &Connection, keyword: &str, ptype: Option<&str>) -> Re
             .and_then(|m| m.collect::<Result<Vec<_>, _>>()),
     }
     .map_err(|e| format!("读取售粮人档案失败：{e}"))?;
+    // 自定义字段值一次批量带出：列表要铺字段列，关键字也要能按字段值认人
+    // （站长拿「所属村集体经济组织」筛一户的人，比让他先想起那户叫什么更常见）。
+    let mut value_rows = crate::masters::list_party_field_value_rows(conn)?;
+    // 字段名也进检索串：搜「面积」应当捞出所有填了种植面积那格的档案，
+    // 哪怕值本身不含这两个字——这与 mock 侧同一口径（两边都是先拼串再 contains）。
+    // 只取**启用**中的字段：停用的意思是"别再按它找人"，不是"这格数据消失了"。
+    let labels: std::collections::HashMap<i64, String> = crate::masters::list_party_fields(conn)?
+        .into_iter()
+        .filter(|f| f.is_active == 1)
+        .map(|f| (f.id, f.label))
+        .collect();
+    let mut by_party: std::collections::HashMap<i64, Vec<PartyFieldValue>> = std::collections::HashMap::new();
+    for row in value_rows.drain(..) {
+        by_party.entry(row.party_id).or_default().push(PartyFieldValue {
+            field_id: row.field_id,
+            value_text: row.value_text,
+        });
+    }
+    let mut rows: Vec<Party> = rows
+        .into_iter()
+        .map(|mut p| {
+            p.custom_fields = by_party.remove(&p.id).unwrap_or_default();
+            p
+        })
+        .collect();
     // 关键字检索在 Rust 侧做：证号存 BLOB（密文化后更是如此），SQL LIKE 只能覆盖明文阶段，
     // 档案量级（百级）下内存过滤不影响手感，口径与 mock 的海堆一致。
-    let rows = if kw.is_empty() {
-        rows
-    } else {
-        rows.into_iter()
-            .filter(|p| {
-                format!(
-                    "{} {} {} {} {}",
-                    p.name,
-                    p.code,
-                    p.id_card_no,
-                    p.phone,
-                    p.default_vehicle_no.clone().unwrap_or_default()
-                )
-                .to_lowercase()
-                .contains(&kw)
-            })
-            .collect()
-    };
+    if !kw.is_empty() {
+        rows.retain(|p| {
+            let mut hay = format!(
+                "{} {} {} {} {}",
+                p.name,
+                p.code,
+                p.id_card_no,
+                p.phone,
+                p.default_vehicle_no.clone().unwrap_or_default()
+            );
+            for f in &p.custom_fields {
+                // 已停用字段的值不参与检索：停用的意思是"别再按它找人"，不是"这格数据消失了"
+                if let Some(label) = labels.get(&f.field_id) {
+                    hay.push_str(&format!(" {label} {}", f.value_text));
+                }
+            }
+            hay.to_lowercase().contains(&kw)
+        });
+    }
     Ok(rows)
 }
 
@@ -1273,7 +1311,8 @@ pub fn get_party(conn: &Connection, id: i64) -> Result<Option<PartyDetail>, Stri
         .query_row(&format!("{PARTY_SELECT} WHERE id = ?1 AND deleted_at IS NULL"), params![id], map_party_row)
         .optional()
         .map_err(|e| format!("读取售粮人档案失败：{e}"))?;
-    let Some(party) = party else { return Ok(None) };
+    let Some(mut party) = party else { return Ok(None) };
+    attach_custom_fields(conn, &mut party)?;
 
     let mut stmt = conn
         .prepare(&format!("{ORDER_SELECT} WHERE o.party_id = ?1 ORDER BY o.registered_at DESC LIMIT 8"))
@@ -1337,6 +1376,11 @@ pub struct PartySaveInput {
     pub id_card_verified: Option<i64>,
     #[serde(default)]
     pub status: Option<String>,
+    /// 站长按 §9.31 自定义字段填的值。**只有带这个键才会改动值表**（缺键＝这次不碰自定义字段，
+    /// 与 `phone`/`remark` 那几列「传了才写」同一套部分更新口径）；空数组＝提交了一组全空的表单，
+    /// 于是当前身份可见的启用字段里，凡这次没给值的都按「清空」处理，见 [`apply_custom_values`]。
+    #[serde(default)]
+    pub custom_values: Option<Vec<PartyFieldValue>>,
     /// 前端仍会带 operator_id / operator 等字段，全部忽略，以会话为准
     #[serde(default)]
     #[allow(dead_code)]
@@ -1484,18 +1528,27 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
             if let Some(v) = input.status.clone() {
                 push!("status", v)
             }
-            if sets.is_empty() {
-                return get_party(conn, id)?.map(|d| d.party).ok_or_else(|| "档案不存在".to_string());
+            // 主表一个字段都没改动，不代表自定义字段也没改：表单一次交两样，所以「无列可更新」
+            // 不能当成「整次保存无事可做」直接返回，值表照旧要过一遍。
+            if !sets.is_empty() {
+                push!("updated_at", now_iso());
+                let id_idx = vals.len() + 1;
+                vals.push(Box::new(id));
+                let sql = format!(
+                    "UPDATE party SET {} WHERE id = ?{id_idx} AND deleted_at IS NULL",
+                    sets.join(", ")
+                );
+                conn.execute(&sql, rusqlite::params_from_iter(vals.iter().map(|b| b.as_ref())))
+                    .map_err(|e| format!("档案保存失败：{e}"))?;
             }
-            push!("updated_at", now_iso());
-            let id_idx = vals.len() + 1;
-            vals.push(Box::new(id));
-            let sql = format!(
-                "UPDATE party SET {} WHERE id = ?{id_idx} AND deleted_at IS NULL",
-                sets.join(", ")
-            );
-            conn.execute(&sql, rusqlite::params_from_iter(vals.iter().map(|b| b.as_ref())))
-                .map_err(|e| format!("档案保存失败：{e}"))?;
+            // 自定义字段按**保存后**的身份过滤：这一枪顺手把农户改成合作社时，新身份下可见的
+            // 必填字段要一起判、可见的格要一起写，不能拿改之前的类型去筛。
+            if let Some(cv) = &input.custom_values {
+                let saved_type: String = conn
+                    .query_row("SELECT party_type FROM party WHERE id = ?1", params![id], |r| r.get(0))
+                    .map_err(|e| format!("读取档案身份失败：{e}"))?;
+                crate::masters::apply_party_field_values(conn, id, &saved_type, cv)?;
+            }
             let row = get_party(conn, id)?.map(|d| d.party).ok_or_else(|| "档案保存后读取失败".to_string())?;
             audit(conn, actor, "party.update", "party", &row.code, None, None);
             Ok(row)
@@ -1553,6 +1606,9 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
                 params![id],
             )
             .map_err(|e| format!("户号生成失败：{e}"))?;
+            if let Some(cv) = &input.custom_values {
+                crate::masters::apply_party_field_values(conn, id, &ptype, cv)?;
+            }
             let row = get_party(conn, id)?.map(|d| d.party).ok_or_else(|| "建档后读取失败".to_string())?;
             audit(conn, actor, "party.create", "party", &row.code, None, None);
             Ok(row)

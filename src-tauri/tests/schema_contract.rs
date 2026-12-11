@@ -512,10 +512,11 @@ fn every_migration_file_is_registered() {
     }
 }
 
-/// §9 的 30 张表 ⇄ 实际建出来的 30 张表，一张都不许多/少
+/// §9 的 32 张表 ⇄ 实际建出来的 32 张表，一张都不许多/少
 /// （第 28 张是 0020 的 `outbound_order` 粮食出库单，02 §M11；
 ///  第 29 张是 0039 的 `variety_grade` 品种等级字典，02 §M6；
-///  第 30 张是 0041 的 `variety_category` 品种分类字典，02 §M6）
+///  第 30 张是 0041 的 `variety_category` 品种分类字典，02 §M6；
+///  第 31、32 张是 0043 的 `party_field` / `party_field_value`，档案自定义字段的字典与值）
 #[test]
 fn doc_section9_table_set_matches_database() {
     let doc = parse_doc();
@@ -527,7 +528,7 @@ fn doc_section9_table_set_matches_database() {
         declared, actual,
         "§9 声明的表与实际库不一致（左=文档 右=实际）。schema_migration 已由执行器建，不参与比对"
     );
-    assert_eq!(declared.len(), 30, "§9 应当是 30 张表");
+    assert_eq!(declared.len(), 32, "§9 应当是 32 张表");
 }
 
 /// 剥掉部分索引写法带来的 `WHERE ...` 尾巴：`UNIQUE WHERE NOT NULL` 描述的是

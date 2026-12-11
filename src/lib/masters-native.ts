@@ -23,6 +23,8 @@ import { api as mock } from "@/mock/api";
 import type {
   AppSetting,
   GrainVariety,
+  PartyField,
+  PartyFieldValueRow,
   PriceList,
   QuickOption,
   StorageSlot,
@@ -90,6 +92,10 @@ export type DeleteVarietyGradeInput = { id: number; operator_id: number };
 export type VarietyCategoryInput = Parameters<typeof mock.saveVarietyCategory>[0];
 export type DeleteVarietyCategoryInput = { id: number; operator_id: number };
 
+/** 档案自定义字段字典（§9.31）：写入入参与删除入参，签名跟着 mock 走，页面零改动 */
+export type PartyFieldInput = Parameters<typeof mock.savePartyField>[0];
+export type DeletePartyFieldInput = { id: number; operator_id: number };
+
 export const mastersApi = {
   station: route<Station>("master_station", () => mock.station()),
   staff: route<UserAccount[]>("master_staff", () => mock.staff()),
@@ -134,6 +140,17 @@ export const mastersApi = {
   ),
   deleteVarietyCategory: routeSave<VarietyCategory, DeleteVarietyCategoryInput>("master_delete_variety_category", (i) =>
     mock.deleteVarietyCategory(i),
+  ),
+
+  /**
+   * 档案自定义字段字典（§9.31 / §9.32）：整表读含停用行，档案表单与列表按身份 + is_active 过滤。
+   * `partyFieldValueRows` 是列表侧的批量值（铺列、按值筛选都从这一份来），一次读全表。
+   */
+  partyFields: route<PartyField[]>("master_party_fields", () => mock.partyFields()),
+  partyFieldValueRows: route<PartyFieldValueRow[]>("master_party_field_value_rows", () => mock.partyFieldValueRows()),
+  savePartyField: routeSave<PartyField, PartyFieldInput>("master_save_party_field", (i) => mock.savePartyField(i)),
+  deletePartyField: routeSave<PartyField, DeletePartyFieldInput>("master_delete_party_field", (i) =>
+    mock.deletePartyField(i),
   ),
 
   saveWarehouse: (input: WarehouseInput) =>

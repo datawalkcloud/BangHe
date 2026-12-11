@@ -152,6 +152,8 @@ const SAMPLE_PARTY: Party = {
   status: "active",
   created_at: "2026-08-01T09:00:00+08:00",
   photo_attachment_id: null,
+  // 小票模板这一轮不吃自定义字段（03 §9.31 的使用面先落档案四处），样例给空数组占位
+  custom_fields: [],
 };
 
 const SAMPLE_QC: QcReport = {
