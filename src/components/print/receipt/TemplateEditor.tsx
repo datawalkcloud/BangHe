@@ -36,11 +36,11 @@ import { defaultTemplate, normalizeTemplate, presetsFor, uid } from "./defaults"
 import { newerFactoryLayoutFor, refreshHintKey } from "./preset-refresh";
 import { canMoveGridRow, editGrid, gridCellNeighbors, placeGridCells, type GridOperation, type GridPosition } from "./grid-layout";
 import { fingerprint, matchPreset } from "./preset-match";
-import { MAX_CONTENT_CHARS, MAX_TEMPLATE_JSON_BYTES, parseTemplateJson, serializeTemplateJson, staleArchivedBindings, unavailableTemplateBindings } from "./template-json";
+import { MAX_CONTENT_CHARS, MAX_TEMPLATE_JSON_BYTES, parseTemplateJson, serializeTemplateJson, staleCustomFieldBindings, unavailableTemplateBindings } from "./template-json";
 import { receiptLines } from "./escpos";
 import { printJob } from "../printPage";
-import { SCENARIOS, partyFieldsInScope, withPartyFields } from "./scenarios";
-import { usePartyFields } from "@/hooks/useLookups";
+import { SCENARIOS, customFieldsInScope, withCustomFields } from "./scenarios";
+import { useCustomFields } from "@/hooks/useLookups";
 import { PaperFrame, ReceiptDocument } from "./render";
 import { measureQr } from "./QrGraphic";
 import { measureCode128 } from "./code128";
@@ -99,13 +99,13 @@ const SCENARIO_LIST = (Object.values(SCENARIOS) as { id: ReceiptScenario; label:
  * 所以直接接在后面即可，取值仍走同一套 `{{字段}}` 解析——三条渲染路（预览 DOM / 静默 PDF /
  * 热敏 ESC/POS）本来就认它，不必为档案字段另开一条通道。
  *
- * 只有磅单这类带档案上下文的场景才并（见 `PARTY_FIELD_SCENARIOS`）：其余票的打印入口压根没取
+ * 只有磅单这类带档案上下文的场景才并（见 `CUSTOM_FIELD_SCENARIOS`）：其余票的打印入口压根没取
  * 档案，列进目录就等于让人选一个纸上必定印「—」的格子。
  */
 function useCatalogSpec(scenario: ReceiptScenario): ScenarioSpec {
-  const { data } = usePartyFields();
+  const { data } = useCustomFields("party");
   return useMemo(
-    () => withPartyFields(SCENARIOS[scenario], partyFieldsInScope(scenario) ? data : undefined),
+    () => withCustomFields(SCENARIOS[scenario], customFieldsInScope(scenario) ? data : undefined),
     [scenario, data],
   );
 }
@@ -184,7 +184,7 @@ export function ReceiptTemplateEditor() {
   const [refreshDismissals, setRefreshDismissals] = useState<string[]>(readRefreshDismissals);
   const showRefreshHint = !!freshLayout && !refreshDismissals.includes(refreshHintKey(freshLayout));
   /** 字典本体：子组件走 `useCatalogSpec` 各自取，这里只要一份用于算「已删除的引用」 */
-  const { data: partyFieldDict } = usePartyFields();
+  const { data: customFieldDict } = useCustomFields("party");
   /**
    * 这张模板还在引用哪些已被删除的档案字段（03 §9.31）。
    *
@@ -193,8 +193,8 @@ export function ReceiptTemplateEditor() {
    * 出票侧那几行已经不印了（`render.tsx::kvClusters`），这里只负责把位置说清楚、点得过去。
    */
   const staleArchived = useMemo(
-    () => (partyFieldsInScope(draft.scenario) ? staleArchivedBindings(draft, partyFieldDict ?? []) : []),
-    [draft, partyFieldDict],
+    () => (customFieldsInScope(draft.scenario) ? staleCustomFieldBindings(draft, customFieldDict ?? []) : []),
+    [draft, customFieldDict],
   );
   /**
    * 预设下拉显示哪一项，看的是**当前草稿撞上了哪一份预设**，不是"上次点了什么"。
@@ -239,7 +239,7 @@ export function ReceiptTemplateEditor() {
     propertiesRef.current?.scrollTo({ top: 0 });
     previewRef.current?.scrollTo({ top: 0, left: 0 });
     // 档案字段按本机字典判存在与否，否则同站自己导回自己的模板会被报一堆「无法识别」
-    const missing = unavailableTemplateBindings(template, (partyFieldDict ?? []).map((f) => f.id));
+    const missing = unavailableTemplateBindings(template, (customFieldDict ?? []).map((f) => f.id));
     if (missing.length) {
       toast.warning("模板里有本机无法识别的字段", {
         description: missing.slice(0, 6).join("、") + (missing.length > 6 ? `等 ${missing.length} 项` : ""),

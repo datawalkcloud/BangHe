@@ -19,8 +19,8 @@ import type { OrderRow } from "@/mock/api";
 import { PARTY_TYPE } from "@/lib/constants";
 import { maskIdCard, money, orDash, shiftDay, todayISO, weight, varietyLabel } from "@/lib/format";
 import { tareMean01kg as tareMeanOf, tareOverTolerance } from "@/lib/tare-ref";
-import { usePartyFields, useSetting } from "@/hooks/useLookups";
-import { partyFieldDisplay } from "@/lib/party-fields";
+import { useCustomFields, useSetting } from "@/hooks/useLookups";
+import { customFieldDisplay } from "@/lib/custom-fields";
 import type { IdCardResult } from "@/store/device";
 import { backfillPartyPhotoFromCard } from "@/lib/party-photo";
 import { upgradeVerifiedFromCard } from "@/lib/party-verify";
@@ -69,7 +69,7 @@ export function PartyDetailBody({
   const [scanOpen, setScanOpen] = useState(false);
   const tolerancePct = useSetting("tare_tolerance_pct").num / 100;
   /** 字段定义整表（含停用行）：详情页要能把档案上留着的旧值也念出名字 */
-  const { data: partyFields = [] } = usePartyFields();
+  const { data: customFields = [] } = useCustomFields("party");
 
   const { data: detail, isLoading } = useQuery({
     queryKey: ["party", partyId],
@@ -334,7 +334,7 @@ export function PartyDetailBody({
                      * ——停用只是不再出现在编辑表单里，不代表这张档案上那格该凭空消失（迎检要看得境）。
                      * 一格都没有时整段不出现，不留一个空标题。
                      */
-                    ...partyFieldDisplay(partyFields, detail.custom_fields ?? []).map(({ field, text }) => ({
+                    ...customFieldDisplay(customFields, detail.custom_fields ?? []).map(({ field, text }) => ({
                       label: field.label,
                       value: text,
                       // 长文本（多行/下拉里现填的）给整行，免得挤成两列看不全

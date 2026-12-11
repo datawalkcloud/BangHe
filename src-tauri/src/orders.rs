@@ -42,7 +42,7 @@ use tauri::{AppHandle, Manager};
 use crate::auth::{self, AuthProfile};
 use crate::camera;
 use crate::db::{locked, Db};
-use crate::masters::{grade_names_for, PartyFieldValue};
+use crate::masters::{grade_names_for, CustomFieldValue};
 
 type Pool = Arc<Mutex<Connection>>;
 
@@ -512,7 +512,7 @@ pub struct Party {
     /// 由 [`crate::masters`] 那两张表带出，不在 `PARTY_SELECT` 里——`map_party_row` 一律给空，
     /// 由确实要展示/检索字段的入口显式挂上，免得每次内部读档案都白跑一趟值表。
     #[serde(default)]
-    pub custom_fields: Vec<PartyFieldValue>,
+    pub custom_fields: Vec<CustomFieldValue>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1232,7 +1232,7 @@ pub(crate) fn map_party_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Party> {
 
 /// 把一张档案的自定义字段值挂上（档案详情/列表/保存回显这三处用）。
 fn attach_custom_fields(conn: &Connection, party: &mut Party) -> Result<(), String> {
-    party.custom_fields = crate::masters::party_field_values(conn, party.id)?;
+    party.custom_fields = crate::masters::custom_field_values(conn, "party", party.id)?;
     Ok(())
 }
 
@@ -1259,18 +1259,18 @@ pub fn list_parties(conn: &Connection, keyword: &str, ptype: Option<&str>) -> Re
     .map_err(|e| format!("读取售粮人档案失败：{e}"))?;
     // 自定义字段值一次批量带出：列表要铺字段列，关键字也要能按字段值认人
     // （站长拿「所属村集体经济组织」筛一户的人，比让他先想起那户叫什么更常见）。
-    let mut value_rows = crate::masters::list_party_field_value_rows(conn)?;
+    let mut value_rows = crate::masters::list_custom_field_value_rows(conn, "party")?;
     // 字段名也进检索串：搜「面积」应当捞出所有填了种植面积那格的档案，
     // 哪怕值本身不含这两个字——这与 mock 侧同一口径（两边都是先拼串再 contains）。
     // 只取**启用**中的字段：停用的意思是"别再按它找人"，不是"这格数据消失了"。
-    let labels: std::collections::HashMap<i64, String> = crate::masters::list_party_fields(conn)?
+    let labels: std::collections::HashMap<i64, String> = crate::masters::list_custom_fields(conn, "party")?
         .into_iter()
         .filter(|f| f.is_active == 1)
         .map(|f| (f.id, f.label))
         .collect();
-    let mut by_party: std::collections::HashMap<i64, Vec<PartyFieldValue>> = std::collections::HashMap::new();
+    let mut by_party: std::collections::HashMap<i64, Vec<CustomFieldValue>> = std::collections::HashMap::new();
     for row in value_rows.drain(..) {
-        by_party.entry(row.party_id).or_default().push(PartyFieldValue {
+        by_party.entry(row.entity_id).or_default().push(CustomFieldValue {
             field_id: row.field_id,
             value_text: row.value_text,
         });
@@ -1377,10 +1377,10 @@ pub struct PartySaveInput {
     #[serde(default)]
     pub status: Option<String>,
     /// 站长按 §9.31 自定义字段填的值。**只有带这个键才会改动值表**（缺键＝这次不碰自定义字段，
-    /// 与 `phone`/`remark` 那几列「传了才写」同一套部分更新口径）；空数组＝提交了一组全空的表单，
-    /// 于是当前身份可见的启用字段里，凡这次没给值的都按「清空」处理，见 [`apply_custom_values`]。
+    /// 与 `phone` / `remark` 那几列「传了才写」同一套部分更新口径）。传了则按当前身份可见的
+    /// 启用字段全集解释：非空写入、空串清空、不在可见集里的不动，见 `masters::apply_custom_field_values`。
     #[serde(default)]
-    pub custom_values: Option<Vec<PartyFieldValue>>,
+    pub custom_values: Option<Vec<CustomFieldValue>>,
     /// 前端仍会带 operator_id / operator 等字段，全部忽略，以会话为准
     #[serde(default)]
     #[allow(dead_code)]
@@ -1547,7 +1547,7 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
                 let saved_type: String = conn
                     .query_row("SELECT party_type FROM party WHERE id = ?1", params![id], |r| r.get(0))
                     .map_err(|e| format!("读取档案身份失败：{e}"))?;
-                crate::masters::apply_party_field_values(conn, id, &saved_type, cv)?;
+                crate::masters::apply_custom_field_values(conn, "party", id, &saved_type, cv)?;
             }
             let row = get_party(conn, id)?.map(|d| d.party).ok_or_else(|| "档案保存后读取失败".to_string())?;
             audit(conn, actor, "party.update", "party", &row.code, None, None);
@@ -1607,7 +1607,7 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
             )
             .map_err(|e| format!("户号生成失败：{e}"))?;
             if let Some(cv) = &input.custom_values {
-                crate::masters::apply_party_field_values(conn, id, &ptype, cv)?;
+                crate::masters::apply_custom_field_values(conn, "party", id, &ptype, cv)?;
             }
             let row = get_party(conn, id)?.map(|d| d.party).ok_or_else(|| "建档后读取失败".to_string())?;
             audit(conn, actor, "party.create", "party", &row.code, None, None);

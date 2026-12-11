@@ -15,7 +15,7 @@ import type { KeyboardEvent, Ref } from "react";
 import { fromKg, fromPercent, fromYuanPerKg, money, priceNumber, toKg, weight } from "@/lib/format";
 import { useSoftKeyboardVisible } from "@/hooks/useSoftKeyboard";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { Keypad, KeypadFloat, digitKeys } from "@/components/ui/keypad";
+import { Keypad, KeypadFloat, digitKeys, KeypadInput } from "@/components/ui/keypad";
 import { cn } from "cn";
 
 export interface NumFieldProps {
@@ -441,6 +441,54 @@ export function MoneyLine({
         <span className={cn("tnum tabular-nums", emphasis ? "text-lg font-bold" : "text-sm")}>{money(valueFen)}</span>
         {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
       </span>
+    </div>
+  );
+}
+
+/**
+ * 通用「标签 + 数字键盘」字段：基础档案各分区与档案字段维护页都要它，
+ * 从前长在 `MastersPage.tsx` 里，档案字段独立成页后两处都得用，就收到这个数值字段的家里。
+ *
+ * 与同文件的 `NumField` 不同：本组件**不回写数值**，值就是一串文本——排序号那种
+ * 「留空表示自动」的语义，落成 number 就分不出「没填」与「填了 0」。
+ */
+export function DecimalField({
+  label,
+  value,
+  onChange,
+  decimal = false,
+  maxLength = 8,
+  placeholder,
+  error,
+}: {
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+  /** 百分比、单价这类带小数的给 true；位数、份数、容量这类整数不给小数点 */
+  decimal?: boolean;
+  maxLength?: number;
+  placeholder?: string;
+  /** 校验失败：数字框红框 + 紧贴其下的红字提示 */
+  error?: string;
+}) {
+  return (
+    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+      <span>{label}</span>
+      <KeypadInput
+        aria-label={label}
+        aria-invalid={error ? true : undefined}
+        value={value}
+        onChangeValue={onChange}
+        keys={digitKeys({ decimalPoint: decimal })}
+        columns={6}
+        maxLength={maxLength}
+        toggleLabel="数字"
+        inputMode={decimal ? "decimal" : "numeric"}
+        autoComplete="off"
+        placeholder={placeholder}
+        inputClassName="tnum text-sm"
+      />
+      {error && <span className="text-destructive">{error}</span>}
     </div>
   );
 }

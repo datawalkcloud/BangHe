@@ -17,11 +17,12 @@ use rusqlite::{params, Connection};
 use banghe_lib::auth::{self, authenticate, Kind, PWD_UNSET};
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::masters::{
-    delete_party_field, delete_slot, delete_variety_category, delete_warehouse, get_station,
-    list_party_field_value_rows, list_party_fields, list_prices, list_settings,
-    list_staff, list_varieties, list_variety_categories, list_variety_grades, list_warehouses, save_party_field,
+    apply_custom_field_values, custom_field_values, delete_custom_field, delete_slot, delete_variety_category,
+    delete_warehouse, get_station,
+    list_custom_field_value_rows, list_custom_fields, list_prices, list_settings,
+    list_staff, list_varieties, list_variety_categories, list_variety_grades, list_warehouses, save_custom_field,
     save_price, save_setting, save_slot, save_staff, save_variety, save_variety_category, save_variety_grade,
-    save_warehouse, DeletePartyFieldInput, PartyFieldInput, PartyFieldValue,
+    save_warehouse, CustomFieldInput, CustomFieldValue, DeleteCustomFieldInput,
     PriceInput, Setting, SettingInput, SlotInput, StaffInput, VarietyCategoryInput, VarietyGradeInput, VarietyInput,
     WarehouseInput,
 };
@@ -997,14 +998,17 @@ fn deleting_a_category_does_not_touch_variety_category_text() {
 /* ------------------------------------------------ §9.31 / §9.32 档案自定义字段 */
 
 /// 一条字段定义的测试助手：默认挂在农户 + 种粮大户上、不必填、单行文本。
-fn field_input(label: &str) -> PartyFieldInput {
-    PartyFieldInput {
+/// 一条字段定义的测试助手：默认挂在农户 + 种粮大户上、不必填、单行文本。
+/// 0045 泛化后一律显式带 `entity`，本轮只有 `party` 接通。
+fn field_input(label: &str) -> CustomFieldInput {
+    CustomFieldInput {
         id: None,
+        entity: "party".into(),
         label: label.into(),
         data_type: "text".into(),
         unit: None,
         dict_values: vec![],
-        party_types: vec!["farmer".into(), "large_grower".into()],
+        scope_values: vec!["farmer".into(), "large_grower".into()],
         required: 0,
         sort_order: 0,
         is_active: 1,
@@ -1014,8 +1018,8 @@ fn field_input(label: &str) -> PartyFieldInput {
 }
 
 /// 一格的提交值。
-fn cf(field_id: i64, value: &str) -> PartyFieldValue {
-    PartyFieldValue { field_id, value_text: value.into() }
+fn cf(field_id: i64, value: &str) -> CustomFieldValue {
+    CustomFieldValue { field_id, value_text: value.into() }
 }
 
 fn empty_party_save() -> PartySaveInput {
@@ -1027,7 +1031,7 @@ fn empty_party_save() -> PartySaveInput {
 }
 
 /// 只改自定义字段的那次保存：主表一个字段都不动，靠 `custom_values` 触发值表写入。
-fn with_values(party_id: i64, values: Vec<PartyFieldValue>) -> PartySaveInput {
+fn with_values(party_id: i64, values: Vec<CustomFieldValue>) -> PartySaveInput {
     PartySaveInput { id: Some(party_id), custom_values: Some(values), ..empty_party_save() }
 }
 
@@ -1052,52 +1056,53 @@ fn new_party_named(conn: &Connection, name: &str, idc: &str) -> i64 {
 #[test]
 fn migration_leaves_the_field_dictionary_empty() {
     let conn = db();
-    assert!(list_party_fields(&conn).unwrap().is_empty(), "0043 不灌任何种子字段");
-    assert!(list_party_field_value_rows(&conn).unwrap().is_empty());
+    assert!(list_custom_fields(&conn, "party").unwrap().is_empty(), "0043 不灌任何种子字段");
+    assert!(list_custom_field_value_rows(&conn, "party").unwrap().is_empty());
 }
 
 /// 字段字典的基本盘：空名、重名、类型越界、身份越界、一格身份都没勾，五样都要挡。
 #[test]
-fn party_field_save_validates_label_type_and_scope() {
+fn custom_field_save_validates_label_type_and_scope() {
     let conn = db();
     let a = actor();
-    let v = save_party_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
+    let v = save_custom_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
     assert_eq!(v.label, "所属村集体经济组织");
-    assert_eq!(v.party_types, vec!["farmer".to_string(), "large_grower".to_string()]);
-    assert!(save_party_field(&conn, &a, field_input("所属村集体经济组织")).unwrap_err().contains("已有同名字段"));
-    assert!(save_party_field(&conn, &a, field_input("  ")).unwrap_err().contains("字段名称必填"));
+    assert_eq!(v.scope_values, vec!["farmer".to_string(), "large_grower".to_string()]);
+    assert!(save_custom_field(&conn, &a, field_input("所属村集体经济组织")).unwrap_err().contains("已有同名字段"));
+    assert!(save_custom_field(&conn, &a, field_input("  ")).unwrap_err().contains("字段名称必填"));
 
     let mut bad_type = field_input("坏类型");
     bad_type.data_type = "money".into();
-    assert!(save_party_field(&conn, &a, bad_type).unwrap_err().contains("不在值域内"));
+    assert!(save_custom_field(&conn, &a, bad_type).unwrap_err().contains("不在值域内"));
 
     let mut bad_scope = field_input("坏身份");
-    bad_scope.party_types = vec!["household".into()];
-    assert!(save_party_field(&conn, &a, bad_scope).unwrap_err().contains("不在值域内"));
+    bad_scope.scope_values = vec!["household".into()];
+    assert!(save_custom_field(&conn, &a, bad_scope).unwrap_err().contains("不在值域内"));
 
     let mut no_scope = field_input("没勾身份");
-    no_scope.party_types = vec![];
-    assert!(save_party_field(&conn, &a, no_scope).unwrap_err().contains("至少勾一种身份"));
+    no_scope.scope_values = vec![];
+    let e = save_custom_field(&conn, &a, no_scope).unwrap_err();
+    assert!(e.contains("至少勾一项"), "一个范围都不勾要挡：{e}");
 }
 
-/// 停用的旧名不挡新建（`uk_party_field_label` 是部分唯一索引），启用行之间照旧互斥。
+/// 停用的旧名不挡新建（`uk_custom_field_label` 是部分唯一索引），启用行之间照旧互斥。
 /// 站长常要「把老字段停掉、按本地说法重建一根」，全表唯一会把他堵死。
 #[test]
 fn a_retired_field_frees_its_label_for_reuse() {
     let conn = db();
     let a = actor();
-    let old = save_party_field(&conn, &a, field_input("面积")).unwrap();
+    let old = save_custom_field(&conn, &a, field_input("面积")).unwrap();
     let mut off = field_input("面积");
     off.id = Some(old.id);
     off.is_active = 0;
-    save_party_field(&conn, &a, off).unwrap();
+    save_custom_field(&conn, &a, off).unwrap();
 
-    let fresh = save_party_field(&conn, &a, field_input("面积")).unwrap();
+    let fresh = save_custom_field(&conn, &a, field_input("面积")).unwrap();
     assert_ne!(fresh.id, old.id, "停用的同名不该挡新建");
 
     let mut dup = field_input("面积");
-    dup.party_types = vec!["company".into()];
-    assert!(save_party_field(&conn, &a, dup).unwrap_err().contains("已有同名字段"), "两根启用的同名仍要互斥");
+    dup.scope_values = vec!["company".into()];
+    assert!(save_custom_field(&conn, &a, dup).unwrap_err().contains("已有同名字段"), "两根启用的同名仍要互斥");
 }
 
 /// 形状校验只守形状：数字解析不了、日期不是 `YYYY-MM-DD` 都拒；
@@ -1109,14 +1114,14 @@ fn field_value_shape_is_checked_but_select_candidates_are_not_a_whitelist() {
     let mut area = field_input("种植面积");
     area.data_type = "number".into();
     area.unit = Some("亩".into());
-    let area = save_party_field(&conn, &a, area).unwrap();
+    let area = save_custom_field(&conn, &a, area).unwrap();
     let mut crop = field_input("主要农作物");
     crop.data_type = "select".into();
     crop.dict_values = vec!["玉米".into(), "小麦".into()];
-    let crop = save_party_field(&conn, &a, crop).unwrap();
+    let crop = save_custom_field(&conn, &a, crop).unwrap();
     let mut on = field_input("入社年份");
     on.data_type = "date".into();
-    let on = save_party_field(&conn, &a, on).unwrap();
+    let on = save_custom_field(&conn, &a, on).unwrap();
     let pid = new_party_named(&conn, "孙大娘", "341221198203159011");
 
     let e = save_party(&conn, &a, with_values(pid, vec![cf(area.id, "五十亩")])).unwrap_err();
@@ -1139,7 +1144,7 @@ fn a_required_field_blocks_the_save_and_leaves_no_orphan_party() {
     let a = actor();
     let mut org = field_input("所属村集体经济组织");
     org.required = 1;
-    let org = save_party_field(&conn, &a, org).unwrap();
+    let org = save_custom_field(&conn, &a, org).unwrap();
 
     let e = {
         // 照命令层 `write_tx` 那样跑：事务 + `?` 即回滚，测试直接调 `save_party` 是没有这层保护的
@@ -1189,8 +1194,8 @@ fn a_required_field_blocks_the_save_and_leaves_no_orphan_party() {
 fn field_values_are_scoped_to_the_visible_set() {
     let conn = db();
     let a = actor();
-    let area = save_party_field(&conn, &a, field_input("种植面积")).unwrap();
-    let org = save_party_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
+    let area = save_custom_field(&conn, &a, field_input("种植面积")).unwrap();
+    let org = save_custom_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
     let pid = new_party_named(&conn, "孙大娘", "341221198203159012");
 
     save_party(&conn, &a, with_values(pid, vec![cf(area.id, "50"), cf(org.id, "三桥村")])).unwrap();
@@ -1210,9 +1215,9 @@ fn field_values_are_scoped_to_the_visible_set() {
     save_party(&conn, &a, with_values(p2, vec![cf(area.id, "88"), cf(org.id, "石桥村")])).unwrap();
     let mut off = field_input("种植面积");
     off.id = Some(area.id);
-    off.party_types = area.party_types.clone();
+    off.scope_values = area.scope_values.clone();
     off.is_active = 0;
-    save_party_field(&conn, &a, off).unwrap();
+    save_custom_field(&conn, &a, off).unwrap();
     save_party(&conn, &a, with_values(p2, vec![cf(org.id, "石桥村")])).unwrap();
     let kept = get_party(&conn, p2).unwrap().unwrap();
     assert_eq!(
@@ -1228,11 +1233,11 @@ fn values_filled_for_another_party_type_survive_a_type_change() {
     let conn = db();
     let a = actor();
     let mut corp = field_input("企业补充说明");
-    corp.party_types = vec!["company".into()];
-    let corp = save_party_field(&conn, &a, corp).unwrap();
+    corp.scope_values = vec!["company".into()];
+    let corp = save_custom_field(&conn, &a, corp).unwrap();
     let mut farm = field_input("种植面积");
-    farm.party_types = vec!["farmer".into()];
-    let farm = save_party_field(&conn, &a, farm).unwrap();
+    farm.scope_values = vec!["farmer".into()];
+    let farm = save_custom_field(&conn, &a, farm).unwrap();
 
     let pid = save_party(
         &conn,
@@ -1271,7 +1276,7 @@ fn values_filled_for_another_party_type_survive_a_type_change() {
 fn party_search_matches_field_values_but_skips_retired_fields() {
     let conn = db();
     let a = actor();
-    let org = save_party_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
+    let org = save_custom_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
     let pid = new_party_named(&conn, "孙大娘", "341221198203159013");
     save_party(&conn, &a, with_values(pid, vec![cf(org.id, "石桥村合作社")])).unwrap();
 
@@ -1280,9 +1285,9 @@ fn party_search_matches_field_values_but_skips_retired_fields() {
 
     let mut off = field_input("所属村集体经济组织");
     off.id = Some(org.id);
-    off.party_types = org.party_types.clone();
+    off.scope_values = org.scope_values.clone();
     off.is_active = 0;
-    save_party_field(&conn, &a, off).unwrap();
+    save_custom_field(&conn, &a, off).unwrap();
     assert!(!list_parties(&conn, "石桥村", None).unwrap().iter().any(|x| x.id == pid), "停用字段不再参与检索");
 }
 
@@ -1292,46 +1297,47 @@ fn party_search_matches_field_values_but_skips_retired_fields() {
 fn deleting_a_field_cascades_its_values_and_audits_the_count() {
     let conn = db();
     let a = actor();
-    let area = save_party_field(&conn, &a, field_input("种植面积")).unwrap();
+    let area = save_custom_field(&conn, &a, field_input("种植面积")).unwrap();
     let p1 = new_party_named(&conn, "孙大娘", "341221198203159021");
     let p2 = new_party_named(&conn, "李二", "341221198203159022");
     for pid in [p1, p2] {
         save_party(&conn, &a, with_values(pid, vec![cf(area.id, "42")])).unwrap();
     }
-    assert_eq!(list_party_field_value_rows(&conn).unwrap().len(), 2, "两张档案各一格");
+    assert_eq!(list_custom_field_value_rows(&conn, "party").unwrap().len(), 2, "两张档案各一格");
 
     // 命令层入参形状一并过一遍（operator_id 由会话给出，入参那个数只是占位）
-    let input = DeletePartyFieldInput { id: area.id, operator_id: 999 };
-    delete_party_field(&conn, &a, input.id).unwrap();
-    assert!(list_party_field_value_rows(&conn).unwrap().is_empty(), "删定义必须级联清值，不留孤儿行");
+    let input = DeleteCustomFieldInput { id: area.id, operator_id: 999 };
+    delete_custom_field(&conn, &a, input.id).unwrap();
+    assert!(list_custom_field_value_rows(&conn, "party").unwrap().is_empty(), "删定义必须级联清值，不留孤儿行");
     // 档案本身一行都没少：删的是字段，不是人
     assert_eq!(get_party(&conn, p1).unwrap().unwrap().party.name, "孙大娘");
 
     let reasons: Vec<String> = conn
-        .prepare("SELECT COALESCE(reason,'') FROM audit_log WHERE action='party_field.delete'")
+        .prepare("SELECT COALESCE(reason,'') FROM audit_log WHERE action='custom_field.delete'")
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(reasons.len(), 1);
-    assert!(reasons[0].contains("2 张档案"), "审计要点清受影响的档案数：{}", reasons[0]);
+    assert!(reasons[0].contains("2 行"), "审计要点清受影响条数：{}", reasons[0]);
 }
 
 /// 「想保数据」的正确出口是停用而不是删除：停用后值仍在，详情与导出照旧看得见。
 #[test]
 fn retiring_a_field_keeps_its_values_readable() {
+
     let conn = db();
     let a = actor();
-    let org = save_party_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
+    let org = save_custom_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
     let pid = new_party_named(&conn, "王三", "341221198203159031");
     save_party(&conn, &a, with_values(pid, vec![cf(org.id, "三桥村第一集体经济组织")])).unwrap();
 
     let mut off = field_input("所属村集体经济组织");
     off.id = Some(org.id);
-    off.party_types = org.party_types.clone();
+    off.scope_values = org.scope_values.clone();
     off.is_active = 0;
-    save_party_field(&conn, &a, off).unwrap();
+    save_custom_field(&conn, &a, off).unwrap();
 
     let got = get_party(&conn, pid).unwrap().unwrap();
     assert_eq!(got.party.custom_fields.len(), 1, "停用不该动已填的值");
@@ -1347,13 +1353,13 @@ fn retiring_a_field_keeps_its_values_readable() {
 fn created_by_comes_from_the_session_not_the_payload() {
     let conn = db();
     let a = actor(); // id = 1
-    let f = save_party_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
+    let f = save_custom_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
     assert_eq!(f.created_by, Some(a.id), "创建人应是会话里的站长");
 
     // 入参故意填一个别人的 id，仍应以会话为准
     let mut spoof = field_input("种植面积");
     spoof.operator_id = 999;
-    let f2 = save_party_field(&conn, &a, spoof).unwrap();
+    let f2 = save_custom_field(&conn, &a, spoof).unwrap();
     assert_eq!(f2.created_by, Some(a.id), "operator_id=999 不该被写进库");
 }
 
@@ -1362,13 +1368,13 @@ fn created_by_comes_from_the_session_not_the_payload() {
 fn editing_a_field_keeps_its_creator() {
     let conn = db();
     let a = actor();
-    let f = save_party_field(&conn, &a, field_input("旧名")).unwrap();
+    let f = save_custom_field(&conn, &a, field_input("旧名")).unwrap();
     assert_eq!(f.created_by, Some(a.id));
 
     let mut rename = field_input("新名");
     rename.id = Some(f.id);
-    rename.party_types = f.party_types.clone();
-    let after = save_party_field(&conn, &a, rename).unwrap();
+    rename.scope_values = f.scope_values.clone();
+    let after = save_custom_field(&conn, &a, rename).unwrap();
     assert_eq!(after.created_by, Some(a.id), "改名不该把作者抹掉");
     assert_eq!(after.label, "新名");
 }
@@ -1380,12 +1386,12 @@ fn fields_created_before_the_author_column_read_as_unknown_creator() {
     let conn = db();
     // 绕过服务层，复刻 0043 当时那条 INSERT（那时还没有 created_by 这一列）
     conn.execute(
-        "INSERT INTO party_field (label, data_type, party_types, required, sort_order, is_active, created_at)
-         VALUES ('历史字段', 'text', '[\"farmer\"]', 0, 1, 1, '2026-12-11T10:00:00.000+08:00')",
+        "INSERT INTO custom_field (entity, label, data_type, scope_values, required, sort_order, is_active, created_at)
+         VALUES ('party', '历史字段', 'text', '[\"farmer\"]', 0, 1, 1, '2026-12-11T10:00:00.000+08:00')",
         [],
     )
     .unwrap();
-    let row = list_party_fields(&conn).unwrap().into_iter().find(|f| f.label == "历史字段").unwrap();
+    let row = list_custom_fields(&conn, "party").unwrap().into_iter().find(|f| f.label == "历史字段").unwrap();
     assert_eq!(row.created_by, None, "老行作者留空，界面据此显示「--」");
     assert_eq!(row.description, None);
 }
@@ -1398,17 +1404,17 @@ fn description_is_trimmed_to_null_and_length_capped() {
     let a = actor();
     let mut blank = field_input("是否示范户");
     blank.description = Some("   ".into());
-    let f = save_party_field(&conn, &a, blank).unwrap();
+    let f = save_custom_field(&conn, &a, blank).unwrap();
     assert_eq!(f.description, None, "全空白应落成 NULL 而不是空串");
 
     let mut with = field_input("入社年份");
     with.description = Some("  按流转合同起始日填  ".into());
-    let f = save_party_field(&conn, &a, with).unwrap();
+    let f = save_custom_field(&conn, &a, with).unwrap();
     assert_eq!(f.description.as_deref(), Some("按流转合同起始日填"), "两端空白要削掉，中间保留");
 
     let mut long = field_input("长说明");
     long.description = Some("字".repeat(121));
-    let e = save_party_field(&conn, &a, long).unwrap_err();
+    let e = save_custom_field(&conn, &a, long).unwrap_err();
     assert!(e.contains("最长 120 字"), "超上限要报人话：{e}");
 }
 
@@ -1419,13 +1425,91 @@ fn description_can_be_cleared_back_to_empty() {
     let a = actor();
     let mut with = field_input("流转面积");
     with.description = Some("本户流转进来的面积".into());
-    let f = save_party_field(&conn, &a, with).unwrap();
+    let f = save_custom_field(&conn, &a, with).unwrap();
     assert_eq!(f.description.as_deref(), Some("本户流转进来的面积"));
 
     let mut cleared = field_input("流转面积");
     cleared.id = Some(f.id);
-    cleared.party_types = f.party_types.clone();
+    cleared.scope_values = f.scope_values.clone();
     cleared.description = Some("".into());
-    let after = save_party_field(&conn, &a, cleared).unwrap();
+    let after = save_custom_field(&conn, &a, cleared).unwrap();
     assert_eq!(after.description, None, "清空要真落成 NULL，不能留着旧说明");
+}
+
+/* ---------------------------------------- 按对象分（0045 泛化的两条新不变量） */
+
+/// 未接通的对象连写入口都不给。灰显只是界面上的拒绝，服务层必须也拒——
+/// 否则绕过界面就能建出一堆"字段建了、值没人写也没人读"的空壳对象。
+#[test]
+fn a_disabled_entity_refuses_to_store_fields() {
+    let conn = db();
+    let a = actor();
+    for code in ["warehouse", "storage_slot", "grain_variety"] {
+        let mut i = field_input("仓房备注");
+        i.entity = code.into();
+        let e = save_custom_field(&conn, &a, i).unwrap_err();
+        assert!(e.contains("还不能加自定义字段"), "{code} 未接通就该拒：{e}");
+    }
+    // 压根不在登记表里的对象码也要拒，别让它悄悄落库
+    let mut bogus = field_input("坏对象");
+    bogus.entity = "customer".into();
+    assert!(save_custom_field(&conn, &a, bogus).unwrap_err().contains("不在值域内"));
+    assert!(list_custom_fields(&conn, "warehouse").unwrap().is_empty(), "拒了就不该有任何行落库");
+}
+
+/// 同名只在本对象内互斥，跨对象可重名：仓房的「备注」与农户的「备注」是两回事。
+/// 若沿用 0043 那条全局唯一索引，接第二个对象时站长建「备注」会被莫名挡下。
+#[test]
+fn same_label_is_allowed_across_entities_and_isolated_within_one() {
+    let conn = db();
+    let a = actor();
+    let party = save_custom_field(&conn, &a, field_input("备注")).unwrap();
+    assert_eq!(party.entity, "party");
+
+    // 同对象同名（都启用）必须撞
+    let mut dup = field_input("备注");
+    dup.scope_values = vec!["company".into()];
+    assert!(save_custom_field(&conn, &a, dup).unwrap_err().contains("已有同名字段"));
+
+    // 字典按对象取：农户那边只看得到自己那条
+    let party_only = list_custom_fields(&conn, "party").unwrap();
+    assert_eq!(party_only.len(), 1, "别的对象的字段不许串进来");
+    assert!(list_custom_fields(&conn, "warehouse").unwrap().is_empty());
+}
+
+/// 值表按 `(entity, entity_id, field_id)` 归堆：同一个主键 id 在两个对象下是两行，
+/// 读一个对象不能读到另一个对象的值。泛化成多态列之后最容易出的错就在这里。
+#[test]
+fn values_are_keyed_by_entity_so_same_id_does_not_collide() {
+    let conn = db();
+    let a = actor();
+    let f = save_custom_field(&conn, &a, field_input("种植面积")).unwrap();
+    let pid = new_party_named(&conn, "孙大娘", "341221198203159051");
+
+    save_party(&conn, &a, with_values(pid, vec![cf(f.id, "50")])).unwrap();
+    assert_eq!(custom_field_values(&conn, "party", pid).unwrap().len(), 1);
+    // 同一个 id 当仓房主键去读：读不到，也不该报"数据错乱"
+    assert!(custom_field_values(&conn, "warehouse", pid).unwrap().is_empty(), "多态列必须按 entity 隔离");
+
+    // 批量读也一样：仓房侧拿不到农户的值行
+    let rows = list_custom_field_value_rows(&conn, "warehouse").unwrap();
+    assert!(rows.is_empty(), "批量读也要按对象过滤：{rows:?}");
+    let partyRows = list_custom_field_value_rows(&conn, "party").unwrap();
+    assert_eq!(partyRows.len(), 1);
+    assert_eq!(partyRows[0].entity, "party");
+    assert_eq!(partyRows[0].entity_id, pid);
+}
+
+/// 写值时校验对象一致：字段属于 `party`，就不能把值记到 `warehouse` 的同 id 行上。
+/// 多态列没有外键兜得住，这一句就是唯一那道闸。
+#[test]
+fn applying_values_rejects_a_field_from_another_entity() {
+    let conn = db();
+    let a = actor();
+    let f = save_custom_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
+    let pid = new_party_named(&conn, "李二", "341221198203159052");
+    // 直接把 entity 传成 warehouse：字段定义是 party 的，可见集为空，不该写进任何东西
+    apply_custom_field_values(&conn, "warehouse", pid, "house", &[cf(f.id, "三桥村")]).unwrap();
+    assert!(list_custom_field_value_rows(&conn, "warehouse").unwrap().is_empty(), "跨对象写值必须写不进去");
+    assert!(custom_field_values(&conn, "party", pid).unwrap().is_empty());
 }

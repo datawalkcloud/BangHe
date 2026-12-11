@@ -26,7 +26,7 @@ import type { WeighRecord } from "@/mock/types";
 import { INDICATORS, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_METHOD, PAYMENT_STATUS, TEST_METHOD, VOID_REASON_MIN } from "@/lib/constants";
 import { dateTime, money, orDash, percent, price as fmtPrice, density, weight, varietyLabel } from "@/lib/format";
 import { awaitingPayment, creditPayGate, unpaidFen } from "@/lib/settle-gate";
-import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots, partyFieldsQueryOptions } from "@/hooks/useLookups";
+import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots, customFieldsQueryOptions } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -404,12 +404,12 @@ export function OrderDetailBody({
   const reprintWeighOrder = () => {
     if (!station) return;
     void (async () => {
-      const dict = await queryClient.ensureQueryData(partyFieldsQueryOptions());
+      const dict = await queryClient.ensureQueryData(customFieldsQueryOptions("party"));
       printReceipt({
         scenario: "weigh_order",
         docNo: order.order_no,
         isReprint: weighPrinted > 0,
-        context: { station, names, order, qc, party: partyDetail ?? null, partyFields: dict, printNumber: weighPrinted + 1 },
+        context: { station, names, order, qc, party: partyDetail ?? null, customFields: dict, printNumber: weighPrinted + 1 },
       });
     })();
   };

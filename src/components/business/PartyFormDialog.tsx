@@ -22,7 +22,7 @@ import { ArrowRightIcon, ContactIcon, CreditCardIcon, Trash2Icon, UploadIcon } f
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import type { Party, PartyField } from "@/mock/types";
+import type { Party, CustomField } from "@/mock/types";
 import type { PartyType } from "@/lib/constants";
 import { PARTY_TYPE } from "@/lib/constants";
 import { validateIdCard } from "@/lib/format";
@@ -43,7 +43,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { WeightField } from "@/components/business/NumField";
 import { PlateField } from "@/components/business/PlateField";
-import { useWarehouses, useVisiblePartyFields } from "@/hooks/useLookups";
+import { useWarehouses, useVisibleCustomFields } from "@/hooks/useLookups";
 import { CreatableChoose } from "@/components/business/CreatableChoose";
 import { DatePicker } from "@/components/ui/date-picker";
 
@@ -67,7 +67,7 @@ export interface PartyForm {
   /**
    * 自定义字段（03 §9.31）的值：`field_id → 那格文本`。
    *
-   * 只装**当前身份可见**的那些字段（`useVisiblePartyFields` 筛出来的），切换身份时
+   * 只装**当前身份可见**的那些字段（`useVisibleCustomFields` 筛出来的），切换身份时
    * 已填的值留在对象里不删——否则磅员手滑点错一下类型，整屏填过的东西就没了。
    * 提交时按当时的可见集交出去（含空串＝清空那一格），不可见的字段后端一律不动。
    */
@@ -259,7 +259,7 @@ function CustomFieldControl({
   value,
   onChange,
 }: {
-  field: PartyField;
+  field: CustomField;
   value: string;
   onChange: (v: string) => void;
 }) {
@@ -376,7 +376,7 @@ export function PartyFormDialog({
    * 站长自建的档案字段（03 §9.31），已按当前身份筛成「这一张表单该渲的那几根」。
    * 切身份不删已填的值（都留在 `form.custom` 里），只是这一屏不再出现那几格。
    */
-  const { fields: customFields } = useVisiblePartyFields(form.party_type);
+  const { fields: customFields } = useVisibleCustomFields(form.party_type);
   /** 框内「刷身份证」的放卡监听：开着就一直寻卡，读到卡或被关掉才停 */
   const [scanOpen, setScanOpen] = useState(false);
 
@@ -584,7 +584,7 @@ export function PartyFormDialog({
     : undefined;
   const creditErr = form.creditYuan !== "" && !(Number(form.creditYuan) >= 0) ? "挂账额度不能为负" : "";
   /**
-   * 必填自定义字段就地标红。后端同样会拦（`apply_party_field_values`），但磅房现场要的是
+   * 必填自定义字段就地标红。后端同样会拦（`apply_custom_field_values`），但磅房现场要的是
    * "点保存之前就知道哪格没填"，而不是弹一句报错再自己找——与姓名/证号同一套归位显示。
    */
   const missingCustom = customFields.filter((f) => f.required === 1 && (form.custom[f.id] ?? "").trim() === "");

@@ -23,8 +23,8 @@ import { csvName } from "@/lib/csv";
 import { exportCsvFile } from "@/lib/export-csv";
 import { RANGE_PRESETS, resolveRange } from "@/lib/date-range";
 import { useHotkey } from "@/hooks/useHotkey";
-import { useStation, usePartyFields, usePartyFieldValueRows, useStaffNames } from "@/hooks/useLookups";
-import { formatPartyFieldBareValue, partyFieldCsvHeader } from "@/lib/party-fields";
+import { useStation, useCustomFields, useCustomFieldValueRows, useStaffNames } from "@/hooks/useLookups";
+import { formatCustomFieldBareValue, customFieldCsvHeader } from "@/lib/custom-fields";
 import { useSession } from "@/store/session";
 import { ReceiptPrintPreview } from "@/components/print/receipt/ReceiptPrintPreview";
 import { BarList, MiniBars, RatioBar, SplitBar, StatCard, StatCardGrid } from "@/components/business/StatCard";
@@ -234,8 +234,8 @@ function LedgerReport() {
    * 档案改了、迎检要的那份表就该跟着是新值。真要留痕的是数字与价格，那些都在 `weigh_order` 行上。
    * 已停用的字段一并导出（历史值别在 CSV 里凭空消失），顺序按维护页的 sort_order。
    */
-  const { data: partyFields = [] } = usePartyFields();
-  const { data: fieldValueRows = [] } = usePartyFieldValueRows();
+  const { data: customFields = [] } = useCustomFields("party");
+  const { data: fieldValueRows = [] } = useCustomFieldValueRows("party");
 
   const { data = [], isPending } = useQuery({
     queryKey: ["report", "ledger", from, to],
@@ -325,12 +325,12 @@ function LedgerReport() {
     // party_id → field_id → 值：台账一行一张磅单，同一档案的多行共用同一份档案值
     const valueIndex = new Map<number, Map<number, string>>();
     for (const v of fieldValueRows) {
-      if (!valueIndex.has(v.party_id)) valueIndex.set(v.party_id, new Map());
-      valueIndex.get(v.party_id)!.set(v.field_id, v.value_text);
+      if (!valueIndex.has(v.entity_id)) valueIndex.set(v.entity_id, new Map());
+      valueIndex.get(v.entity_id)!.set(v.field_id, v.value_text);
     }
-    const cfFields = partyFields.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+    const cfFields = customFields.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
     exportGuard(
-      ["序号", "业务日期", "磅单号", "售粮人", "身份", "证件号", "住址", ...cfFields.map(partyFieldCsvHeader), "品种", "等级", "车号", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣量kg", "结算重量kg", "水分%", "杂质%", "元/公斤", "粮款元", "扣款元", "应付元", "已付元", "未付元", "付款方式", "称重来源", "磅员", "化验员", "状态"],
+      ["序号", "业务日期", "磅单号", "售粮人", "身份", "证件号", "住址", ...cfFields.map(customFieldCsvHeader), "品种", "等级", "车号", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣量kg", "结算重量kg", "水分%", "杂质%", "元/公斤", "粮款元", "扣款元", "应付元", "已付元", "未付元", "付款方式", "称重来源", "磅员", "化验员", "状态"],
       data.map((r) => [
         r.seq,
         r.business_date,
@@ -342,7 +342,7 @@ function LedgerReport() {
         r.address,
         // 自定义字段列插在住址之后、品种之前：住址与它们同属"这个人是谁"，别把品种那条粮的线索挤散。
         // 值走导出专用口径：数字给裸值（单位已在表头），Excel 里那一列还能求和
-        ...cfFields.map((f) => formatPartyFieldBareValue(f, valueIndex.get(r.party_id)?.get(f.id))),
+        ...cfFields.map((f) => formatCustomFieldBareValue(f, valueIndex.get(r.party_id)?.get(f.id))),
         r.variety_name,
         r.grade ?? "",
         r.vehicle_no ?? "",

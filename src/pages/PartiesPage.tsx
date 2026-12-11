@@ -43,8 +43,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { usePartyColumnsPref } from "@/hooks/usePartyColumnsPref";
-import { usePartyFields, usePartyFieldValueRows } from "@/hooks/useLookups";
-import { formatPartyFieldValue } from "@/lib/party-fields";
+import { useCustomFields, useCustomFieldValueRows } from "@/hooks/useLookups";
+import { formatCustomFieldValue } from "@/lib/custom-fields";
 
 export function PartiesPage() {
   const queryClient = useQueryClient();
@@ -52,8 +52,8 @@ export function PartiesPage() {
   const cardError = useDeviceStore((s) => s.reader.idcard.error);
   const lastCard = useDeviceStore((s) => s.reader.idcard.last);
   /** 站长自建的档案字段与已填值（03 §9.31）：列表默认不铺这些列，勾选后才加进来 */
-  const { data: partyFields = [] } = usePartyFields();
-  const { data: fieldValueRows = [] } = usePartyFieldValueRows();
+  const { data: customFields = [] } = useCustomFields("party");
+  const { data: fieldValueRows = [] } = useCustomFieldValueRows("party");
   const { shown: shownFieldIds, toggle: toggleShownField } = usePartyColumnsPref();
   const [kw, setKw] = useState("");
   const [type, setType] = useState<PartyType | "all">("all");
@@ -154,8 +154,8 @@ export function PartiesPage() {
 
   /** 勾中的字段按维护页的 sort_order 排，列顺序与表单里那一屏一致 */
   const shownFields = useMemo(
-    () => partyFields.filter((f) => shownFieldIds.includes(f.id)).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
-    [partyFields, shownFieldIds],
+    () => customFields.filter((f) => shownFieldIds.includes(f.id)).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+    [customFields, shownFieldIds],
   );
 
   const columns = useMemo<Column<Party>[]>(
@@ -213,10 +213,10 @@ export function PartiesPage() {
         key: `cf-${f.id}`,
         header: f.label,
         cell: (p) => {
-          const text = formatPartyFieldValue(f, valueIndex.get(p.id)?.get(f.id));
+          const text = formatCustomFieldValue(f, valueIndex.get(p.id)?.get(f.id));
           return <span className="block max-w-[12rem] truncate">{text === "" ? "—" : text}</span>;
         },
-        sortValue: (p) => formatPartyFieldValue(f, valueIndex.get(p.id)?.get(f.id)),
+        sortValue: (p) => formatCustomFieldValue(f, valueIndex.get(p.id)?.get(f.id)),
       })),
       {
         key: "__actions",
@@ -341,10 +341,10 @@ export function PartiesPage() {
             没人勾之前就把它撑宽是添乱。选择记在人自己的界面偏好里（与工作台布局同一条路子），
             磅员勾村组、出纳勾面积，互不干扰。
           */}
-          {partyFields.some((f) => f.is_active === 1) && (
+          {customFields.some((f) => f.is_active === 1) && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
               <span className="shrink-0">列表显示字段</span>
-              {partyFields
+              {customFields
                 .filter((f) => f.is_active === 1)
                 .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
                 .map((f) => (

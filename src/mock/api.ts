@@ -32,9 +32,10 @@ import type {
   OutboundSaveInput,
   PageResult,
   Party,
-  PartyField,
-  PartyFieldValue,
-  PartyFieldValueRow,
+  CustomField,
+  CustomFieldEntity,
+  CustomFieldValue,
+  CustomFieldValueRow,
   PaymentRecord,
   PrintLog,
   PriceList,
@@ -54,6 +55,7 @@ import type {
 } from "./types";
 import type { CardStatus, DeviceStatus, OrderStatus, PaperKind, PaymentMethod, PrintChannel } from "@/lib/constants";
 import { DEFAULT_GRADE_TEMPLATE, PARTY_TYPE, VOID_REASON_MIN } from "@/lib/constants";
+import { CUSTOM_FIELD_ENTITY } from "./types";
 import { stamp, type PrintVerify } from "@/lib/print-guard";
 // 价目取现行价的规则只有一份（`lookupPrice`）：制单带挂牌价、磅单改价、结算这条改价闸
 // 三处都必须用同一套，否则"制单带出来的价"与"结算框铺出来的价"会不是同一个数
@@ -61,11 +63,11 @@ import { lookupPrice } from "@/lib/settle-defaults";
 import { applyAlign } from "@/lib/scale-align";
 import {
   ALL_SLOTS,
-  commitPartyFieldValues,
+  commitCustomFieldValues,
   parties,
-  partyFields,
-  partyFieldValues,
-  planPartyFieldValues,
+  customFields,
+  customFieldValues,
+  planCustomFieldValues,
   priceLists,
   quickOptions,
   settings,
@@ -297,7 +299,7 @@ export const api = {
   /* ---------------------------------------------------------- 售粮人 */
   /**
    * 档案列表。真库把自定义字段值一并带出（要铺列、要按值检索），mock 同一形状：
-   * 每次读都从 `partyFieldValues` 现堆一份挂到行上——那张堆才是值的唯一真相，
+   * 每次读都从 `customFieldValues` 现堆一份挂到行上——那张堆才是值的唯一真相，
    * `parties[i].custom_fields` 只是占位，免得两处各存一份改一路忘一路。
    *
    * 关键字检索也吃字段值与字段名（03 §9.31）：站长按「所属村集体经济组织」筛人，
@@ -306,7 +308,7 @@ export const api = {
   async listParties(keyword = "", type?: Party["party_type"] | "all"): Promise<Party[]> {
     await sleep();
     const kw = keyword.trim().toLowerCase();
-    const activeLabels = new Map(partyFields.filter((f) => f.is_active === 1).map((f) => [f.id, f.label]));
+    const activeLabels = new Map(customFields.filter((f) => f.is_active === 1).map((f) => [f.id, f.label]));
     return parties
       .filter((p) => {
         if (type && type !== "all" && p.party_type !== type) return false;
@@ -756,75 +758,94 @@ export const api = {
     return removed;
   },
 
-  /* ---------------------------- 档案自定义字段字典（§9.31 / §9.32，迁移 0043） */
+  /* ---------------------------- 自定义字段字典（§9.31 / §9.32，迁移 0045 泛化） */
 
-  /** 字段整表（含停用行）：维护页要看得到停用的，档案表单由前端按身份 + is_active 过滤 */
-  async partyFields(): Promise<PartyField[]> {
+  /** 某对象的字段整表（含停用行）：维护页要看得到停用的，表单侧按范围 + is_active 过滤 */
+  async customFields(entity: CustomFieldEntity): Promise<CustomField[]> {
     await sleep(0);
-    return partyFields.map((f) => ({ ...f, dict_values: [...f.dict_values], party_types: [...f.party_types] }));
+    return customFields
+      .filter((f) => f.entity === entity)
+      .map((f) => ({ ...f, dict_values: [...f.dict_values], scope_values: [...f.scope_values] }));
   },
 
-  /** 档案列表侧的批量值行（铺列与按值筛选用），与真库 `master_party_field_value_rows` 同形 */
-  async partyFieldValueRows(): Promise<PartyFieldValueRow[]> {
+  /** 可加字段的对象清单。`enabled=false` 的在界面上灰显，写接口也一律拒。 */
+  async customFieldEntities(): Promise<{ code: CustomFieldEntity; label: string; scope_hint: string; enabled: boolean }[]> {
     await sleep(0);
-    return partyFieldValues.map((v) => ({ ...v }));
+    return (Object.keys(CUSTOM_FIELD_ENTITY) as CustomFieldEntity[]).map((code) => ({
+      code,
+      label: CUSTOM_FIELD_ENTITY[code].label,
+      scope_hint: code === "party" ? "出现在哪些身份的档案上" : "",
+      enabled: CUSTOM_FIELD_ENTITY[code].enabled,
+    }));
+  },
+
+  /** 列表侧的批量值行（铺列与按值筛选用），与真库 `master_custom_field_value_rows` 同形 */
+  async customFieldValueRows(entity: CustomFieldEntity): Promise<CustomFieldValueRow[]> {
+    await sleep(0);
+    return customFieldValues.filter((v) => v.entity === entity).map((v) => ({ ...v, entity }));
   },
 
   /**
-   * 新增 / 修改一个字段定义。与真库 `master_save_party_field` 同一套闸：
-   * 名称必填、启用行内不重名，类型与身份都在值域内，候选去空白去重保序。
+   * 新增 / 修改一个字段。与真库 `master_save_custom_field` 同一套闸：对象必须已接通、
+   * 名称必填、同对象启用行内不重名，类型与范围都在值域内，候选去空白去重保序。
    */
-  async savePartyField(
-    input: Partial<PartyField> & {
+  async saveCustomField(
+    input: Partial<CustomField> & {
       label: string;
-      data_type: PartyField["data_type"];
-      party_types: PartyField["party_types"];
+      entity: CustomFieldEntity;
+      data_type: CustomField["data_type"];
+      scope_values: string[];
       operator_id: number;
       id?: number | null;
     },
-  ): Promise<PartyField> {
+  ): Promise<CustomField> {
     await sleep(60);
+    const ent = CUSTOM_FIELD_ENTITY[input.entity];
+    if (!ent) throw new Error(`对象「${input.entity}」不在值域内`);
+    if (!ent.enabled) throw new Error(`「${ent.label}」还不能加自定义字段`);
     const label = input.label.trim();
     if (!label) throw new Error("字段名称必填：表单、详情页与导出表头都显示它");
-    const TYPES: PartyField["data_type"][] = ["text", "textarea", "number", "date", "select", "bool"];
+    const TYPES: CustomField["data_type"][] = ["text", "textarea", "number", "date", "select", "bool"];
     if (!TYPES.includes(input.data_type)) {
       throw new Error(`字段类型「${input.data_type}」不在值域内（${TYPES.join(" / ")}）`);
     }
-    const ids = Object.keys(PARTY_TYPE) as PartyField["party_types"];
-    const partyTypes = [...new Set(input.party_types)] as PartyField["party_types"];
-    if (partyTypes.length === 0) throw new Error("至少勾一种身份：这个字段要出现在哪些档案的表单里");
-    for (const t of partyTypes) {
-      if (!ids.includes(t)) throw new Error(`身份「${t}」不在值域内（${ids.join(" / ")}）`);
+    // 范围值域按对象解释：本轮只有 party，认 §9.6 五类身份
+    const scopeIds = Object.keys(PARTY_TYPE);
+    const scopeValues = [...new Set(input.scope_values)];
+    if (scopeValues.length === 0) throw new Error(`至少勾一项：${ent.label === "农户单位" ? "出现在哪些身份的档案上" : "这个字段要出现在哪些范围上"}`);
+    for (const t of scopeValues) {
+      if (!scopeIds.includes(t)) throw new Error(`身份「${t}」不在值域内（${scopeIds.join(" / ")}）`);
     }
     const dictValues = [...new Set((input.dict_values ?? []).map((v) => v.trim()).filter(Boolean))];
     // 说明上限与真库 `masters.rs::DESCRIPTION_MAX_CHARS` 同值：它要挂在输入框下面当提示
     const desc = input.description?.trim() ?? "";
     if (desc.length > 120) throw new Error(`字段说明最长 120 字，当前 ${desc.length} 字`);
-    if (partyFields.some((f) => f.label === label && f.is_active === 1 && f.id !== input.id)) {
+    if (customFields.some((f) => f.entity === input.entity && f.label === label && f.is_active === 1 && f.id !== input.id)) {
       throw new Error(`已有同名字段「${label}」，换一个名字`);
     }
-    const idx = input.id != null ? partyFields.findIndex((f) => f.id === input.id) : -1;
+    const idx = input.id != null ? customFields.findIndex((f) => f.id === input.id) : -1;
     if (idx >= 0) {
-      const before = partyFields[idx];
-      const next: PartyField = {
+      const before = customFields[idx];
+      if (before.entity !== input.entity) throw new Error("字段所属对象不能改，请在新对象下重建");
+      const next: CustomField = {
         ...before,
         label,
         data_type: input.data_type,
         unit: input.unit?.trim() || null,
         dict_values: dictValues,
-        party_types: partyTypes,
+        scope_values: scopeValues,
         required: (input.required ?? before.required) as 0 | 1,
         sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : before.sort_order,
         is_active: (input.is_active ?? before.is_active) as 0 | 1,
         // 改字段不换作者：created_by 从 before 原样带过来，与真库那条 UPDATE 不带这一列同口径
         description: input.description?.trim() || null,
       };
-      partyFields[idx] = next;
+      customFields[idx] = next;
       // 改了类型：真库不清历史（清就是丢数据），只在审计里点明有多少格要复核，mock 同话术
-      const used = before.data_type !== next.data_type ? partyFieldValues.filter((v) => v.field_id === next.id).length : 0;
+      const used = before.data_type !== next.data_type ? customFieldValues.filter((v) => v.field_id === next.id).length : 0;
       auditMaster(
-        "party_field.update",
-        "party_field",
+        "custom_field.update",
+        "custom_field",
         label,
         input.operator_id,
         before.data_type !== next.data_type
@@ -833,48 +854,53 @@ export const api = {
       );
       return { ...next };
     }
-    const created: PartyField = {
-      id: partyFields.reduce((m, f) => Math.max(m, f.id), 0) + 1,
+    const created: CustomField = {
+      id: customFields.reduce((m, f) => Math.max(m, f.id), 0) + 1,
+      entity: input.entity,
       label,
       data_type: input.data_type,
       unit: input.unit?.trim() || null,
       dict_values: dictValues,
-      party_types: partyTypes,
+      scope_values: scopeValues,
       required: (input.required ?? 0) as 0 | 1,
-      sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : partyFields.length + 1,
+      sort_order:
+        input.sort_order && input.sort_order > 0
+          ? input.sort_order
+          : customFields.filter((f) => f.entity === input.entity).length + 1,
       is_active: (input.is_active ?? 1) as 0 | 1,
       created_by: input.operator_id,
       created_at: localIso(new Date()),
       description: input.description?.trim() || null,
     };
-    partyFields.push(created);
-    auditMaster("party_field.create", "party_field", label, input.operator_id);
+    customFields.push(created);
+    auditMaster("custom_field.create", "custom_field", label, input.operator_id);
     return { ...created };
   },
 
   /**
-   * 删除一个字段定义。物理删 + 连带清掉所有档案上那一格的值（§9.31 的删除口径），
-   * 与三张软字典不同——那三张业务列存文本、不引用行 id，本表的值是按 field_id 挂的。
-   * 想保数据该用「停用」，这里把受影响的档案数写进审计，让站长看得见自己抹了什么。
+   * 删除一个字段定义，并连带清掉所有对象行上的那一格值（§9.31 的删除口径）。
+   * 与三张软字典不同——那三张业务列存文本、不引用行 id；本表的值是按 field_id 挂的，
+   * 而 `entity_id` 是多态列建不了外键，所以清值必须写在这里，漏掉就是永远删不掉的孤儿行。
+   * 想保数据该用「停用」，这里把受影响条数写进审计，让站长看得见自己抹了什么。
    */
-  async deletePartyField(input: { id: number; operator_id: number }): Promise<PartyField> {
+  async deleteCustomField(input: { id: number; operator_id: number }): Promise<CustomField> {
     await sleep(60);
-    const idx = partyFields.findIndex((f) => f.id === input.id);
+    const idx = customFields.findIndex((f) => f.id === input.id);
     if (idx < 0) throw new Error("这个字段不存在");
-    const [removed] = partyFields.splice(idx, 1);
+    const [removed] = customFields.splice(idx, 1);
     let used = 0;
-    for (let i = partyFieldValues.length - 1; i >= 0; i--) {
-      if (partyFieldValues[i].field_id === removed.id) {
+    for (let i = customFieldValues.length - 1; i >= 0; i--) {
+      if (customFieldValues[i].field_id === removed.id) {
         used += 1;
-        partyFieldValues.splice(i, 1);
+        customFieldValues.splice(i, 1);
       }
     }
     auditMaster(
-      "party_field.delete",
-      "party_field",
+      "custom_field.delete",
+      "custom_field",
       removed.label,
       input.operator_id,
-      used > 0 ? `已同时清掉 ${used} 张档案上的这一格值；要保留请改用「停用」` : undefined,
+      used > 0 ? `已同时清掉 ${used} 行上的这一格值；要保留请改用「停用」` : undefined,
     );
     return removed;
   },
@@ -894,7 +920,7 @@ export const api = {
       operator_id: number;
       id?: number | null;
       /** 档案表单提交的当前身份可见启用字段全集（03 §9.32）。缺键＝这次不碰自定义字段 */
-      custom_values?: PartyFieldValue[];
+      custom_values?: CustomFieldValue[];
     },
   ): Promise<Party> {
     await sleep(120);
@@ -908,7 +934,7 @@ export const api = {
       // 自定义字段按**保存后**的身份过滤，与真库同一条：顺手把农户改成合作社时，
       // 新身份下可见的必填字段要一起判、可见的格要一起写
       if (custom_values) {
-        commitPartyFieldValues(next.id, next.party_type, planPartyFieldValues(next.party_type, custom_values));
+        commitCustomFieldValues("party", next.id, next.party_type, planCustomFieldValues("party", next.party_type, custom_values));
       }
       next.custom_fields = valuesOfParty(next.id);
       auditMaster("party.update", "party", next.code, input.operator_id);
@@ -919,7 +945,7 @@ export const api = {
       throw new Error("身份证号与手机号至少填一个：证号读卡带入或手工录入，只留电话也可以建档");
     // 自定义字段先校验再落堆：真库靠 `write_tx` 事务回滚，mock 没有事务，
     // 只能靠"先算好、后入列"达到同样效果——不然必填没过，档案却已经建出来了。
-    const pending = input.custom_values ? planPartyFieldValues(input.party_type, input.custom_values) : null;
+    const pending = input.custom_values ? planCustomFieldValues("party", input.party_type, input.custom_values) : null;
     const created: Party = {
       id: parties.reduce((m, p) => Math.max(m, p.id), 0) + 1,
       code: `P${String(parties.length + 1).padStart(4, "0")}`,
@@ -945,7 +971,7 @@ export const api = {
       custom_fields: [],
     };
     parties.unshift(created);
-    if (pending) commitPartyFieldValues(created.id, created.party_type, pending);
+    if (pending) commitCustomFieldValues("party", created.id, created.party_type, pending);
     created.custom_fields = valuesOfParty(created.id);
     auditMaster("party.create", "party", created.code, input.operator_id);
     return created;
@@ -974,8 +1000,8 @@ export const api = {
     }
     const [removed] = parties.splice(idx, 1);
     // mock 不建模软删，行直接摘掉；挂在它下面的自定义字段值一并清，否则「已填 N 档」会数着死人
-    for (let i = partyFieldValues.length - 1; i >= 0; i--) {
-      if (partyFieldValues[i].party_id === input.party_id) partyFieldValues.splice(i, 1);
+    for (let i = customFieldValues.length - 1; i >= 0; i--) {
+      if (customFieldValues[i].entity === "party" && customFieldValues[i].entity_id === input.party_id) customFieldValues.splice(i, 1);
     }
     auditMaster("party.delete", "party", removed.code, input.operator_id, `删除档案 ${removed.name}（${removed.code}）`);
     return { ...removed, custom_fields: [] };

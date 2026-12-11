@@ -5,8 +5,8 @@ import { LAYOUT } from "./paper";
 import { SCENARIOS } from "./scenarios";
 import { BLOCK_LABEL, CODE_STYLE_LABEL, FONT_LABEL, type FieldKind, type ReceiptFont, type ReceiptScenario, type ReceiptSection, type ReceiptTemplate } from "./types";
 import { bindingsOf, liftLegacyContents } from "./content";
-import { parsePartyFieldId } from "@/lib/party-fields";
-import type { PartyField } from "@/mock/types";
+import { parseCustomFieldId } from "@/lib/custom-fields";
+import type { CustomField } from "@/mock/types";
 
 const FORMAT = "banghe.receipt-template";
 /**
@@ -192,7 +192,7 @@ export function unavailableTemplateBindings(template: ReceiptTemplate, aliveArch
       : section.kind === "grid" ? section.rows?.flatMap(({ cells }) => cells.flatMap((c) => bindingsOf(c.content))) ?? []
         : [...(section.text ?? "").matchAll(/\{\{(.+?)\}\}/g)].map((match) => match[1].trim());
     for (const key of fields) {
-      const id = parsePartyFieldId(key);
+      const id = parseCustomFieldId(key);
       if (id !== null) {
         // 档案字段认本机字典，不认场景目录；字典里没有了才算缺（那一行出票时也会整个不印）
         if (!alive.has(id)) missing.add(key);
@@ -205,7 +205,7 @@ export function unavailableTemplateBindings(template: ReceiptTemplate, aliveArch
 }
 
 /** 一处模板引用了哪些档案字段 id（`cf:<id>`，03 §9.31）：扫 kv 清单、内容串、格子、文本行/码载荷 */
-function archivedBindings(section: ReceiptSection): number[] {
+function customFieldBindings(section: ReceiptSection): number[] {
   const raw: string[] = [];
   if (section.kind === "kv") {
     raw.push(...(section.fields ?? []), ...Object.values(section.fieldContents ?? {}).flatMap(bindingsOf));
@@ -217,7 +217,7 @@ function archivedBindings(section: ReceiptSection): number[] {
     // text / qr / sign：只有内容串里的绑定算（sign 那几栏是纯标签，不取数）
     raw.push(...bindingsOf(section.text));
   }
-  return [...new Set(raw.map(parsePartyFieldId).filter((x): x is number => x !== null))];
+  return [...new Set(raw.map(parseCustomFieldId).filter((x): x is number => x !== null))];
 }
 
 /**
@@ -227,9 +227,9 @@ function archivedBindings(section: ReceiptSection): number[] {
  * 但站长得知道是哪几块在引用、点了才能去改——所以这里只报位置，不替他动版式：
  * 自动删绑定会把「{{cf:12}} 亩」这种串剩成一个「亩」，那是拿别人的排版赌一个提示按钮。
  */
-export function staleArchivedBindings(template: ReceiptTemplate, dict: readonly PartyField[]): { sectionId: string; ids: number[] }[] {
+export function staleCustomFieldBindings(template: ReceiptTemplate, dict: readonly CustomField[]): { sectionId: string; ids: number[] }[] {
   const alive = new Set(dict.map((f) => f.id));
   return template.sections
-    .map((section) => ({ sectionId: section.id, ids: archivedBindings(section).filter((id) => !alive.has(id)) }))
+    .map((section) => ({ sectionId: section.id, ids: customFieldBindings(section).filter((id) => !alive.has(id)) }))
     .filter((x) => x.ids.length > 0);
 }

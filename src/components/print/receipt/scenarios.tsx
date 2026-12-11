@@ -35,14 +35,14 @@ import {
 } from "@/lib/format";
 import { encodeOrderCode, encodeTicketCode } from "@/lib/ticket-code";
 import { settlePreview, type SettlePreview } from "@/lib/settle-defaults";
-import { partyFieldBinding, readPartyFieldBinding } from "@/lib/party-fields";
+import { customFieldBinding, readCustomFieldBinding } from "@/lib/custom-fields";
 import { EST_SUFFIX } from "./content";
 import type {
   DailyReport,
   LedgerRow,
   OutboundDetail,
   Party,
-  PartyField,
+  CustomField,
   PaymentRecord,
   QcReport,
   Settlement,
@@ -170,12 +170,12 @@ const SAMPLE_PARTY: Party = {
  * 而第三条（`是否示范户`）故意不在上面那张档案里填值 —— 预览里那一格印「—」，
  * 这才是现场最常见的真实形状（字段建了、这户还没填）。
  */
-const SAMPLE_PARTY_FIELDS: PartyField[] = [
-  { id: 1, label: "所属村集体经济组织", data_type: "select", unit: null, dict_values: ["三桥村集体经济", "石桥村集体经济"], party_types: ["farmer", "large_grower"], required: 0, sort_order: 10, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: "本户粮款补贴归口的那个村集体经济组织" },
-  { id: 2, label: "种植面积", data_type: "number", unit: "亩", dict_values: [], party_types: ["farmer", "large_grower"], required: 0, sort_order: 20, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: "本户自种加流转的合计面积" },
+const SAMPLE_PARTY_FIELDS: CustomField[] = [
+  { id: 1, entity: "party", label: "所属村集体经济组织", data_type: "select", unit: null, dict_values: ["三桥村集体经济", "石桥村集体经济"], scope_values: ["farmer", "large_grower"], required: 0, sort_order: 10, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: "本户粮款补贴归口的那个村集体经济组织" },
+  { id: 2, entity: "party", label: "种植面积", data_type: "number", unit: "亩", dict_values: [], scope_values: ["farmer", "large_grower"], required: 0, sort_order: 20, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: "本户自种加流转的合计面积" },
   // 第三条故意留空说明、且档案里没填值：预览里要看得出「没提示」与「没填」是两件事
-  { id: 3, label: "是否示范户", data_type: "bool", unit: null, dict_values: [], party_types: ["farmer"], required: 0, sort_order: 30, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: null },
-  { id: 4, label: "旧版粮号", data_type: "text", unit: null, dict_values: [], party_types: ["farmer"], required: 0, sort_order: 40, is_active: 0, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: null },
+  { id: 3, entity: "party", label: "是否示范户", data_type: "bool", unit: null, dict_values: [], scope_values: ["farmer"], required: 0, sort_order: 30, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: null },
+  { id: 4, entity: "party", label: "旧版粮号", data_type: "text", unit: null, dict_values: [], scope_values: ["farmer"], required: 0, sort_order: 40, is_active: 0, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: null },
 ];
 
 const SAMPLE_QC: QcReport = {
@@ -371,7 +371,7 @@ function mk(key: string, label: string, group: string, kind: FieldDef["kind"]): 
 /* ---------------------------------------------- 档案自定义字段（03 §9.31）接入 */
 
 /** 「可选数据」面板里那一组的组名。与站点字段（售粮人 / 车辆 …）分开，站长一眼看得出这是自己加的那批 */
-export const PARTY_FIELD_GROUP = "档案字段";
+export const CUSTOM_FIELD_GROUP = "档案字段";
 
 /**
  * 哪些场景可以把档案字段目录化。
@@ -379,10 +379,10 @@ export const PARTY_FIELD_GROUP = "档案字段";
  * 判据只有一条：**这条打印路径的上下文里带不带 `party`**。磅单的两个人工入口（工作台、
  * 磅单详情）都取过档案、静默直打也沿用同一个 context，所以带得了；结算凭证 / 付款小票 /
  * 质检单这些入口压根没取档案，若把字段列进目录，站长选完打出来就是一排「—」——
- * 屏幕上挑得动、纸上打不出，是最该避免的那类坑。要扩场景先把 `party` / `partyFields`
+ * 屏幕上挑得动、纸上打不出，是最该避免的那类坑。要扩场景先把 `party` / `customFields`
  * 带进那个入口，再往这个数组里加一项，别只改目录。
  */
-export const PARTY_FIELD_SCENARIOS: ReceiptScenario[] = ["weigh_order"];
+export const CUSTOM_FIELD_SCENARIOS: ReceiptScenario[] = ["weigh_order"];
 
 /**
  * 把站长字典里的字段折成场景目录的条目，接在 `spec.fields` 后面。
@@ -394,16 +394,16 @@ export const PARTY_FIELD_SCENARIOS: ReceiptScenario[] = ["weigh_order"];
  * `kind` 一律给 `text`：这个字段只决定票面那格用不用等宽字体，而档案字段是站长自己建的，
  * 单位、格式都在内容串里写（`{{cf:12}} 亩`），不该替他把数字栏排成重量栏那种千分位。
  */
-export function partyFieldDefs(dict: readonly PartyField[] | undefined): FieldDef[] {
+export function customFieldDefs(dict: readonly CustomField[] | undefined): FieldDef[] {
   if (!dict) return [];
   return dict
     .slice()
     .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
-    .map((f) => mk(partyFieldBinding(f.id), f.label, PARTY_FIELD_GROUP, "text"));
+    .map((f) => mk(customFieldBinding(f.id), f.label, CUSTOM_FIELD_GROUP, "text"));
 }
 
 /** 这个场景要不要把档案字段并进目录 */
-export const partyFieldsInScope = (scenario: ReceiptScenario): boolean => PARTY_FIELD_SCENARIOS.includes(scenario);
+export const customFieldsInScope = (scenario: ReceiptScenario): boolean => CUSTOM_FIELD_SCENARIOS.includes(scenario);
 
 /**
  * 把字典并进某个场景的目录，供编辑器与预览当"这一票能选哪些数据"用。
@@ -412,13 +412,13 @@ export const partyFieldsInScope = (scenario: ReceiptScenario): boolean => PARTY_
  * 多出这么一组空目录。返回的是新对象，不改 `SCENARIOS` 里那份静态规格（它是模块级共享的，
  * 改了会串到别的场景与别的字典快照上去）。
  */
-export function withPartyFields(spec: ScenarioSpec, dict: readonly PartyField[] | undefined): ScenarioSpec {
-  const defs = partyFieldDefs(dict);
+export function withCustomFields(spec: ScenarioSpec, dict: readonly CustomField[] | undefined): ScenarioSpec {
+  const defs = customFieldDefs(dict);
   if (defs.length === 0) return spec;
   return {
     ...spec,
     fields: [...spec.fields, ...defs],
-    groups: spec.groups.includes(PARTY_FIELD_GROUP) ? spec.groups : [...spec.groups, PARTY_FIELD_GROUP],
+    groups: spec.groups.includes(CUSTOM_FIELD_GROUP) ? spec.groups : [...spec.groups, CUSTOM_FIELD_GROUP],
   };
 }
 
@@ -428,8 +428,8 @@ export function withPartyFields(spec: ScenarioSpec, dict: readonly PartyField[] 
  * 三种情形分开：不是 `cf:` 键（交回调用方继续走「—」）、这个场景压根没带字典（同样给「—」，
  * 但界面上根本不会让人选出这种绑定）、字段还在（给格式化好的值，没填过印「—」）。
  */
-function resolveArchivedBinding(key: string, ctx: ReceiptContext): string | null {
-  const read = readPartyFieldBinding(key, ctx);
+function resolveCustomFieldBinding(key: string, ctx: ReceiptContext): string | null {
+  const read = readCustomFieldBinding(key, ctx);
   if (read.state === "off") return null;
   // 字段被删了：票上留一行「已删除的档案字段 —」比这一行直接消失更糟，取值给空串，
   // 于是内容模板里的「整串不印」规则（`content.ts::renderContent` 第 3 条）把它自然吃掉
@@ -783,7 +783,7 @@ const WEIGH_SPEC: ScenarioSpec = {
   entry: "工作台过磅完成 / 磅单详情 / 快捷详情",
   fields: WEIGH_FIELDS,
   groups: WEIGH_GROUPS,
-  sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, order: SAMPLE_ORDER, qc: SAMPLE_QC, party: SAMPLE_PARTY, partyFields: SAMPLE_PARTY_FIELDS, printNumber: 1 }),
+  sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, order: SAMPLE_ORDER, qc: SAMPLE_QC, party: SAMPLE_PARTY, customFields: SAMPLE_PARTY_FIELDS, printNumber: 1 }),
   resolveField: (key, ctx) => {
     const o = ctx.order;
     if (!o) return "—";
@@ -868,8 +868,8 @@ const WEIGH_SPEC: ScenarioSpec = {
       // 金额、扣量、证号照旧不进码——票先打、价后算，金额进码等于允许客户自己改价
       case "ticket_code": return encodeOrderCode(o.order_no);
       // 站长自建的档案字段（`cf:<id>`，03 §9.31）：磅单是五类票里唯一带档案上下文的，
-      // 所以只有这一场景的目录里会出现它们（见 PARTY_FIELD_SCENARIOS 的说明）
-      default: return resolveArchivedBinding(key, ctx) ?? "—";
+      // 所以只有这一场景的目录里会出现它们（见 CUSTOM_FIELD_SCENARIOS 的说明）
+      default: return resolveCustomFieldBinding(key, ctx) ?? "—";
     }
   },
 };

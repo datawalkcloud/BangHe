@@ -23,8 +23,9 @@ import { api as mock } from "@/mock/api";
 import type {
   AppSetting,
   GrainVariety,
-  PartyField,
-  PartyFieldValueRow,
+  CustomField,
+  CustomFieldEntity,
+  CustomFieldValueRow,
   PriceList,
   QuickOption,
   StorageSlot,
@@ -93,8 +94,8 @@ export type VarietyCategoryInput = Parameters<typeof mock.saveVarietyCategory>[0
 export type DeleteVarietyCategoryInput = { id: number; operator_id: number };
 
 /** 档案自定义字段字典（§9.31）：写入入参与删除入参，签名跟着 mock 走，页面零改动 */
-export type PartyFieldInput = Parameters<typeof mock.savePartyField>[0];
-export type DeletePartyFieldInput = { id: number; operator_id: number };
+export type CustomFieldInput = Parameters<typeof mock.saveCustomField>[0];
+export type DeleteCustomFieldInput = { id: number; operator_id: number };
 
 export const mastersApi = {
   station: route<Station>("master_station", () => mock.station()),
@@ -143,14 +144,25 @@ export const mastersApi = {
   ),
 
   /**
-   * 档案自定义字段字典（§9.31 / §9.32）：整表读含停用行，档案表单与列表按身份 + is_active 过滤。
-   * `partyFieldValueRows` 是列表侧的批量值（铺列、按值筛选都从这一份来），一次读全表。
+   * 自定义字段字典（§9.31 / §9.32，0045 泛化成按对象分）：整表读含停用行，
+   * 表单侧按范围 + is_active 过滤。`customFieldValueRows` 是列表侧的批量值
+   * （铺列、按值筛选都从这一份来），一次读全表。
+   *
+   * 都带 `entity`，所以不能用无参的 `route()`：Tauri v2 命令顶层入参按 camelCase 映射到
+   * Rust 的 snake_case 参数，这里必须发 `input: { entity }`，写成裸 `entity` 后端取不到。
    */
-  partyFields: route<PartyField[]>("master_party_fields", () => mock.partyFields()),
-  partyFieldValueRows: route<PartyFieldValueRow[]>("master_party_field_value_rows", () => mock.partyFieldValueRows()),
-  savePartyField: routeSave<PartyField, PartyFieldInput>("master_save_party_field", (i) => mock.savePartyField(i)),
-  deletePartyField: routeSave<PartyField, DeletePartyFieldInput>("master_delete_party_field", (i) =>
-    mock.deletePartyField(i),
+  customFields: (entity: CustomFieldEntity): Promise<CustomField[]> =>
+    runningInTauri() ? call<CustomField[]>("master_custom_fields", { input: { entity } }) : mock.customFields(entity),
+  customFieldEntities: route<Awaited<ReturnType<typeof mock.customFieldEntities>>>("master_custom_field_entities", () =>
+    mock.customFieldEntities(),
+  ),
+  customFieldValueRows: (entity: CustomFieldEntity): Promise<CustomFieldValueRow[]> =>
+    runningInTauri()
+      ? call<CustomFieldValueRow[]>("master_custom_field_value_rows", { input: { entity } })
+      : mock.customFieldValueRows(entity),
+  saveCustomField: routeSave<CustomField, CustomFieldInput>("master_save_custom_field", (i) => mock.saveCustomField(i)),
+  deleteCustomField: routeSave<CustomField, DeleteCustomFieldInput>("master_delete_custom_field", (i) =>
+    mock.deleteCustomField(i),
   ),
 
   saveWarehouse: (input: WarehouseInput) =>

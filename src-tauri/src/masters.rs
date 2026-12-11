@@ -29,7 +29,7 @@ use tauri::{AppHandle, Manager};
 use crate::auth::{self, AuthProfile};
 use crate::codes::{next_code, stored_code};
 use crate::db::{locked, Db};
-use crate::domain::enums::{PartyFieldType, PartyType, Role, WarehouseKind};
+use crate::domain::enums::{CustomFieldType, PartyType, Role, WarehouseKind};
 
 type Pool = Arc<Mutex<Connection>>;
 
@@ -2075,120 +2075,148 @@ pub async fn master_delete_variety_category(
         .map_err(|e| format!("品种分类删除任务失败：{e}"))?
 }
 
-// ============================================================ §9.31 档案自定义字段
+// ============================================================ §9.31 自定义字段字典
 //
-// 站长按本地情况给往来单位档案加的字段（所属村集体经济组织 / 主要农作物 / 种植面积…）。
-// 两张表（03 §9.31、§9.32，迁移 0043）：`party_field` 是字段定义字典，`party_field_value`
-// 是每档每字段一行的值。与三张既有软字典的区别只在「值要挂在具体档案上」，因此这里必须有值表，
-// 而值表按 `field_id` 引用定义——删定义会连带删值，所以删除前数一遍受影响档案数写进审计。
+// 按对象分的字段字典（03 §9.31、§9.32，迁移 0045 把 0043/0044 的 party 专属表泛化过来）。
+// 现场要的是「左侧按对象分，每个对象都能加自己的栏」：`entity` 认表名（与
+// `weigh_record.doc_kind`、`print_log.doc_type` 同一套说法），`scope_values` 说的是
+// 「该对象内部哪些子集」——对 `party` 就是 §9.6 的五类身份，对单据可以是方向/状态。
+//
+// 本轮只有 `party` 真接通（`CUSTOM_FIELD_ENTITIES`）。加一个对象要动三处，缺一不可：
+//   1. 这个数组里加项；
+//   2. 该对象的表单/详情/导出接上 `apply_custom_field_values` 与 `custom_field_values`；
+//   3. 该对象若走物理删（如 `delete_slot`），删除路径要手工清值——泛化之后
+//      `entity_id` 是多态列，建不了外键，原来 `ON DELETE CASCADE` 那道保险没有了。
+// 只加第 1 步就会做出一个"能建字段但值没人写、没人读"的空壳对象。
 //
 // 一条不能妥协的口径：**停用不删值**。`is_active=0` 只让字段从新建/编辑表单里消失，
-// 已填的值原样留在库里，详情页与 CSV 导出照旧展示——粮站迎检时"去年填的东西今天还在"
-// 比界面上少一栏重要得多。
+// 已填的值原样留在库里，详情页、导出与小票照旧展示——迎检时"去年填的今天还在"
+// 比界面少一栏重要得多。真删字段才清值，且删除前数一遍受影响条数写进审计。
 
-/// 一个自定义字段的定义。DTO 字段与 `src/mock/types.ts::PartyField` 逐字一致。
+// `CustomFieldType` / `PartyType` 已在文件顶部随 `Role`、`WarehouseKind` 一起导入。
+
+/// 已接通的对象。值就是表名；`label` 给界面，`scope` 说明这一列在该对象里指什么。
+pub struct CustomFieldEntity {
+    pub code: &'static str,
+    pub label: &'static str,
+    /// `scope_values` 在这个对象里的含义，界面上要写清楚，否则站长不知道勾什么
+    pub scope_hint: &'static str,
+    /// 是否已接通：false = 界面上灰显「暂未开放」，写接口一律拒
+    pub enabled: bool,
+}
+
+pub const CUSTOM_FIELD_ENTITIES: &[CustomFieldEntity] = &[
+    CustomFieldEntity { code: "party", label: "农户单位", scope_hint: "出现在哪些身份的档案上", enabled: true },
+    CustomFieldEntity { code: "warehouse", label: "仓房", scope_hint: "", enabled: false },
+    CustomFieldEntity { code: "storage_slot", label: "货位", scope_hint: "", enabled: false },
+    CustomFieldEntity { code: "grain_variety", label: "品种", scope_hint: "", enabled: false },
+];
+
+pub fn custom_field_entity(code: &str) -> Option<&'static CustomFieldEntity> {
+    CUSTOM_FIELD_ENTITIES.iter().find(|e| e.code == code)
+}
+
+/// 一个自定义字段的定义。DTO 字段与 `src/mock/types.ts::CustomField` 逐字一致。
 ///
-/// `dict_values` / `party_types` 库里是 JSON 文本列（同 §9.8 `enabled_indicators_json` 的写法），
+/// `dict_values` / `scope_values` 库里是 JSON 文本列（同 §9.8 `enabled_indicators_json` 的写法），
 /// 出参展开成数组，前端不必再解 JSON。
 #[derive(Debug, Clone, Serialize)]
-pub struct PartyField {
+pub struct CustomField {
     pub id: i64,
+    pub entity: String,
     pub label: String,
     pub data_type: String,
     pub unit: Option<String>,
     pub dict_values: Vec<String>,
-    pub party_types: Vec<String>,
+    pub scope_values: Vec<String>,
     pub required: i64,
     pub sort_order: i64,
     pub is_active: i64,
-    /// 建档人（0044）。0043 那阵建出来的字段没有作者记录，留 `NULL`、界面显示「--」，
-    /// 不替它们编一个「站长」上去。姓名由前端拿 `useStaffNames()` 现查（与价目表制单人同一做法）。
+    /// 建档人（0044）。0043 那批建出来时还没有这一列，留 `NULL`、界面显示「--」，
+    /// 不替没有记录的过去编一个作者出来。姓名由前端 `useStaffNames()` 现查。
     pub created_by: Option<i64>,
-    /// 建档时间（0043 就有这一列，随 0044 一起出参给维护列表那栏显示）
     pub created_at: String,
-    /// 这栏该填什么的说明（0044）。建档表单那一格的提示文案吃它。
+    /// 这栏该填什么的说明（0044）。表单那一格的提示文案吃它。
     pub description: Option<String>,
 }
 
-/// 一张档案上某个自定义字段的值。值统一是字符串，由 `data_type` 决定怎么渲、怎么校验。
+/// 某个对象行上某一栏的值。值统一是字符串，由 `data_type` 决定怎么渲、怎么校验。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PartyFieldValue {
+pub struct CustomFieldValue {
     pub field_id: i64,
     pub value_text: String,
 }
 
-/// 档案列表侧的批量值行：比 [`PartyFieldValue`] 多带一个 `party_id`，
-/// 因为列表一次要铺很多张档案。DTO 与 `src/mock/types.ts::PartyFieldValueRow` 逐字一致。
+/// 列表侧的批量值行：比 [`CustomFieldValue`] 多带对象坐标，因为列表一次要铺很多行。
 #[derive(Debug, Clone, Serialize)]
-pub struct PartyFieldValueRow {
-    pub party_id: i64,
+pub struct CustomFieldValueRow {
+    pub entity: String,
+    pub entity_id: i64,
     pub field_id: i64,
     pub value_text: String,
 }
 
-/// 库里可直接映射的列序；JSON 两列单独解，故不入常量。
-/// 第 9~11 列是 0044 补的创建人/创建时间/描述，第 12 列 `dict_values` 由取用侧自己接（见下面两处）。
-const PARTY_FIELD_COLS: &str = "id, label, data_type, unit, party_types, required, sort_order, is_active, created_by, created_at, description";
+/// 库里可直接映射的列序；第 13 列 `dict_values` 由取用侧自己接（见下面两处）。
+const CUSTOM_FIELD_COLS: &str = "id, entity, label, data_type, unit, scope_values, required, sort_order, is_active, created_by, created_at, description";
 
 fn json_text_list(raw: Option<String>) -> Vec<String> {
     raw.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
         .unwrap_or_default()
 }
 
-fn map_party_field(r: &rusqlite::Row<'_>) -> rusqlite::Result<PartyField> {
-    let party_types: Vec<String> = json_text_list(r.get::<_, Option<String>>(4)?);
-    Ok(PartyField {
+fn map_custom_field(r: &rusqlite::Row<'_>) -> rusqlite::Result<CustomField> {
+    Ok(CustomField {
         id: r.get(0)?,
-        label: r.get(1)?,
-        data_type: r.get(2)?,
-        unit: r.get(3)?,
-        // dict_values 不在 SELECT 列序里：它只在 select 类型有意义，由 list 侧按 id 单独带上
+        entity: r.get(1)?,
+        label: r.get(2)?,
+        data_type: r.get(3)?,
+        unit: r.get(4)?,
+        // dict_values 不在 CUSTOM_FIELD_COLS 里：它只在 select 类型有意义，由取用侧按下一列读
         dict_values: Vec::new(),
-        party_types,
-        required: r.get(5)?,
-        sort_order: r.get(6)?,
-        is_active: r.get(7)?,
-        created_by: r.get(8)?,
-        created_at: r.get(9)?,
-        description: r.get(10)?,
+        scope_values: json_text_list(r.get::<_, Option<String>>(5)?),
+        required: r.get(6)?,
+        sort_order: r.get(7)?,
+        is_active: r.get(8)?,
+        created_by: r.get(9)?,
+        created_at: r.get(10)?,
+        description: r.get(11)?,
     })
 }
 
-/// 字段整表（含停用行）：维护页要看得到停用的，档案表单由前端按 `party_type` + `is_active` 过滤。
-pub fn list_party_fields(conn: &Connection) -> Result<Vec<PartyField>, String> {
-    let sql = format!(
-        "SELECT {PARTY_FIELD_COLS}, dict_values FROM party_field ORDER BY sort_order, id"
-    );
+/// 某对象的字段整表（含停用行）：维护页要看得到停用的，表单侧由前端按 `is_active` 过滤。
+pub fn list_custom_fields(conn: &Connection, entity: &str) -> Result<Vec<CustomField>, String> {
+    let sql = format!("SELECT {CUSTOM_FIELD_COLS}, dict_values FROM custom_field WHERE entity = ?1 ORDER BY sort_order, id");
     let mut stmt = conn
         .prepare(&sql)
-        .map_err(|e| format!("读取档案字段失败：{e}"))?;
+        .map_err(|e| format!("读取字段字典失败：{e}"))?;
     let rows = stmt
-        .query_map([], |r| {
-            let mut f = map_party_field(r)?;
-            f.dict_values = json_text_list(r.get::<_, Option<String>>(11)?);
+        .query_map(params![entity], |r| {
+            let mut f = map_custom_field(r)?;
+            f.dict_values = json_text_list(r.get::<_, Option<String>>(12)?);
             Ok(f)
         })
         .and_then(|m| m.collect::<Result<Vec<_>, _>>())
-        .map_err(|e| format!("读取档案字段失败：{e}"))?;
+        .map_err(|e| format!("读取字段字典失败：{e}"))?;
     Ok(rows)
 }
 
-fn party_field_by_id(conn: &Connection, id: i64) -> Result<PartyField, String> {
+fn custom_field_by_id(conn: &Connection, id: i64) -> Result<CustomField, String> {
     conn.query_row(
-        &format!("SELECT {PARTY_FIELD_COLS}, dict_values FROM party_field WHERE id = ?1"),
+        &format!("SELECT {CUSTOM_FIELD_COLS}, dict_values FROM custom_field WHERE id = ?1"),
         params![id],
         |r| {
-            let mut f = map_party_field(r)?;
-            f.dict_values = json_text_list(r.get::<_, Option<String>>(11)?);
+            let mut f = map_custom_field(r)?;
+            f.dict_values = json_text_list(r.get::<_, Option<String>>(12)?);
             Ok(f)
         },
     )
-    .map_err(|e| format!("字段保存后读取失败：{e}"))
+    .map_err(|_| "字段不存在，请刷新后重试".to_string())
 }
 
 #[derive(Debug, Deserialize)]
-pub struct PartyFieldInput {
+pub struct CustomFieldInput {
     pub id: Option<i64>,
+    pub entity: String,
     pub label: String,
     pub data_type: String,
     #[serde(default)]
@@ -2196,7 +2224,7 @@ pub struct PartyFieldInput {
     #[serde(default)]
     pub dict_values: Vec<String>,
     #[serde(default)]
-    pub party_types: Vec<String>,
+    pub scope_values: Vec<String>,
     #[serde(default)]
     pub required: i64,
     /// 0＝没给排序号，保存时自动排到末尾
@@ -2204,7 +2232,6 @@ pub struct PartyFieldInput {
     pub sort_order: i64,
     #[serde(default = "enabled")]
     pub is_active: i64,
-    /// 这栏该填什么的说明（0044）。建档表单那一格的提示文案吃它。
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -2213,7 +2240,7 @@ pub struct PartyFieldInput {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct DeletePartyFieldInput {
+pub struct DeleteCustomFieldInput {
     pub id: i64,
     #[serde(default)]
     #[allow(dead_code)]
@@ -2224,16 +2251,25 @@ pub struct DeletePartyFieldInput {
 /// 再在 CSV 与详情页里撑破版式。
 const VALUE_MAX_CHARS: usize = 500;
 
-/// 字段说明的上限（0044）。它要当建档表单那一格的提示文案用，写成长篇说明会把表单撑变形；
+/// 字段说明的上限（0044）。它要当表单那一格的提示文案用，写成长篇说明会把表单撑变形；
 /// 真要说清楚一件事，那是「常用语」和备注的活，不是字段定义。
 const DESCRIPTION_MAX_CHARS: usize = 120;
+
+/// 对象必须已接通。灰显占位的对象连写入口都不给，免得做出一堆"字段建了、值没人写"的空壳。
+fn ensure_entity_enabled(entity: &str) -> Result<&'static CustomFieldEntity, String> {
+    let e = custom_field_entity(entity).ok_or_else(|| format!("对象「{entity}」不在值域内"))?;
+    if !e.enabled {
+        return Err(format!("「{}」还不能加自定义字段", e.label));
+    }
+    Ok(e)
+}
 
 /// 按字段定义校验并归一一格值。返回 `None` 表示"这格等于没填"，由调用方删行。
 ///
 /// 校验只守**形状**（数字能不能解析、日期是不是 `YYYY-MM-DD`、布尔只有 1/0），
 /// 不守字典候选：`select` 的控件在候选为空时会退化成可自造项的下拉（与 `quick_option`
 /// 「落库仍是自由文本」同一条口径），历史值也不能因为站长删了某个候选就写不进去。
-fn normalize_field_value(field: &PartyField, raw: &str) -> Result<Option<String>, String> {
+fn normalize_field_value(field: &CustomField, raw: &str) -> Result<Option<String>, String> {
     let v = raw.trim();
     if v.is_empty() {
         return Ok(None);
@@ -2257,39 +2293,46 @@ fn normalize_field_value(field: &PartyField, raw: &str) -> Result<Option<String>
     Ok(Some(v.to_string()))
 }
 
-/// 新增 / 修改一个自定义字段。值域全在服务层判：`data_type` 必须在
-/// [`PartyFieldType`]（库里那列另有 CHECK 兜底），`party_types` 必须在 §9.6 的五类身份里。
-pub fn save_party_field(
+/// 新增 / 修改一个字段。值域全在服务层判：`entity` 必须已接通、`data_type` 必须在
+/// [`CustomFieldType`]（库里那列另有 CHECK 兜底）、`scope_values` 必须是该对象认得的子集。
+pub fn save_custom_field(
     conn: &Connection,
     actor: &AuthProfile,
-    input: PartyFieldInput,
-) -> Result<PartyField, String> {
+    input: CustomFieldInput,
+) -> Result<CustomField, String> {
+    let ent = ensure_entity_enabled(input.entity.trim())?;
     let label = input.label.trim().to_string();
     if label.is_empty() {
         return Err("字段名称必填：表单、详情页与导出表头都显示它".into());
     }
-    if !PartyFieldType::VALUES.contains(&input.data_type.as_str()) {
+    if !CustomFieldType::VALUES.contains(&input.data_type.as_str()) {
         return Err(format!(
             "字段类型「{}」不在值域内（{}）",
             input.data_type,
-            PartyFieldType::VALUES.join(" / ")
+            CustomFieldType::VALUES.join(" / ")
         ));
     }
-    let party_types: Vec<String> = input
-        .party_types
-        .iter()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .collect();
-    if party_types.is_empty() {
-        return Err("至少勾一种身份：这个字段要出现在哪些档案的表单里".into());
+    let scope_values: Vec<String> = {
+        let mut out: Vec<String> = Vec::new();
+        for s in input.scope_values.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if !out.iter().any(|x| x == s) {
+                out.push(s.to_string());
+            }
+        }
+        out
+    };
+    // 子集值域按对象解释：`party` 认 §9.6 五类身份，别的对象将来各自定。
+    // 空数组是合法值（不限子集），但建档表单目前只有身份这一维，空着等于"哪都不出现"，要拦。
+    if scope_values.is_empty() {
+        return Err(format!("至少勾一项：{}", if ent.scope_hint.is_empty() { "这个字段要出现在哪些范围上" } else { ent.scope_hint }));
     }
-    for t in &party_types {
-        if !PartyType::VALUES.contains(&t.as_str()) {
-            return Err(format!("身份「{t}」不在值域内（{}）", PartyType::VALUES.join(" / ")));
+    if ent.code == "party" {
+        for s in &scope_values {
+            if !PartyType::VALUES.contains(&s.as_str()) {
+                return Err(format!("身份「{s}」不在值域内（{}）", PartyType::VALUES.join(" / ")));
+            }
         }
     }
-    // 候选去空白、去重、保序：站长手打出来的清单里重复项只会让下拉出现两行一样的
     let mut dict_values: Vec<String> = Vec::new();
     for v in input.dict_values.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         if !dict_values.iter().any(|x| x == v) {
@@ -2297,7 +2340,6 @@ pub fn save_party_field(
         }
     }
     let unit = input.unit.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
-    // 描述去空白后为空一律 NULL（与 `unit` 同口径）：留空串会让"没写说明"与"说明是空"在库里长得一样
     let description = input
         .description
         .map(|d| d.trim().to_string())
@@ -2312,179 +2354,176 @@ pub fn save_party_field(
     let sort_order = if input.sort_order > 0 {
         input.sort_order
     } else {
-        conn.query_row("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM party_field", [], |r| r.get::<_, i64>(0))
-            .unwrap_or(1)
+        conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM custom_field WHERE entity = ?1",
+            params![ent.code],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(1)
     };
-    let types_json = serde_json::to_string(&party_types).map_err(|e| format!("身份清单序列化失败：{e}"))?;
+    let scope_json = serde_json::to_string(&scope_values).map_err(|e| format!("范围清单序列化失败：{e}"))?;
     let dict_json = if dict_values.is_empty() {
         None
     } else {
         Some(serde_json::to_string(&dict_values).map_err(|e| format!("候选清单序列化失败：{e}"))?)
     };
 
-    let save = |id: Option<i64>| -> Result<PartyField, String> {
-        match id {
-            Some(id) => {
-                let before = party_field_by_id(conn, id)?;
-                // 同名字段只在启用行之间互斥（uk_party_field_label 是部分唯一索引）
-                conn.execute(
-                    "UPDATE party_field SET label = ?1, data_type = ?2, unit = ?3, dict_values = ?4,
-                        party_types = ?5, required = ?6, sort_order = ?7, is_active = ?8, description = ?9
-                     WHERE id = ?10",
-                    params![label, input.data_type, unit, dict_json, types_json, input.required, sort_order, input.is_active, description, id],
-                )
-                .map_err(|e| {
-                    if is_unique_conflict(&e) {
-                        format!("已有同名字段「{label}」，换一个名字或先启用它")
-                    } else {
-                        format!("字段保存失败：{e}")
-                    }
-                })?;
-                let row = party_field_by_id(conn, id)?;
-                // 改了类型：已存的值可能不再是新类型的合法形状。这里不去清洗历史（清就是丢数据），
-                // 而是在审计里留一句，让站长知道有多少格要重新看一眼。
-                if before.data_type != row.data_type {
-                    let stale: i64 = conn
-                        .query_row(
-                            "SELECT COUNT(*) FROM party_field_value WHERE field_id = ?1",
-                            params![id],
-                            |r| r.get(0),
-                        )
-                        .unwrap_or(0);
-                    audit(
-                        conn,
-                        actor,
-                        "party_field.update",
-                        "party_field",
-                        &label,
-                        Some(&format!("类型由 {} 改为 {}，已存的 {stale} 格值请按新类型复核", before.data_type, row.data_type)),
-                    );
-                    return Ok(row);
+    match input.id {
+        Some(id) => {
+            let before = custom_field_by_id(conn, id)?;
+            // 对象不许改：改了等于把一批已填的值留在旧对象下（entity_id 是那条值的归属）
+            if before.entity != ent.code {
+                return Err("字段所属对象不能改，请在新对象下重建".into());
+            }
+            // 同名字段只在同一对象的启用行之间互斥（uk_custom_field_label 是部分唯一索引）
+            conn.execute(
+                "UPDATE custom_field SET label = ?1, data_type = ?2, unit = ?3, dict_values = ?4,
+                    scope_values = ?5, required = ?6, sort_order = ?7, is_active = ?8, description = ?9
+                 WHERE id = ?10",
+                params![label, input.data_type, unit, dict_json, scope_json, input.required, sort_order, input.is_active, description, id],
+            )
+            .map_err(|e| {
+                if is_unique_conflict(&e) {
+                    format!("已有同名字段「{label}」，换一个名字或先启用它")
+                } else {
+                    format!("字段保存失败：{e}")
                 }
-                audit(conn, actor, "party_field.update", "party_field", &label, None);
-                Ok(row)
+            })?;
+            let row = custom_field_by_id(conn, id)?;
+            // 改了类型：已存的值可能不再是新类型的合法形状。这里不去清洗历史（清就是丢数据），
+            // 而是在审计里留一句，让站长知道有多少格要重新看一眼。
+            if before.data_type != row.data_type {
+                let stale: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM custom_field_value WHERE field_id = ?1", params![id], |r| r.get(0))
+                    .unwrap_or(0);
+                audit(
+                    conn,
+                    actor,
+                    "custom_field.update",
+                    "custom_field",
+                    &label,
+                    Some(&format!("类型由 {} 改为 {}，已存的 {stale} 格值请按新类型复核", before.data_type, row.data_type)),
+                );
+                return Ok(row);
             }
-            None => {
-                conn.execute(
-                    "INSERT INTO party_field (label, data_type, unit, dict_values, party_types, required, sort_order, is_active, created_at, created_by, description)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                    params![label, input.data_type, unit, dict_json, types_json, input.required, sort_order, input.is_active, now_iso(), actor.id, description],
-                )
-                .map_err(|e| {
-                    if is_unique_conflict(&e) {
-                        format!("已有同名字段「{label}」，换一个名字")
-                    } else {
-                        format!("字段保存失败：{e}")
-                    }
-                })?;
-                let row = party_field_by_id(conn, conn.last_insert_rowid())?;
-                audit(conn, actor, "party_field.create", "party_field", &label, None);
-                Ok(row)
-            }
+            audit(conn, actor, "custom_field.update", "custom_field", &label, None);
+            Ok(row)
         }
-    };
-    save(input.id)
+        None => {
+            conn.execute(
+                "INSERT INTO custom_field (entity, label, data_type, unit, dict_values, scope_values, required, sort_order, is_active, created_at, created_by, description)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![ent.code, label, input.data_type, unit, dict_json, scope_json, input.required, sort_order, input.is_active, now_iso(), actor.id, description],
+            )
+            .map_err(|e| {
+                if is_unique_conflict(&e) {
+                    format!("已有同名字段「{label}」，换一个名字")
+                } else {
+                    format!("字段保存失败：{e}")
+                }
+            })?;
+            let row = custom_field_by_id(conn, conn.last_insert_rowid())?;
+            audit(conn, actor, "custom_field.create", "custom_field", &label, None);
+            Ok(row)
+        }
+    }
 }
 
-/// 删除一个字段定义（物理删，连带级联删掉所有档案上那一格的值）。
+/// 删除一个字段定义，并**手工**清掉所有对象行上的那一格值。
 ///
-/// 与 `variety_category` 那三张软字典**不同口径**：那三张业务列存文本、不引用行 id，删了不动历史；
-/// 本表的值是按 `field_id` 挂的，留着定义却没有表单能再编辑它，是"看得见改不了"的死角。
-/// 所以删除是真删，但先把受影响档案数记进审计——想保数据就该用「停用」。
-pub fn delete_party_field(conn: &Connection, actor: &AuthProfile, id: i64) -> Result<PartyField, String> {
-    let row = party_field_by_id(conn, id)?;
+/// 泛化之后 `entity_id` 是多态列、建不了外键，原来 `ON DELETE CASCADE` 那道保险没了，
+/// 所以清值必须写在这里——漏掉就是留下没人认领的孤儿行，而且再也删不掉。
+/// 想保数据该用「停用」，故删除前把受影响条数记进审计，让站长看得见自己抹了什么。
+pub fn delete_custom_field(conn: &Connection, actor: &AuthProfile, id: i64) -> Result<CustomField, String> {
+    let row = custom_field_by_id(conn, id)?;
     let used: i64 = conn
-        .query_row("SELECT COUNT(*) FROM party_field_value WHERE field_id = ?1", params![id], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM custom_field_value WHERE field_id = ?1", params![id], |r| r.get(0))
         .unwrap_or(0);
-    conn.execute("DELETE FROM party_field WHERE id = ?1", params![id])
+    conn.execute("DELETE FROM custom_field_value WHERE field_id = ?1", params![id])
+        .map_err(|e| format!("字段值清理失败：{e}"))?;
+    conn.execute("DELETE FROM custom_field WHERE id = ?1", params![id])
         .map_err(|e| format!("字段删除失败：{e}"))?;
     let reason = if used > 0 {
-        Some(format!("已同时清掉 {used} 张档案上的这一格值；要保留请填写「停用」"))
+        Some(format!("已同时清掉 {used} 行上的这一格值；要保留请改用「停用」"))
     } else {
         None
     };
-    audit(
-        conn,
-        actor,
-        "party_field.delete",
-        "party_field",
-        &row.label,
-        reason.as_deref(),
-    );
+    audit(conn, actor, "custom_field.delete", "custom_field", &row.label, reason.as_deref());
     Ok(row)
 }
 
-/// 整表读一遍字段值，供档案列表一次带上所有行的自定义值（拼列、按值筛选都从这份来）。
+/// 读某个对象行的全部字段值（含已停用字段的值——详情页、导出与小票照旧展示）。
+pub fn custom_field_values(conn: &Connection, entity: &str, entity_id: i64) -> Result<Vec<CustomFieldValue>, String> {
+    let mut stmt = conn
+        .prepare("SELECT field_id, value_text FROM custom_field_value WHERE entity = ?1 AND entity_id = ?2 ORDER BY field_id")
+        .map_err(|e| format!("读取字段值失败：{e}"))?;
+    let rows = stmt
+        .query_map(params![entity, entity_id], |r| {
+            Ok(CustomFieldValue { field_id: r.get(0)?, value_text: r.get(1)? })
+        })
+        .and_then(|m| m.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| format!("读取字段值失败：{e}"))?;
+    Ok(rows)
+}
+
+/// 某对象整表的字段值，供列表一次带上所有行（铺列、按值筛选都从这份来）。
 ///
-/// 只回**未软删**档案的值：`party_delete` 是软删（§9.6 `deleted_at`），值行留在库里是给
-/// 恢复用的，但维护页那句「已填 N 档」与列表勾选的列都不该把删掉的档案数进去。
+/// 一次读全表而不是每行一查：这张表的行数是「对象行数 × 字段数」，站长加的字段就那么几根，
+/// 两千行撑死两万来行、每行四个短字段，一趟比 N 趟往返便宜得多。
 ///
-/// 一次读全表而不是每档一查：这张表的行数是「档案数 × 字段数」，站长加的字段就那么几根，
-/// 两千张档案撑死两万来行、每行三个短字段，一趟比 N 趟往返便宜得多。真到了要按页懒取的程度，
-/// 改的是这一个函数的谓词，调用方不动。
-pub fn list_party_field_value_rows(conn: &Connection) -> Result<Vec<PartyFieldValueRow>, String> {
+/// 泛化后 `entity_id` 是多态列，没法一条外键把"对象还在"这个条件写死，只能按对象逐个补：
+/// `party` 是软删（§9.6 `deleted_at`），值行留着是给恢复用的，但列表那句「已填 N 档」
+/// 不该把删掉的档案数进去。其余对象接通时各自补一条同样的过滤。
+pub fn list_custom_field_value_rows(conn: &Connection, entity: &str) -> Result<Vec<CustomFieldValueRow>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT v.party_id, v.field_id, v.value_text
-               FROM party_field_value v JOIN party p ON p.id = v.party_id
-              WHERE p.deleted_at IS NULL
-              ORDER BY v.party_id, v.field_id",
+            "SELECT v.entity, v.entity_id, v.field_id, v.value_text
+               FROM custom_field_value v
+               LEFT JOIN party p ON v.entity = 'party' AND p.id = v.entity_id
+              WHERE v.entity = ?1
+                AND (v.entity <> 'party' OR p.deleted_at IS NULL)
+              ORDER BY v.entity_id, v.field_id",
         )
-        .map_err(|e| format!("读取档案字段值失败：{e}"))?;
+        .map_err(|e| format!("读取字段值失败：{e}"))?;
     let rows = stmt
-        .query_map([], |r| {
-            Ok(PartyFieldValueRow {
-                party_id: r.get(0)?,
-                field_id: r.get(1)?,
-                value_text: r.get(2)?,
+        .query_map(params![entity], |r| {
+            Ok(CustomFieldValueRow {
+                entity: r.get(0)?,
+                entity_id: r.get(1)?,
+                field_id: r.get(2)?,
+                value_text: r.get(3)?,
             })
         })
         .and_then(|m| m.collect::<Result<Vec<_>, _>>())
-        .map_err(|e| format!("读取档案字段值失败：{e}"))?;
+        .map_err(|e| format!("读取字段值失败：{e}"))?;
     Ok(rows)
 }
 
-/// 读一张档案的全部字段值（含已停用字段的值——详情页与导出照旧展示）。
-pub fn party_field_values(conn: &Connection, party_id: i64) -> Result<Vec<PartyFieldValue>, String> {
-    let mut stmt = conn
-        .prepare("SELECT field_id, value_text FROM party_field_value WHERE party_id = ?1 ORDER BY field_id")
-        .map_err(|e| format!("读取档案字段值失败：{e}"))?;
-    let rows = stmt
-        .query_map(params![party_id], |r| {
-            Ok(PartyFieldValue { field_id: r.get(0)?, value_text: r.get(1)? })
-        })
-        .and_then(|m| m.collect::<Result<Vec<_>, _>>())
-        .map_err(|e| format!("读取档案字段值失败：{e}"))?;
-    Ok(rows)
-}
-
-/// 写入一张档案的字段值。`values` 是档案表单提交的**当前身份可见启用字段**那一屏的值：
-/// 在里面且非空＝写入，在里面但交空串＝清空那一格（界面上抹掉了，库里就不能还留着一列没人认领的值），
-/// **不在可见集里的字段一律不动**——已停用的（§9.31「停用只挡表单、绝不动历史」的落点）
-/// 与该档案以别的身份时期填下的值都原样保留，既不顺手抹掉、也不参与必填判断。
+/// 写入某个对象行的字段值。`values` 是表单提交的**当前范围可见启用字段**那一屏的值：
+/// 在里面且非空＝写入，在里面但交空串＝清空那一格，**不在可见集里的字段一律不动**——
+/// 已停用的与该对象以别的范围时期填下的值都原样保留。
 ///
-/// 每格先过 [`normalize_field_value`] 的形状校验；`required` 也在这里判——
-/// 只挡档案表单这一条路，磅单/结算那些链路压根不读这张表。
-/// 回滚不在本函数里：调用方（`orders::save_party`）跑在命令层 `write_tx` 的事务内，
-/// 这里返回 `Err` 整次保存（含刚建出来的档案行）一起作废。
-pub fn apply_party_field_values(
+/// 每格先过 [`normalize_field_value`] 的形状校验；`required` 也在这里判。
+/// 回滚不在本函数里：调用方跑在命令层 `write_tx` 的事务内，返回 `Err` 整次保存一起作废。
+pub fn apply_custom_field_values(
     conn: &Connection,
-    party_id: i64,
-    party_type: &str,
-    values: &[PartyFieldValue],
+    entity: &str,
+    entity_id: i64,
+    scope: &str,
+    values: &[CustomFieldValue],
 ) -> Result<(), String> {
     let submitted: std::collections::HashMap<i64, &str> =
         values.iter().map(|v| (v.field_id, v.value_text.as_str())).collect();
 
-    for field in list_party_fields(conn)?.into_iter().filter(|f| f.is_active == 1 && f.party_types.iter().any(|t| t == party_type)) {
+    for field in list_custom_fields(conn, entity)?.into_iter().filter(|f| f.is_active == 1 && f.scope_values.iter().any(|s| s == scope)) {
         let raw = submitted.get(&field.id).copied().unwrap_or("");
         match normalize_field_value(&field, raw)? {
             Some(text) => {
                 conn.execute(
-                    "INSERT INTO party_field_value (party_id, field_id, value_text, updated_at)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(party_id, field_id) DO UPDATE SET value_text = ?3, updated_at = ?4",
-                    params![party_id, field.id, text, now_iso()],
+                    "INSERT INTO custom_field_value (entity, entity_id, field_id, value_text, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(entity, entity_id, field_id) DO UPDATE SET value_text = ?4, updated_at = ?5",
+                    params![entity, entity_id, field.id, text, now_iso()],
                 )
                 .map_err(|e| format!("字段值保存失败：{e}"))?;
             }
@@ -2493,8 +2532,8 @@ pub fn apply_party_field_values(
                     return Err(format!("「{}」是必填字段", field.label));
                 }
                 conn.execute(
-                    "DELETE FROM party_field_value WHERE party_id = ?1 AND field_id = ?2",
-                    params![party_id, field.id],
+                    "DELETE FROM custom_field_value WHERE entity = ?1 AND entity_id = ?2 AND field_id = ?3",
+                    params![entity, entity_id, field.id],
                 )
                 .map_err(|e| format!("字段值清空失败：{e}"))?;
             }
@@ -2503,39 +2542,66 @@ pub fn apply_party_field_values(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn master_party_fields(app: AppHandle) -> Result<Vec<PartyField>, String> {
-    let pool = pool_of(&app)?;
-    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_party_fields(conn)))
-        .await
-        .map_err(|e| format!("档案字段读取任务失败：{e}"))?
+#[derive(Debug, Deserialize)]
+pub struct CustomFieldsQuery {
+    pub entity: String,
 }
 
 #[tauri::command]
-pub async fn master_save_party_field(app: AppHandle, input: PartyFieldInput) -> Result<PartyField, String> {
+pub async fn master_custom_fields(app: AppHandle, input: CustomFieldsQuery) -> Result<Vec<CustomField>, String> {
+    let pool = pool_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_custom_fields(conn, &input.entity)))
+        .await
+        .map_err(|e| format!("字段字典读取任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_custom_field_entities(_app: AppHandle) -> Result<Vec<CustomFieldEntityDto>, String> {
+    Ok(CUSTOM_FIELD_ENTITIES
+        .iter()
+        .map(|e| CustomFieldEntityDto {
+            code: e.code.to_string(),
+            label: e.label.to_string(),
+            scope_hint: e.scope_hint.to_string(),
+            enabled: e.enabled,
+        })
+        .collect())
+}
+
+/// 对象清单出参。`enabled` 决定界面上是可点还是灰显「暂未开放」。
+#[derive(Debug, Clone, Serialize)]
+pub struct CustomFieldEntityDto {
+    pub code: String,
+    pub label: String,
+    pub scope_hint: String,
+    pub enabled: bool,
+}
+
+#[tauri::command]
+pub async fn master_save_custom_field(app: AppHandle, input: CustomFieldInput) -> Result<CustomField, String> {
     let pool = pool_of(&app)?;
     let actor = operator(&app)?;
-    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_party_field(conn, &actor, input)))
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_custom_field(conn, &actor, input)))
         .await
-        .map_err(|e| format!("档案字段保存任务失败：{e}"))?
+        .map_err(|e| format!("字段保存任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub async fn master_delete_party_field(
+pub async fn master_delete_custom_field(
     app: AppHandle,
-    input: DeletePartyFieldInput,
-) -> Result<PartyField, String> {
+    input: DeleteCustomFieldInput,
+) -> Result<CustomField, String> {
     let pool = pool_of(&app)?;
     let actor = operator(&app)?;
-    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_party_field(conn, &actor, input.id)))
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_custom_field(conn, &actor, input.id)))
         .await
-        .map_err(|e| format!("档案字段删除任务失败：{e}"))?
+        .map_err(|e| format!("字段删除任务失败：{e}"))?
 }
 
 #[tauri::command]
-pub async fn master_party_field_value_rows(app: AppHandle) -> Result<Vec<PartyFieldValueRow>, String> {
+pub async fn master_custom_field_value_rows(app: AppHandle, input: CustomFieldsQuery) -> Result<Vec<CustomFieldValueRow>, String> {
     let pool = pool_of(&app)?;
-    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_party_field_value_rows(conn)))
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_custom_field_value_rows(conn, &input.entity)))
         .await
-        .map_err(|e| format!("档案字段值读取任务失败：{e}"))?
+        .map_err(|e| format!("字段值读取任务失败：{e}"))?
 }

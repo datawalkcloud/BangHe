@@ -360,10 +360,10 @@ crate::db_enum! {
 }
 
 crate::db_enum! {
-    /// 档案自定义字段的控件类型（§9.31，迁移 0043）。
+    /// 自定义字段的控件类型（§9.31，迁移 0043 建表、0045 泛化）。
     /// 值域与前端 `constants.ts::PARTY_FIELD_TYPE` 的键逐字一致——每一种都必须有控件可渲，
     /// 少一边就会在表单里出现"这格根本填不进去"。
-    PartyFieldType {
+    CustomFieldType {
         Text => "text",
         Textarea => "textarea",
         Number => "number",
@@ -425,5 +425,5 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "WeightSource", values: WeightSource::VALUES, table: Some("outbound_order"), column: "weight_source", ts: Some("WeightSource"), ts_strict: true },
     EnumSpec { rust: "OrderPaymentStatus", values: OrderPaymentStatus::VALUES, table: Some("outbound_order"), column: "payment_status", ts: Some("PaymentStatus"), ts_strict: true },
     EnumSpec { rust: "SettingValueType", values: SettingValueType::VALUES, table: Some("app_setting"), column: "value_type", ts: None, ts_strict: false },
-    EnumSpec { rust: "PartyFieldType", values: PartyFieldType::VALUES, table: Some("party_field"), column: "data_type", ts: Some("PartyFieldType"), ts_strict: true },
+    EnumSpec { rust: "CustomFieldType", values: CustomFieldType::VALUES, table: Some("custom_field"), column: "data_type", ts: Some("CustomFieldType"), ts_strict: true },
 ];

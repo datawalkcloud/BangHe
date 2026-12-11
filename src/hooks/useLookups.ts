@@ -7,7 +7,8 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { visiblePartyFields } from "@/lib/party-fields";
+import { visibleCustomFields } from "@/lib/custom-fields";
+import type { CustomFieldEntity } from "@/mock/types";
 import type { PartyType, QuickOptionKind } from "@/lib/constants";
 
 export function useStaff() {
@@ -132,35 +133,43 @@ export function useGradesForVariety(varietyId: number | null | undefined) {
   return { options, names: options.map((o) => o.value), ...rest };
 }
 
-/* ------------------------------------------ 档案自定义字段字典（§9.31 / §9.32） */
+/* ------------------------------------------ 自定义字段字典（§9.31 / §9.32） */
 
 /**
- * 字段字典的查询定义。单独抽出来是为了 `ensureQueryData` 也能用同一份 ——
+ * 某对象字段字典的查询定义。单独抽出来是为了 `ensureQueryData` 也能用同一份 ——
  * 出票那一刻必须拿到字典（`cf:<id>` 那一行的名字按 id 现取），手快的人点开详情页就按补打时，
  * 靠 React 的渲染时序保证不了。两处共用这一份定义，缓存键与取数函数都不会分叉。
+ *
+ * 缓存键带上 `entity`（0045 泛化）：不同对象的字典是两份数据，共用一个键会让切到
+ * 仓房时读到农户那份。
  */
-export const partyFieldsQueryOptions = () => ({
-  queryKey: ["party-fields"],
-  queryFn: () => api.partyFields(),
+export const customFieldsQueryOptions = (entity: CustomFieldEntity) => ({
+  queryKey: ["custom-fields", entity],
+  queryFn: () => api.customFields(entity),
   staleTime: 300_000,
 });
 
-/** 字段定义整表（含停用行）：维护页要看得到停用的，档案表单按身份 + is_active 过滤 */
-export function usePartyFields() {
-  return useQuery(partyFieldsQueryOptions());
+/** 字段定义整表（含停用行）：维护页要看得到停用的，表单侧按范围 + is_active 过滤 */
+export function useCustomFields(entity: CustomFieldEntity) {
+  return useQuery(customFieldsQueryOptions(entity));
 }
 
-/** 列表侧的批量字段值：铺列与按值筛选共用这一份缓存，档案保存后一起失效重取 */
-export function usePartyFieldValueRows() {
-  return useQuery({ queryKey: ["party-field-values"], queryFn: () => api.partyFieldValueRows(), staleTime: 300_000 });
+/** 可加字段的对象清单（含灰显的）——维护页左侧那列由它出，不在前端写死第二份 */
+export function useCustomFieldEntities() {
+  return useQuery({ queryKey: ["custom-field-entities"], queryFn: () => api.customFieldEntities(), staleTime: Infinity });
+}
+
+/** 列表侧的批量字段值：铺列与按值筛选共用这一份缓存，对象行保存后一起失效重取 */
+export function useCustomFieldValueRows(entity: CustomFieldEntity) {
+  return useQuery({ queryKey: ["custom-field-values", entity], queryFn: () => api.customFieldValueRows(entity), staleTime: 300_000 });
 }
 
 /**
  * 某张档案当前该渲哪些自定义字段（启用 + 适用于该身份，按 sort_order）。
- * 判据本身在 `lib/party-fields`，这里只负责接缓存——详情页/列表/CSV 都走那一份，不另写一遍。
+ * 判据本身在 `lib/custom-fields`，这里只负责接缓存——详情页/列表/CSV/小票都走那一份，不另写一遍。
  */
-export function useVisiblePartyFields(partyType: PartyType | null | undefined) {
-  const { data = [], ...rest } = usePartyFields();
-  const fields = useMemo(() => visiblePartyFields(data, partyType), [data, partyType]);
+export function useVisibleCustomFields(partyType: PartyType | null | undefined) {
+  const { data = [], ...rest } = useCustomFields("party");
+  const fields = useMemo(() => visibleCustomFields(data, "party", partyType), [data, partyType]);
   return { fields, ...rest };
 }

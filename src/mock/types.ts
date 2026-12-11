@@ -14,7 +14,7 @@ import type {
   OrderStatus,
   OutboundKind,
   OutboundStatus,
-  PartyFieldType,
+  CustomFieldType,
   PartyType,
   PaymentMethod,
   PaymentStatus,
@@ -73,55 +73,72 @@ export interface Party {
   /**
    * 站长按 03 §9.31 自定义字段填的值（含已停用字段的旧值，详情页与导出照旧展示）。
    * 与 Rust `orders::Party.custom_fields` 逐字一致。空数组＝这张档案一格都没填，
-   * 不是"没有自定义字段这回事"——字段定义在 `PartyField` 那一侧。
+   * 不是"没有自定义字段这回事"——字段定义在 `CustomField` 那一侧。
    */
-  custom_fields: PartyFieldValue[];
+  custom_fields: CustomFieldValue[];
 }
 
 /**
- * 档案自定义字段的定义（03 §9.31，迁移 0043）。站长在「基础档案 › 档案自定义字段」维护，
- * 档案表单、详情页、列表列、收购台账 CSV 都跟着这份定义走。DTO 字段与 Rust
- * `masters::PartyField` 逐字一致。
+ * 自定义字段的定义（03 §9.31，迁移 0043/0044 建表、0045 泛化成按对象分）。站长在
+ * 「档案字段」页左侧选对象、右侧增删改，表单、详情、列表、CSV 与小票都跟着这份定义走。
+ * DTO 字段与 Rust `masters::CustomField` 逐字一致。
  *
- * `dict_values` / `party_types` 库里是 JSON 文本列，后端展开成数组再回给前端。
- * 值统一是字符串（`PartyFieldValue.value_text`），按 `data_type` 决定控件与格式化。
+ * `dict_values` / `scope_values` 库里是 JSON 文本列，后端展开成数组再回给前端。
+ * 值统一是字符串（`CustomFieldValue.value_text`），按 `data_type` 决定控件与格式化。
  */
-export interface PartyField {
+export interface CustomField {
   id: ID;
+  /** 对象码 = 表名：本轮只有 `party` 接通，其余灰显「暂未开放」 */
+  entity: CustomFieldEntity;
   label: string;
-  data_type: PartyFieldType;
-  /** 数字单位后缀（亩 / 公斤…），仅展示，不参与换算 */
+  data_type: CustomFieldType;
+  /** 数字单位后缀（亩 / 公斤…），仅屏显用，不参与换算 */
   unit: string | null;
   /** `select` 的候选；空数组＝下拉退化成可自造项 */
   dict_values: string[];
-  /** 该字段出现在哪些身份的档案表单里 */
-  party_types: PartyType[];
-  /** 建档必填：只拦档案表单，不进磅单/结算闸门 */
+  /** 该对象内部的子集：对 `party` 就是五类身份 */
+  scope_values: string[];
+  /** 建档必填：只拦对象表单，不进磅单/结算闸门 */
   required: 0 | 1;
   sort_order: number;
   /** 停用＝不再出现在表单，已填的值原样保留并可展示/导出 */
   is_active: 0 | 1;
   /**
-   * 建档人（03 §9.31，迁移 0044）。0043 到 0044 之间建的那批是 null，界面显示「--」——
-   * 不替没有记录的过去编一个作者出来。姓名由前端 `useStaffNames()` 现查。
+   * 建档人（0044）。0043 那批是 null，界面显示「--」——不替没有记录的过去编一个作者出来。
+   * 姓名由前端 `useStaffNames()` 现查。
    */
   created_by: number | null;
-  /** 建档时间（0043 就有这一列，随 0044 一起出参给维护列表那栏显示） */
   created_at: string;
-  /** 这栏该填什么。建档表单那一格的提示文案吃它，留空＝没有提示 */
+  /** 这栏该填什么。表单那一格的提示文案吃它，留空＝没有提示 */
   description: string | null;
 }
 
-/** 一张档案某字段的值（03 §9.32） */
-export interface PartyFieldValue {
+/** 某个对象行上某一栏的值（03 §9.32） */
+export interface CustomFieldValue {
   field_id: ID;
   value_text: string;
 }
 
-/** 档案列表侧的批量值行：比 `PartyFieldValue` 多带 `party_id`，与 Rust `PartyFieldValueRow` 同形 */
-export interface PartyFieldValueRow extends PartyFieldValue {
-  party_id: ID;
+/** 列表侧的批量值行：比 `CustomFieldValue` 多带对象坐标，与 Rust `CustomFieldValueRow` 同形 */
+export interface CustomFieldValueRow extends CustomFieldValue {
+  entity: CustomFieldEntity;
+  entity_id: ID;
 }
+
+/**
+ * 可加自定义字段的对象。值就是表名（与 `weigh_record.doc_kind`、`print_log.doc_type` 同一套说法）。
+ * 与后端 `masters::CUSTOM_FIELD_ENTITIES` 同源；`enabled` 为 false 的对象在界面上灰显不可点，
+ * 写接口也一律拒——只加列表项不接读写，会做出"字段建了、值没人写"的空壳对象。
+ */
+export type CustomFieldEntity = "party" | "warehouse" | "storage_slot" | "grain_variety";
+
+/** 对象在界面上的说法与是否已接通，照后端那份表写死一份给纯前端用（下拉、灰显、提示） */
+export const CUSTOM_FIELD_ENTITY: Record<CustomFieldEntity, { label: string; enabled: boolean }> = {
+  party: { label: "农户单位", enabled: true },
+  warehouse: { label: "仓房", enabled: false },
+  storage_slot: { label: "货位", enabled: false },
+  grain_variety: { label: "品种", enabled: false },
+};
 
 export interface GrainVariety {
   id: ID;
