@@ -293,14 +293,11 @@ export function BasicsSection() {
   return (
     <div className="flex flex-col gap-3">
       {/*
-        这一节嵌在「系统设置 › 基础设置」里，页头与 tab 条由 SystemPage 出，这里只给
-        本节自己的说明与工具条。搜索框与「新建」放在这一行的右侧——新建不能只藏在空态里：
-        站长加完一根还想加第二根时，空态已经不见了，入口不能跟着一起消失。
+        这一节嵌在「系统设置 › 基础设置」里，页头与 tab 条由 SystemPage 出，这里只给工具条。
+        靠右（`ml-auto`）是让搜索框落在下方表格那一列的上方，而不是压在左侧对象导航上。
+        新建不能只藏在空态里：站长加完一根还想加第二根时，空态已经不见了，入口不能跟着一起消失。
       */}
       <div className="flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-          给各类档案加自己的栏。停用只是从表单里拿掉，已填的值照旧保留、可导出；删除会连带清掉这些格。
-        </p>
         <Input
           value={kwInput}
           onChange={(e) => {
@@ -313,7 +310,7 @@ export function BasicsSection() {
           }}
           placeholder="输入字段名称，回车查询"
           aria-label="搜索字段"
-          className="h-8 w-64 text-sm"
+          className="ml-auto h-8 w-64 text-sm"
         />
         <Button size="sm" disabled={!editable || !active.enabled} onClick={() => setForm(fieldForm())}>
           {editable ? <PlusIcon /> : <LockIcon />}
