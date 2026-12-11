@@ -77,6 +77,7 @@ import {
   varietyCategories,
   varietyGrades,
   gradesForVariety,
+  valuesOfEntity,
   valuesOfParty,
   warehouses,
   devices,
@@ -540,7 +541,8 @@ export const api = {
   /* ---------------------------------------------------------- 主数据 */
   async varieties(): Promise<GrainVariety[]> {
     await sleep(0);
-    return varieties;
+    // 与 listParties 同一做法：值那张堆才是唯一真相，每次读现挂到行上
+    return varieties.map((v) => ({ ...v, custom_fields: valuesOfEntity("grain_variety", v.id) }));
   },
 
   /**
@@ -809,12 +811,15 @@ export const api = {
     if (!TYPES.includes(input.data_type)) {
       throw new Error(`字段类型「${input.data_type}」不在值域内（${TYPES.join(" / ")}）`);
     }
-    // 范围值域按对象解释：本轮只有 party，认 §9.6 五类身份。
-    // 空数组是合法值 = 不限范围（03 §9.31），且是常态——界面上暂时不暴露这一维，新建一律落空。
-    const scopeIds = Object.keys(PARTY_TYPE);
-    const scopeValues = [...new Set(input.scope_values)];
-    for (const t of scopeValues) {
-      if (!scopeIds.includes(t)) throw new Error(`身份「${t}」不在值域内（${scopeIds.join(" / ")}）`);
+    // 子集值域按对象解释（与 `masters.rs::save_custom_field` 同一条）：`party` 认 §9.6 五类身份，
+    // 品种的分类是现场可造的自由文本、没有固定值域，所以不校验。
+    // **空数组是合法值 = 不限范围**（03 §9.31），且是常态——界面上不暴露这一维，新建一律落空。
+    const scopeValues = [...new Set(input.scope_values.map((s) => s.trim()).filter(Boolean))];
+    if (input.entity === "party") {
+      const scopeIds = Object.keys(PARTY_TYPE);
+      for (const t of scopeValues) {
+        if (!scopeIds.includes(t)) throw new Error(`身份「${t}」不在值域内（${scopeIds.join(" / ")}）`);
+      }
     }
     const dictValues = [...new Set((input.dict_values ?? []).map((v) => v.trim()).filter(Boolean))];
     // 说明上限与真库 `masters.rs::DESCRIPTION_MAX_CHARS` 同值：它要挂在输入框下面当提示
@@ -1008,22 +1013,37 @@ export const api = {
   },
 
   async saveVariety(
-    input: Partial<GrainVariety> & { code: string; name: string; operator_id: number; id?: number | null },
+    input: Partial<GrainVariety> & {
+      code: string;
+      name: string;
+      operator_id: number;
+      id?: number | null;
+      /** 品种的自定义字段值（03 §9.31）。缺键＝这次不碰值表，与 `saveParty` 同一口径 */
+      custom_values?: CustomFieldValue[];
+    },
   ): Promise<GrainVariety> {
     await sleep(100);
     const idx = input.id != null ? varieties.findIndex((v) => v.id === input.id) : -1;
     if (idx >= 0) {
+      const { custom_values, ...rest } = input;
       const next: GrainVariety = {
         ...varieties[idx],
-        ...input,
+        ...rest,
         id: varieties[idx].id,
         // 编码清空＝沿用原编码：历史磅单与价目都按编码留痕，重新编号会把历史接不上
         code: input.code.trim() || varieties[idx].code,
       };
       varieties[idx] = next;
+      // 值按**保存后**的分类过滤，与真库 `save_variety` 同一条
+      if (custom_values) {
+        commitCustomFieldValues("grain_variety", next.id, next.category, planCustomFieldValues("grain_variety", next.category, custom_values));
+      }
+      next.custom_fields = valuesOfEntity("grain_variety", next.id);
       auditMaster("variety.update", "grain_variety", next.code, input.operator_id);
       return next;
     }
+    // 先算后写：真库靠事务回滚，mock 没有事务，只能靠"必填没过就不入列"达到同一效果
+    const pending = input.custom_values ? planCustomFieldValues("grain_variety", input.category ?? "其他", input.custom_values) : null;
     const created: GrainVariety = {
       id: varieties.reduce((m, v) => Math.max(m, v.id), 0) + 1,
       code: input.code.trim() || nextCode(varieties.map((v) => v.code), "V"),
@@ -1039,8 +1059,11 @@ export const api = {
       default_package_deduct_001pct: input.default_package_deduct_001pct ?? null,
       sort_order: input.sort_order ?? varieties.length + 1,
       is_active: input.is_active ?? 1,
+      custom_fields: [],
     };
     varieties.push(created);
+    if (pending) commitCustomFieldValues("grain_variety", created.id, created.category, pending);
+    created.custom_fields = valuesOfEntity("grain_variety", created.id);
     // 新品种不是"零等级"：按默认模板补齐，站长随后可增删改（与 Rust `save_variety` 同口径）。
     DEFAULT_GRADE_TEMPLATE.forEach((name, i) => {
       varietyGrades.push({ id: varietyGrades.reduce((m, g) => Math.max(m, g.id), 0) + 1, variety_id: created.id, name, sort_order: i + 1, is_active: 1 });
@@ -1066,8 +1089,12 @@ export const api = {
       throw new Error("该品种已在价目表或历史磅单中被引用，不能删除；如不再使用请改为「停用」");
     }
     const [removed] = varieties.splice(idx, 1);
+    // 挂在它下面的自定义字段值一并清，否则维护页「已填 N 条」会数着死品种
+    for (let i = customFieldValues.length - 1; i >= 0; i--) {
+      if (customFieldValues[i].entity === "grain_variety" && customFieldValues[i].entity_id === id) customFieldValues.splice(i, 1);
+    }
     auditMaster("variety.delete", "grain_variety", removed.code, operator_id, `删除 ${removed.name}（${removed.code}）`);
-    return removed;
+    return { ...removed, custom_fields: [] };
   },
 
   /** 调价：只追加新价目，不改历史价（历史价是已结算单的证据，01 §F2.3） */

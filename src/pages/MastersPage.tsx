@@ -25,13 +25,20 @@ import { INDICATORS, QUICK_OPTION_KINDS } from "@/lib/constants";
 import { density, fromPercent, fromYuanPerKg, percent, price as fmtPrice, priceNumber, toYuanPerKg, todayISO, weight } from "@/lib/format";
 import { needsPrintVerify, verifyReceiptPrinter, type PrintVerify } from "@/lib/print-guard";
 import { SETTINGS_GROUP } from "@/lib/settings-catalog";
-import { useAllQuickOptions, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useWarehouses, usePrices, useSettings } from "@/hooks/useLookups";
+import { useAllQuickOptions, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useVisibleFields, useWarehouses, usePrices, useSettings } from "@/hooks/useLookups";
 import { actorId, useActor, useSession } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { CreatableChoose } from "@/components/business/CreatableChoose";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { ToneBadge } from "@/components/business/badges";
 import { DecimalField, WeightField, PercentField } from "@/components/business/NumField";
+import {
+  CustomFieldBlock,
+  fieldValuesOf,
+  missingRequiredFields,
+  submitFieldValues,
+  type CustomFieldValues,
+} from "@/components/business/CustomFieldControl";
 import { PAGE_CARD, CallOut, EmptyState, InfoGrid, PageHeader, SectionBar } from "@/components/business/layout";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -119,6 +126,8 @@ interface VarietyForm {
   indicators: string[];
   sortOrder: string;
   active: boolean;
+  /** 品种自定义字段（03 §9.31，`entity="grain_variety"`）的值：`field_id → 那格文本` */
+  custom: CustomFieldValues;
 }
 
 function varietyForm(v?: GrainVariety): VarietyForm {
@@ -141,6 +150,7 @@ function varietyForm(v?: GrainVariety): VarietyForm {
       indicators: ["moisture", "impurity"],
       sortOrder: "",
       active: true,
+      custom: {},
     };
   return {
     id: v.id,
@@ -160,6 +170,8 @@ function varietyForm(v?: GrainVariety): VarietyForm {
     indicators: v.enabled_indicators.slice(),
     sortOrder: String(v.sort_order),
     active: v.is_active === 1,
+    // 已停用字段的旧值也铺进来：编辑别的项不该顺手抹掉看不见的格
+    custom: fieldValuesOf(v.custom_fields ?? []),
   };
 }
 
@@ -194,6 +206,13 @@ function VarietiesSection() {
     [categoryNames, rows],
   );
 
+  /**
+   * 品种的自定义字段（03 §9.31，`entity="grain_variety"`）。范围取当前编辑那一行的**品种分类**：
+   * 与农户那边「身份」同一维，只是这一维的界面暂时不暴露、新建一律落空数组 = 不限。
+   */
+  const { fields: varietyFields } = useVisibleFields("grain_variety", form.category.trim() || null);
+  const missingVariety = missingRequiredFields(varietyFields, form.custom);
+
   const save = useMutation({
     mutationFn: () =>
       api.saveVariety({
@@ -214,6 +233,7 @@ function VarietiesSection() {
         enabled_indicators: form.indicators,
         sort_order: Number(form.sortOrder) || rows.length + 1,
         is_active: form.active ? 1 : 0,
+        custom_values: submitFieldValues(varietyFields, form.custom),
       }),
     onSuccess: (v) => {
       toast.success(`品种「${v.name}」已保存`);
@@ -307,8 +327,11 @@ function VarietiesSection() {
 
   // 校验错误按字段归位：红框+红字直接标在出错的表单项上（不再在弹窗底部聚合成清单）
   const nameErr = !form.name.trim() ? "名称必填" : "";
-  const indicatorsErr = form.indicators.length === 0 ? "至少勾选一个检测项目" : "";
-  const hasErr = !!(nameErr || indicatorsErr);
+  const indicatorsErr = form.indicators.length === 0 ? "至少勾选一个检测项" : "";
+  // 必填自定义字段就地拦（与农户表单同一条）：后端 `apply_custom_field_values` 同样会拒，
+  // 但让站长点了保存才吃一条红字错误，等于把校验做成了往返。
+  const customErr = missingVariety.length > 0 ? `必填：${missingVariety.map((f) => f.label).join("、")}` : "";
+  const hasErr = !!(nameErr || indicatorsErr || customErr);
 
   return (
     <div className="flex flex-col gap-3">
@@ -401,9 +424,12 @@ function VarietiesSection() {
                   </Label>
                 ))}
               </div>
-              {indicatorsErr && <span className="text-xs text-destructive">{indicatorsErr}</span>}
-            </div>
-            <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
+            {indicatorsErr && <span className="text-xs text-destructive">{indicatorsErr}</span>}
+          </div>
+          {/* 站长自建的品种字段，控件与农户表单共用一份（03 §9.31） */}
+          <CustomFieldBlock fields={varietyFields} values={form.custom} onChange={(custom) => patch({ custom })} />
+          {customErr && <span className="text-xs text-destructive sm:col-span-2">{customErr}</span>}
+          <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
               <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="启用品种" />
               启用（停用后不可再用此品种制单）
             </Label>

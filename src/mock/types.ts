@@ -88,7 +88,7 @@ export interface Party {
  */
 export interface CustomField {
   id: ID;
-  /** 对象码 = 表名：本轮只有 `party` 接通，其余灰显「暂未开放」 */
+  /** 对象码 = 表名，与后端 `CUSTOM_FIELD_ENTITIES` 同源；不在清单里的对象写接口一律拒 */
   entity: CustomFieldEntity;
   label: string;
   data_type: CustomFieldType;
@@ -127,17 +127,15 @@ export interface CustomFieldValueRow extends CustomFieldValue {
 
 /**
  * 可加自定义字段的对象。值就是表名（与 `weigh_record.doc_kind`、`print_log.doc_type` 同一套说法）。
- * 与后端 `masters::CUSTOM_FIELD_ENTITIES` 同源；`enabled` 为 false 的对象在界面上灰显不可点，
- * 写接口也一律拒——只加列表项不接读写，会做出"字段建了、值没人写"的空壳对象。
+ * 与后端 `masters::CUSTOM_FIELD_ENTITIES` 同源，两边必须逐字一致：这里列出后端没有的对象，
+ * 界面会让人建一根存不进去的字段；反过来则后端接了、界面上看不见。
  */
-export type CustomFieldEntity = "party" | "warehouse" | "storage_slot" | "grain_variety";
+export type CustomFieldEntity = "party" | "grain_variety";
 
-/** 对象在界面上的说法与是否已接通，照后端那份表写死一份给纯前端用（下拉、灰显、提示） */
+/** 对象在界面上的说法与是否已接通，照后端那份表写死一份给纯前端用（左侧列表、灰显、提示） */
 export const CUSTOM_FIELD_ENTITY: Record<CustomFieldEntity, { label: string; enabled: boolean }> = {
   party: { label: "农户单位", enabled: true },
-  warehouse: { label: "仓房", enabled: false },
-  storage_slot: { label: "货位", enabled: false },
-  grain_variety: { label: "品种", enabled: false },
+  grain_variety: { label: "品种", enabled: true },
 };
 
 export interface GrainVariety {
@@ -158,6 +156,11 @@ export interface GrainVariety {
   default_package_deduct_001pct: number | null;
   sort_order: number;
   is_active: 0 | 1;
+  /**
+   * 站长按 §9.31 给「品种」这个对象加的自定义字段值（含已停用字段的旧值）。
+   * 与 Rust `masters::Variety.custom_fields` 逐字一致，也是 `entity="grain_variety"` 那套值。
+   */
+  custom_fields: CustomFieldValue[];
 }
 
 export interface Warehouse {

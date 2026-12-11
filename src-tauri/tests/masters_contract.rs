@@ -18,13 +18,13 @@ use banghe_lib::auth::{self, authenticate, Kind, PWD_UNSET};
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::masters::{
     apply_custom_field_values, custom_field_values, delete_custom_field, delete_slot, delete_variety_category,
-    delete_warehouse, get_station,
+    delete_variety, delete_warehouse, get_station,
     list_custom_field_value_rows, list_custom_fields, list_prices, list_settings,
     list_staff, list_varieties, list_variety_categories, list_variety_grades, list_warehouses, save_custom_field,
     save_price, save_setting, save_slot, save_staff, save_variety, save_variety_category, save_variety_grade,
     save_warehouse, CustomFieldInput, CustomFieldValue, DeleteCustomFieldInput,
     PriceInput, Setting, SettingInput, SlotInput, StaffInput, VarietyCategoryInput, VarietyGradeInput, VarietyInput,
-    WarehouseInput,
+    WarehouseInput, CUSTOM_FIELD_ENTITIES,
 };
 use banghe_lib::orders::{get_party, list_parties, save_party, PartySaveInput};
 
@@ -61,6 +61,8 @@ fn variety_input(code: &str) -> VarietyInput {
         default_package_deduct_001pct: None,
         sort_order: 90,
         is_active: 1,
+        // None＝这次不碰值表；要测字段值的用例自己带上
+        custom_values: None,
     }
 }
 
@@ -999,7 +1001,7 @@ fn deleting_a_category_does_not_touch_variety_category_text() {
 
 /// 一条字段定义的测试助手：默认挂在农户 + 种粮大户上、不必填、单行文本。
 /// 一条字段定义的测试助手：默认挂在农户 + 种粮大户上、不必填、单行文本。
-/// 0045 泛化后一律显式带 `entity`，本轮只有 `party` 接通。
+/// 0045 泛化后一律显式带 `entity`（已接通：`party`、`grain_variety`）。
 fn field_input(label: &str) -> CustomFieldInput {
     CustomFieldInput {
         id: None,
@@ -1439,23 +1441,26 @@ fn description_can_be_cleared_back_to_empty() {
 
 /* ---------------------------------------- 按对象分（0045 泛化的两条新不变量） */
 
-/// 未接通的对象连写入口都不给。灰显只是界面上的拒绝，服务层必须也拒——
+/// 没接通的对象连写入口都不给。界面上列不列是一回事，服务层必须也拒——
 /// 否则绕过界面就能建出一堆"字段建了、值没人写也没人读"的空壳对象。
+///
+/// 仓房与货位本轮从 `CUSTOM_FIELD_ENTITIES` 里整条摘掉（不是留着灰显），
+/// 所以报的是「不在值域内」而不是「还不能加自定义字段」；`enabled=false` 那条分支
+/// 目前无对象命中，是留给"界面上先占个位"的后续对象的。
 #[test]
-fn a_disabled_entity_refuses_to_store_fields() {
+fn an_unwired_entity_refuses_to_store_fields() {
     let conn = db();
     let a = actor();
-    for code in ["warehouse", "storage_slot", "grain_variety"] {
-        let mut i = field_input("仓房备注");
+    for code in ["warehouse", "storage_slot", "customer", "GRAIN_VARIETY", "Party", ""] {
+        let mut i = field_input("备注");
         i.entity = code.into();
         let e = save_custom_field(&conn, &a, i).unwrap_err();
-        assert!(e.contains("还不能加自定义字段"), "{code} 未接通就该拒：{e}");
+        assert!(e.contains("不在值域内") || e.contains("还不能加自定义字段"), "{code} 未接通就该拒：{e}");
     }
-    // 压根不在登记表里的对象码也要拒，别让它悄悄落库
-    let mut bogus = field_input("坏对象");
-    bogus.entity = "customer".into();
-    assert!(save_custom_field(&conn, &a, bogus).unwrap_err().contains("不在值域内"));
+    // 对象码就是表名，区分大小写：`Party` 与 `party` 不是同一个码，别让它悄悄落库
     assert!(list_custom_fields(&conn, "warehouse").unwrap().is_empty(), "拒了就不该有任何行落库");
+    assert!(list_custom_fields(&conn, "GRAIN_VARIETY").unwrap().is_empty());
+    assert!(list_custom_fields(&conn, "customer").unwrap().is_empty());
 }
 
 /// 同名只在本对象内互斥，跨对象可重名：仓房的「备注」与农户的「备注」是两回事。
@@ -1582,4 +1587,119 @@ fn a_required_field_without_scope_blocks_every_identity() {
         };
         assert!(e.contains("必填"), "{ptype}：{e}");
     }
+}
+
+/* ---------------- 品种接通自定义字段（03 §9.31，entity="grain_variety"） ---------------- */
+
+/// 给品种建字段。`field_input` 那份写死 `entity="party"`，这里只换对象与范围，
+/// 保证两条用例除 entity 之外走的是完全同一套字段判据。
+fn variety_field_input(label: &str) -> CustomFieldInput {
+    CustomFieldInput { entity: "grain_variety".into(), scope_values: vec![], ..field_input(label) }
+}
+
+/// 对象清单是界面的唯一出处，也是写接口那道闸门的依据。
+/// 这条钉住「哪些对象已接通」——加对象时必须连表单、值读写、删除清值一起加，
+/// 只往数组里塞一项会做出一个「能建字段但值没人读」的空壳（见 masters.rs 那段注释）。
+#[test]
+fn only_wired_entities_are_offered_and_enabled() {
+    let codes: Vec<&str> = CUSTOM_FIELD_ENTITIES.iter().map(|e| e.code).collect();
+    assert_eq!(codes, vec!["party", "grain_variety"], "对象清单变了要同步 docs §9.31 与前端 CUSTOM_FIELD_ENTITY");
+    assert!(CUSTOM_FIELD_ENTITIES.iter().all(|e| e.enabled), "灰显项不该留在清单里");
+}
+
+/// 品种的值走 `save_variety` 一个入口：新建带上就落、读列表直接带回；改分类只动可见集。
+#[test]
+fn variety_field_values_round_trip_through_save() {
+    let conn = db();
+    let a = actor();
+    let mut note = variety_field_input("产地证明");
+    note.scope_values = vec!["主粮".into()];
+    let note = save_custom_field(&conn, &a, note).unwrap();
+    let any = save_custom_field(&conn, &a, variety_field_input("质检备注")).unwrap();
+
+    let v = save_variety(
+        &conn,
+        &a,
+        VarietyInput {
+            custom_values: Some(vec![cf(note.id, "东北"), cf(any.id, "无霉变")]),
+            ..variety_input("VZ1")
+        },
+    )
+    .expect("建品种应成功");
+    assert_eq!(v.custom_fields.len(), 2, "新建就把值带回，列表页不必二次查");
+    assert_eq!(v.custom_fields.iter().find(|x| x.field_id == note.id).unwrap().value_text, "东北");
+    let read = list_varieties(&conn).unwrap().into_iter().find(|x| x.id == v.id).unwrap();
+    assert_eq!(read.custom_fields.len(), 2, "列表那条也得挂上值");
+
+    // 换分类：限定了「主粮」那根不再可见，集外的值原样留着——停用与换范围绝不抹历史
+    let after = save_variety(
+        &conn,
+        &a,
+        VarietyInput {
+            id: Some(v.id),
+            category: "杂粮".into(),
+            custom_values: Some(vec![cf(note.id, ""), cf(any.id, "仍在看")]),
+            ..variety_input("VZ1")
+        },
+    )
+    .unwrap();
+    assert_eq!(after.custom_fields.iter().find(|x| x.field_id == any.id).unwrap().value_text, "仍在看");
+    assert!(
+        after.custom_fields.iter().any(|x| x.field_id == note.id),
+        "换分类不该把当时不可见那根的旧值删掉"
+    );
+    assert_eq!(after.custom_fields.iter().find(|x| x.field_id == note.id).unwrap().value_text, "东北");
+}
+
+/// 形状与必填对品种同样生效——判据在 `normalize_field_value` 按字段类型走，与对象无关。
+#[test]
+fn variety_field_values_hit_the_same_shape_checks() {
+    let conn = db();
+    let a = actor();
+    let v = save_variety(&conn, &a, variety_input("VZ2")).unwrap();
+
+    let mut kg = variety_field_input("单产");
+    kg.data_type = "number".into();
+    kg.unit = Some("公斤/亩".into());
+    let kg = save_custom_field(&conn, &a, kg).unwrap();
+    let e = save_variety(
+        &conn,
+        &a,
+        VarietyInput { id: Some(v.id), custom_values: Some(vec![cf(kg.id, "八百")]), ..variety_input("VZ2") },
+    )
+    .unwrap_err();
+    assert!(e.contains("数字"), "数字格要拦得住：{e}");
+
+    let mut permit = variety_field_input("许可编号");
+    permit.required = 1;
+    permit.scope_values = vec!["主粮".into()];
+    save_custom_field(&conn, &a, permit).unwrap();
+    // VZ2 落在默认分类「主粮」上，那根必填字段可见，交空集就该拦
+    let e = save_variety(
+        &conn,
+        &a,
+        VarietyInput { id: Some(v.id), custom_values: Some(vec![]), ..variety_input("VZ2") },
+    )
+    .unwrap_err();
+    assert!(e.contains("必填") && e.contains("许可编号"), "必填缺格要报出字段名：{e}");
+    assert!(list_varieties(&conn).unwrap().iter().any(|x| x.id == v.id), "拦下的是这次保存，不是把行删了");
+}
+
+/// 删品种要把它身上的值一并清掉。`entity_id` 是多态列、建不了外键，
+/// 原来 `ON DELETE CASCADE` 那道保险没有了，只能靠删除路径手工清。
+#[test]
+fn deleting_a_variety_clears_its_field_values() {
+    let conn = db();
+    let a = actor();
+    let f = save_custom_field(&conn, &a, variety_field_input("是否转基因")).unwrap();
+    let v = save_variety(
+        &conn,
+        &a,
+        VarietyInput { custom_values: Some(vec![cf(f.id, "否")]), ..variety_input("VZ3") },
+    )
+    .unwrap();
+    assert_eq!(list_custom_field_value_rows(&conn, "grain_variety").unwrap().len(), 1);
+
+    delete_variety(&conn, &a, v.id).unwrap();
+    assert!(list_custom_field_value_rows(&conn, "grain_variety").unwrap().is_empty(), "删了对象还留着值＝幽灵数据");
 }

@@ -7,10 +7,10 @@
  * 改的是数据内容（品种、仓房、价目）。
  *
  * 节内左侧按**对象**分（照云效「项目 / 工作项」那层结构），右侧是所选对象的字段表。
- * 本轮只有「农户单位」接通：其余对象在 `masters.rs::CUSTOM_FIELD_ENTITIES` 里 `enabled=false`，
- * 这里灰显不可点。之所以宁可列出来也不藏起来——现场一看就明白"这套机制是按对象设计的"，
- * 而不是一个只给农户用的孤立开关；但灰显项一律不给写入口，否则就做出
- * "字段建了、值没人写也没人读"的空壳对象。
+ * 已接通的对象由 `masters.rs::CUSTOM_FIELD_ENTITIES` 给（目前：农户单位、品种），
+ * 前端不写死第二份清单。若后端将来放一个 `enabled=false` 的占位对象，这里灰显不可点——
+ * 宁可列出来也不藏起来：现场一看就明白"这套机制是按对象设计的"，而不是只给农户用的孤立开关；
+ * 但灰显项一律不给写入口，否则就做出"字段建了、值没人写也没人读"的空壳对象。
  *
  * 一处定义跟着五个消费者走：建档表单、档案详情、档案列表、收购台账 CSV、小票模板变量
  * （`{{cf:<id>}}`，票面接入规矩见 05 §9.1）。
@@ -68,7 +68,7 @@ interface CustomFieldForm {
 
 function fieldForm(f?: CustomField): CustomFieldForm {
   if (!f) {
-    // 新建默认只勾农户身份：这一轮的现场诉求就是农户档案，别一上来把五类全勾上
+    // 新建不带范围：那一维的界面本轮已摘掉，一律落空数组 = 不限（03 §9.31）
     return { id: null, label: "", data_type: "text", unit: "", dictText: "", required: false, sortOrder: "", active: true, description: "" };
   }
   return {
@@ -91,7 +91,9 @@ const hasDict = (t: CustomFieldType) => t === "select";
 export function BasicsSection() {
   const { data: entities = [] } = useCustomFieldEntities();
   const [entity, setEntity] = useState<CustomFieldEntity>("party");
-  const active = entities.find((e) => e.code === entity) ?? { code: entity, label: "农户单位", scope_hint: "", enabled: true };
+  // 兜底只在实体清单还没回来那一瞬生效：名字拿对象码顶上，不写死「农户单位」——
+  // 否则站点切到品种时标题会先闪一下错的对象名，而这不是它自己的清单给的。
+  const active = entities.find((e) => e.code === entity) ?? { code: entity, label: entity, scope_hint: "", enabled: true };
 
   const { data: rows = [] } = useCustomFields(entity);
   const { data: valueRows = [] } = useCustomFieldValueRows(entity);

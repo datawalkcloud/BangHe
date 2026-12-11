@@ -152,6 +152,8 @@ export const varieties: GrainVariety[] = VARIETY_SPECS.map((v, i) => ({
   default_package_deduct_001pct: null,
   sort_order: (i + 1) * 10,
   is_active: 1,
+  // 与真库同口径：值不在品种行上，读的时候从那张堆现挂（见 `varieties()`）
+  custom_fields: [],
 }));
 
 /* ------------------------------------------------------ 品种分类字典（§9.30） */

@@ -122,6 +122,10 @@ pub struct Variety {
     pub default_package_deduct_001pct: Option<i64>,
     pub sort_order: i64,
     pub is_active: i64,
+    /// 站长按 §9.31 给「品种」这个对象加的自定义字段值（含已停用字段的旧值）。
+    /// 与 `orders::Party.custom_fields` 同一形状；`map_variety` 一律给空，由取用侧挂上。
+    #[serde(default)]
+    pub custom_fields: Vec<CustomFieldValue>,
 }
 
 /// §9.9 货位。库里没有 `deleted_at`，停用即 `is_active = 0`
@@ -229,6 +233,10 @@ pub struct VarietyInput {
     pub sort_order: i64,
     #[serde(default = "enabled")]
     pub is_active: i64,
+    /// 站长按 §9.31 给品种填的自定义字段值。缺键＝这次不碰值表（与 `PartySaveInput` 同一口径）；
+    /// 传了则按该品种当前分类可见的启用字段解释：非空写入、空串清空、不在可见集里的不动。
+    #[serde(default)]
+    pub custom_values: Option<Vec<CustomFieldValue>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -338,7 +346,16 @@ fn map_variety(r: &rusqlite::Row<'_>) -> rusqlite::Result<Variety> {
         default_package_deduct_001pct: r.get(11)?,
         sort_order: r.get(12)?,
         is_active: r.get(13)?,
+        // 值不在 VARIETY_COLS 里：要另读一张值表，由 `attach_variety_fields` 显式挂，
+        // 免得每次内部读品种（价目、化验那边也在读）都白跑一趟
+        custom_fields: Vec::new(),
     })
+}
+
+/// 给一个品种挂上自定义字段值（含已停用字段的旧值，界面与导出照旧展示）。
+fn attach_variety_fields(conn: &Connection, v: &mut Variety) -> Result<(), String> {
+    v.custom_fields = custom_field_values(conn, "grain_variety", v.id)?;
+    Ok(())
 }
 
 pub fn list_varieties(conn: &Connection) -> Result<Vec<Variety>, String> {
@@ -350,21 +367,30 @@ pub fn list_varieties(conn: &Connection) -> Result<Vec<Variety>, String> {
     let mut stmt = conn
         .prepare(&sql)
         .map_err(|e| format!("读取品种失败：{e}"))?;
-    let rows = stmt
+    let mut rows = stmt
         .query_map([], map_variety)
         .map_err(|e| format!("读取品种失败：{e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("读取品种失败：{e}"))?;
+    // 值一次批量读、按品种归堆，不给每个品种单发一条查询（与档案列表同一做法）
+    let mut by_variety: std::collections::HashMap<i64, Vec<CustomFieldValue>> = std::collections::HashMap::new();
+    for r in list_custom_field_value_rows(conn, "grain_variety")? {
+        by_variety.entry(r.entity_id).or_default().push(CustomFieldValue { field_id: r.field_id, value_text: r.value_text });
+    }
+    for v in rows.iter_mut() {
+        v.custom_fields = by_variety.remove(&v.id).unwrap_or_default();
+    }
     Ok(rows)
 }
 
 fn variety_by_id(conn: &Connection, id: i64) -> Result<Variety, String> {
-    conn.query_row(
+    let mut row = conn.query_row(
         &format!("SELECT {VARIETY_COLS} FROM grain_variety WHERE id = ?1"),
         params![id],
         map_variety,
-    )
-    .map_err(|e| format!("品种保存后读取失败：{e}"))
+    ).map_err(|e| format!("品种保存后读取失败：{e}"))?;
+    attach_variety_fields(conn, &mut row)?;
+    Ok(row)
 }
 
 fn ensure_variety_code_free(conn: &Connection, code: &str, self_id: Option<i64>) -> Result<(), String> {
@@ -428,6 +454,14 @@ pub fn save_variety(conn: &Connection, actor: &AuthProfile, input: VarietyInput)
                     format!("品种保存失败：{e}")
                 }
             })?;
+            // 值按**保存后**的分类过滤：这一枪顺手改了 category 时，新分类下可见的必填字段
+            // 要一起判、可见的格要一起写（与 `save_party` 同一条）。先读一次拿到落库后的
+            // category，再写值，最后重读一次把值带上——三次都是主键点查，比把 UPDATE 的
+            // SET 列再拼一遍好读，也不会出现"值写进去了但返回的行没带值"。
+            let saved = variety_by_id(conn, id)?;
+            if let Some(cv) = &input.custom_values {
+                apply_custom_field_values(conn, "grain_variety", id, &saved.category, cv)?;
+            }
             let row = variety_by_id(conn, id)?;
             audit(conn, actor, "variety.update", "grain_variety", &code, None);
             Ok(row)
@@ -462,6 +496,11 @@ pub fn save_variety(conn: &Connection, actor: &AuthProfile, input: VarietyInput)
             // 新品种不是"零等级"：立刻按默认模板补齐，站长随后可增删改。同一事务内，
             // 与品种一起提交，绝不会出现"品种建好了但等级下拉空着"的半截态。
             seed_default_grades(conn, new_id)?;
+            if let Some(cv) = &input.custom_values {
+                // 新品种的 category 可能为空串（NULLIF 落 NULL），空分类照样能落"不限范围"的字段
+                let saved = variety_by_id(conn, new_id)?;
+                apply_custom_field_values(conn, "grain_variety", new_id, &saved.category, cv)?;
+            }
             let row = variety_by_id(conn, new_id)?;
             audit(conn, actor, "variety.create", "grain_variety", &code, None);
             Ok(row)
@@ -2082,7 +2121,7 @@ pub async fn master_delete_variety_category(
 // `weigh_record.doc_kind`、`print_log.doc_type` 同一套说法），`scope_values` 说的是
 // 「该对象内部哪些子集」——对 `party` 就是 §9.6 的五类身份，对单据可以是方向/状态。
 //
-// 本轮只有 `party` 真接通（`CUSTOM_FIELD_ENTITIES`）。加一个对象要动三处，缺一不可：
+// 目前接通的对象见 `CUSTOM_FIELD_ENTITIES`（`party`、`grain_variety`）。加一个对象要动三处，缺一不可：
 //   1. 这个数组里加项；
 //   2. 该对象的表单/详情/导出接上 `apply_custom_field_values` 与 `custom_field_values`；
 //   3. 该对象若走物理删（如 `delete_slot`），删除路径要手工清值——泛化之后
@@ -2107,9 +2146,7 @@ pub struct CustomFieldEntity {
 
 pub const CUSTOM_FIELD_ENTITIES: &[CustomFieldEntity] = &[
     CustomFieldEntity { code: "party", label: "农户单位", scope_hint: "出现在哪些身份的档案上", enabled: true },
-    CustomFieldEntity { code: "warehouse", label: "仓房", scope_hint: "", enabled: false },
-    CustomFieldEntity { code: "storage_slot", label: "货位", scope_hint: "", enabled: false },
-    CustomFieldEntity { code: "grain_variety", label: "品种", scope_hint: "", enabled: false },
+    CustomFieldEntity { code: "grain_variety", label: "品种", scope_hint: "出现在哪些品种分类上", enabled: true },
 ];
 
 pub fn custom_field_entity(code: &str) -> Option<&'static CustomFieldEntity> {
@@ -2469,16 +2506,20 @@ pub fn custom_field_values(conn: &Connection, entity: &str, entity_id: i64) -> R
 /// 两千行撑死两万来行、每行四个短字段，一趟比 N 趟往返便宜得多。
 ///
 /// 泛化后 `entity_id` 是多态列，没法一条外键把"对象还在"这个条件写死，只能按对象逐个补：
-/// `party` 是软删（§9.6 `deleted_at`），值行留着是给恢复用的，但列表那句「已填 N 档」
-/// 不该把删掉的档案数进去。其余对象接通时各自补一条同样的过滤。
+/// `party` 与 `grain_variety` 都是软删（§9.6 / §3.4 `deleted_at`），值行留着是给恢复用的，
+/// 但维护页那句「已填 N 条」不该把删掉的行数进去。**没在 WHERE 里列出的对象一律查不出值**，
+/// 所以接新对象必须同时加一条 JOIN + 一个分支——漏了不会报错，只会静默显示「已填 0 条」，
+/// 那比报错更糟。`CUSTOM_FIELD_ENTITIES` 加项时这里同步改。
 pub fn list_custom_field_value_rows(conn: &Connection, entity: &str) -> Result<Vec<CustomFieldValueRow>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT v.entity, v.entity_id, v.field_id, v.value_text
                FROM custom_field_value v
                LEFT JOIN party p ON v.entity = 'party' AND p.id = v.entity_id
+               LEFT JOIN grain_variety g ON v.entity = 'grain_variety' AND g.id = v.entity_id
               WHERE v.entity = ?1
-                AND (v.entity <> 'party' OR p.deleted_at IS NULL)
+                AND ((v.entity = 'party' AND p.deleted_at IS NULL)
+                  OR (v.entity = 'grain_variety' AND g.deleted_at IS NULL))
               ORDER BY v.entity_id, v.field_id",
         )
         .map_err(|e| format!("读取字段值失败：{e}"))?;
