@@ -841,6 +841,55 @@ function BackupSection() {
     }
   }
 
+  /** 云版迁移：全部业务数据（品种/往来/仓房/磅单/结算/付款/库存）导成一份 JSON。
+   *  刻意不含证号/电话/银行卡：云版有自己的加密域，搬明文既违规也对不上；往来按编码+名称+身份重建。 */
+  async function exportMigration() {
+    setBusy("migration");
+    try {
+      const doc = await systemApi.migrationExportJson();
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const picked = await save({
+        title: "选择云版迁移文件保存位置",
+        defaultPath: `${csvName("磅禾云版迁移")}.json`,
+        filters: [{ name: "云版迁移 JSON", extensions: ["json"] }],
+      });
+      if (typeof picked !== "string") return; // 站长按了取消
+      const { invoke } = await import("@tauri-apps/api/core");
+      const path = await invoke<string>("export_write", { path: picked, content: JSON.stringify(doc, null, 2), format: "Json" });
+      const n = (k: string) => (Array.isArray(doc[k]) ? doc[k].length : 0);
+      toast.success(
+        <>
+          已导出迁移文件：品种 {n("varieties")}、往来 {n("parties")}、仓房 {n("warehouses")}、磅单 {n("orders")}、
+          结算 {n("settlements")}、付款 {n("payments")}、库存 {n("stock")}{" "}
+          <button
+            type="button"
+            className="break-all text-left underline underline-offset-2 hover:opacity-80"
+            onClick={() => void openMigration(path)}
+          >
+            {path}
+          </button>
+          <span className="block text-xs text-muted-foreground">
+            证号、电话等个人信息不在迁移文件里；到云版「磅单中心 → 一键导入磅禾数据」选这份 JSON，按提示分段导入，可重跑。
+          </span>
+        </>,
+        { duration: 12_000 },
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openMigration(path: string) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("export_open", { path });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   if (!desktop) {
     return (
       <CallOut tone="warning" title="浏览器预览不支持备份与恢复">
@@ -898,6 +947,10 @@ function BackupSection() {
         <Button size="sm" variant="outline" disabled={!canBackup || busy !== null} onClick={() => void importFromOutside()}>
           <FolderOpenIcon />
           {busy === "import" ? "导入中…" : "从其它位置导入副本"}
+        </Button>
+        <Button size="sm" variant="outline" disabled={!canBackup || busy !== null} onClick={() => void exportMigration()}>
+          <DownloadIcon />
+          {busy === "migration" ? "导出中…" : "迁移到云版（导出 JSON）"}
         </Button>
         <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void refetch()}>
           刷新

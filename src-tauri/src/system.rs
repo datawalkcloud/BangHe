@@ -1940,3 +1940,132 @@ pub fn app_update_channel() -> &'static str {
         "github"
     }
 }
+
+/* ------------------------------------------------------------ 云版迁移导出 */
+
+/// 云版迁移导出：把迁云要用的全部业务数据拼成**一份 JSON**，交给云版的「一键导入磅禾数据」。
+///
+/// 刻意不含任何 PII（证号/电话/银行卡）：磅禾这几列是密文或指纹，云版有自己的加密域与
+/// 盲索引密钥，搬过去既违规也对不上；往来档案按「编码+名称+身份」重建，磅单挂名称即可。
+/// 幂等在云版侧按来源单号收口（trade_import_map），这份文件可以反复导、反复导。
+#[tauri::command]
+pub async fn migration_export_json(app: AppHandle) -> Result<serde_json::Value, String> {
+    read_conn(&app, migration_collect, "云版迁移导出").await
+}
+
+fn migration_collect(conn: &Connection, _loc: &Locations) -> Result<serde_json::Value, String> {
+    // 品种：code/name/category/默认袋重（0.1kg）。云版按 code 建货号、按 name 供磅单名称匹配。
+    let varieties = query_rows(conn, concat!(
+        "SELECT code, name, category, default_package_deduct_01kg AS package_deduct_01kg ",
+        "FROM grain_variety WHERE deleted_at IS NULL ORDER BY sort_order, code"))?;
+    // 往来：编码可空（云版缺编码用名称兜底），身份原文给云版翻自然人/机构。
+    let parties = query_rows(conn, concat!(
+        "SELECT code, name, party_type AS identity, remark FROM party ",
+        "WHERE deleted_at IS NULL AND status = 'active' ORDER BY code"))?;
+    let warehouses = query_rows(conn, concat!(
+        "SELECT code, name FROM warehouse WHERE deleted_at IS NULL ORDER BY code"))?;
+    // 磅单：原始计量单位原样带走（0.1kg、分/吨、分），换算留给云版导入器。
+    let orders = query_rows(conn, concat!(
+        "SELECT o.order_no, o.business_date, v.code AS product_code, v.name AS product_name, ",
+        "p.code AS party_code, p.name AS party_name, o.grade, o.vehicle_no, o.queue_no, ",
+        "o.gross_weight_01kg, o.tare_weight_01kg, o.net_weight_01kg, o.package_deduct_01kg, ",
+        "o.settlement_weight_01kg, o.price_fen_per_ton, o.goods_amount_fen, o.deduction_fee_fen, ",
+        "o.payable_amount_fen, o.paid_amount_fen, o.status, o.weight_source, o.registered_at, o.remark ",
+        "FROM weigh_order o ",
+        "LEFT JOIN grain_variety v ON v.id = o.variety_id ",
+        "LEFT JOIN party p ON p.id = o.party_id ",
+        "ORDER BY o.business_date, o.order_no"))?;
+    // 结算：先头后行，行按 seq 排好序再拼回 order_nos。
+    let settlement_heads = query_rows(conn, concat!(
+        "SELECT s.settle_no, p.name AS party_name, s.business_date, s.payable_fen, s.paid_fen, s.status, s.remark ",
+        "FROM settlement s LEFT JOIN party p ON p.id = s.party_id ",
+        "WHERE s.status = 'normal' ORDER BY s.business_date, s.settle_no"))?;
+    let settlement_lines = query_rows(conn, concat!(
+        "SELECT s.settle_no, wo.order_no FROM settlement_order so ",
+        "JOIN settlement s ON s.id = so.settlement_id ",
+        "JOIN weigh_order wo ON wo.id = so.order_id ",
+        "ORDER BY s.settle_no, so.seq"))?;
+    let settlements = stitch_settlements(&settlement_heads, &settlement_lines);
+    // 付款：结算单号与磅单号都给（云版优先挂结算，缺结算时按磅单建 1:1）。
+    let payments = query_rows(conn, concat!(
+        "SELECT pr.pay_no, pr.paid_at, p.name AS party_name, pr.amount_fen, pr.method, ",
+        "s.settle_no, wo.order_no, pr.trade_no, pr.reversed, pr.remark ",
+        "FROM payment_record pr ",
+        "LEFT JOIN settlement s ON s.id = pr.settlement_id ",
+        "LEFT JOIN weigh_order wo ON wo.id = pr.order_id ",
+        "LEFT JOIN party p ON p.id = (SELECT party_id FROM weigh_order WHERE id = pr.order_id) ",
+        "ORDER BY pr.paid_at, pr.pay_no"))?;
+    // 库存流水：方向原文给云版翻 Kind；仓房带名称。
+    let stock = query_rows(conn, concat!(
+        "SELECT sm.move_no, sm.kind, wo.order_no, v.code AS product_code, v.name AS product_name, ",
+        "w.name AS warehouse_name, sm.weight_01kg, sm.business_date, sm.is_opening, sm.remark ",
+        "FROM stock_movement sm ",
+        "LEFT JOIN weigh_order wo ON wo.id = sm.order_id ",
+        "LEFT JOIN grain_variety v ON v.id = sm.variety_id ",
+        "LEFT JOIN warehouse w ON w.id = sm.to_warehouse_id ",
+        "ORDER BY sm.business_date, sm.rowid"))?;
+
+    let counts = json_counts(&[(&varieties, "varieties"), (&parties, "parties"), (&warehouses, "warehouses"),
+        (&orders, "orders"), (&settlements, "settlements"), (&payments, "payments"), (&stock, "stock")]);
+    eprintln!("[banghe] 云版迁移导出：{counts}");
+
+    Ok(serde_json::json!({
+        "format": "banghe-migration",
+        "version": 1,
+        "exportedAt": Local::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        "varieties": varieties,
+        "parties": parties,
+        "warehouses": warehouses,
+        "orders": orders,
+        "settlements": settlements,
+        "payments": payments,
+        "stock": stock,
+    }))
+}
+
+/// 结算头 + 结算行两份查询按 settle_no 拼接；行序就是导入云版后结算明细的顺序。
+fn stitch_settlements(heads: &[serde_json::Value], lines: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut order_nos: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for line in lines {
+        let (Some(no), Some(order)) = (line["settle_no"].as_str(), line["order_no"].as_str()) else { continue };
+        order_nos.entry(no.to_string()).or_default().push(order.to_string());
+    }
+    heads
+        .iter()
+        .map(|h| {
+            let mut row = h.clone();
+            if let Some(no) = h["settle_no"].as_str() {
+                row["order_nos"] = serde_json::json!(order_nos.get(no).cloned().unwrap_or_default().join(";"));
+            }
+            row
+        })
+        .collect()
+}
+
+fn json_counts(items: &[(&Vec<serde_json::Value>, &str)]) -> String {
+    items.iter().map(|(v, name)| format!("{} {}", v.len(), name)).collect::<Vec<_>>().join("，")
+}
+
+/// 通用查询转 JSON 数组：列名做键，INTEGER/REAL/TEXT 原样，NULL→null，BLOB 跳过（本导出不含二进制列）。
+fn query_rows(conn: &Connection, sql: &str) -> Result<Vec<serde_json::Value>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| format!("迁移导出查询失败：{e}"))?;
+    let names: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
+    let mut rows = Vec::new();
+    let mut rows_iter = stmt.query([]).map_err(|e| format!("迁移导出查询失败：{e}"))?;
+    while let Some(row) = rows_iter.next().map_err(|e| format!("迁移导出读取失败：{e}"))? {
+        let mut obj = serde_json::Map::new();
+        for (idx, name) in names.iter().enumerate() {
+            let value = match row.get_ref(idx) {
+                Ok(rusqlite::types::ValueRef::Integer(i)) => serde_json::json!(i),
+                Ok(rusqlite::types::ValueRef::Real(f)) => serde_json::json!(f),
+                Ok(rusqlite::types::ValueRef::Text(t)) => {
+                    serde_json::json!(String::from_utf8_lossy(t).into_owned())
+                }
+                _ => serde_json::Value::Null,
+            };
+            obj.insert(name.clone(), value);
+        }
+        rows.push(serde_json::Value::Object(obj));
+    }
+    Ok(rows)
+}

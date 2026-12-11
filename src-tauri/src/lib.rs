@@ -262,6 +262,7 @@ pub fn run() {
             system::backup_import,
             system::export_write,
             system::export_open,
+            system::migration_export_json,
             system::db_health,
             system::restore_preflight,
             system::restore_apply,
