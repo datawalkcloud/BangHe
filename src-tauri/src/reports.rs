@@ -256,6 +256,10 @@ pub struct SettlementFilters {
     pub date_to: Option<String>,
     #[serde(default)]
     pub limit: Option<i64>,
+    /// 只看未付清（unpaid / partial，且未撤销）——「批量付款」按人列票用。
+    /// 与 `payment_status` 互为补充：那边筛单一状态，这边筛"还没结清"这一整片。
+    #[serde(default)]
+    pub unpaid_only: bool,
 }
 
 // --------------------------------------------------------------------- 纯库操作
@@ -418,6 +422,11 @@ pub fn list_settlements(conn: &Connection, f: &SettlementFilters) -> Result<Vec<
     };
     if let Some(ps) = payment_status {
         bind("s.payment_status = ", SqlValue::Text(ps.to_string()), &mut conds, &mut args);
+    }
+    // 批量付款只挑"还没结清"的票：未撤销且 payment_status <> 'paid'。
+    // 撤销单被排除——它们不能再收钱，混进来就是给假单开门。
+    if f.unpaid_only {
+        conds.push("s.status = 'normal' AND s.payment_status <> 'paid'".to_string());
     }
     let kw = f.keyword.clone().unwrap_or_default().trim().to_string();
     if !kw.is_empty() {

@@ -227,57 +227,67 @@ pub struct RecordPaymentInput {
     pub operator_id: Option<i64>,
 }
 
-pub fn record_payment(conn: &Connection, actor: &AuthProfile, input: RecordPaymentInput) -> Result<Option<Settlement>, String> {
-    if input.amount_fen <= 0 {
-        return Err("本次付款金额必须大于 0".into());
-    }
-    if !METHODS.contains(&input.method.as_str()) {
-        return Err(format!("未知付款方式「{}」", input.method));
-    }
-    let trade_no = input.trade_no.clone().unwrap_or_default().trim().to_string();
-    if input.method != "cash" && trade_no.is_empty() {
-        return Err("非现金付款请填交易流水号，便于对账".into());
-    }
-
+/// 一张票的一次核销（单票补录与批量付款共用的内核）。
+///
+/// 校验顺序与话术沿用 `record_payment` 原版：查无此单 → 已撤销 → 金额≤0 → 超额。
+/// 超额读的是**当下**的 `paid_fen`——批量付款靠这一点防重复付：同一批二次提交时
+/// 票已付清、尚欠归零，金额必然超出，整批被拒。返回 (结算单 id, 付款流水号)。
+fn apply_ticket_payment(
+    conn: &Connection,
+    actor: &AuthProfile,
+    settle_no: &str,
+    amount_fen: i64,
+    method: &str,
+    trade_no: Option<&str>,
+    batch_no: Option<&str>,
+    now: &str,
+) -> Result<(i64, String), String> {
     type Head = (i64, String, String, i64, i64, String);
     let head: Option<Head> = conn
         .query_row(
             "SELECT s.id, s.settle_no, COALESCE(s.payee_name, p.name), s.payable_fen, s.paid_fen, s.status
              FROM settlement s JOIN party p ON p.id = s.party_id WHERE s.settle_no = ?1",
-            params![input.settle_no],
+            params![settle_no],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()
         .map_err(|e| format!("读取结算单失败：{e}"))?;
     let Some((id, settle_no, payee_name, payable, paid, status)) = head else {
-        return Ok(None);
+        return Err(format!("结算单 {settle_no} 查无此单，请刷新后重新勾选"));
     };
     if status == "revoked" {
-        return Err("本结算单已撤销，不能再登记付款".into());
+        return Err(format!("结算单 {settle_no} 已撤销，不能再登记付款"));
     }
     let unpaid = payable - paid;
-    if input.amount_fen > unpaid {
-        return Err(format!("本次付款 {} 元超出未付余额 {} 元", yuan_text(input.amount_fen), yuan_text(unpaid)));
+    if amount_fen <= 0 {
+        return Err(format!("结算单 {settle_no} 的本次付款金额必须大于 0"));
+    }
+    if amount_fen > unpaid {
+        return Err(format!(
+            "结算单 {settle_no}：本次付款 {} 元超出未付余额 {} 元",
+            yuan_text(amount_fen),
+            yuan_text(unpaid)
+        ));
     }
 
-    let now = now_iso();
     let pay_no = next_no(conn, "FK")?;
     conn.execute(
-        "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, trade_no, payee_name, paid_at, operator_id, reversed, created_at, created_by)
-         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?7, ?8)",
+        "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, trade_no, payee_name, paid_at, operator_id, reversed, batch_no, created_at, created_by)
+         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?7, ?8)",
         params![
-            pay_no, id, input.amount_fen, input.method,
-            if trade_no.is_empty() { None } else { Some(trade_no.as_str()) },
+            pay_no, id, amount_fen, method,
+            trade_no.filter(|t| !t.is_empty()),
             payee_name, now, actor.id,
+            batch_no,
         ],
     )
     .map_err(|e| format!("付款流水写入失败：{e}"))?;
 
-    let new_paid = paid + input.amount_fen;
+    let new_paid = paid + amount_fen;
     let new_status = if new_paid >= payable { "paid" } else { "partial" };
     conn.execute(
         "UPDATE settlement SET paid_fen = ?2, payment_status = ?3, main_method = ?4, updated_at = ?5 WHERE id = ?1",
-        params![id, new_paid, new_status, input.method, now],
+        params![id, new_paid, new_status, method, now],
     )
     .map_err(|e| format!("更新结算单付款状态失败：{e}"))?;
 
@@ -307,21 +317,134 @@ pub fn record_payment(conn: &Connection, actor: &AuthProfile, input: RecordPayme
                 paid_at = CASE WHEN ?3 = 'paid' THEN COALESCE(paid_at, ?5) ELSE paid_at END,
                 updated_at = ?5
              WHERE id = ?1",
-            params![order_id, alloc, o_status, input.method, now],
+            params![order_id, alloc, o_status, method, now],
         )
         .map_err(|e| format!("回写磅单付款状态失败：{e}"))?;
     }
 
+    let batch_note = batch_no.map(|b| format!("，汇总付款单 {b}")).unwrap_or_default();
     audit(
         conn,
         actor,
         "pay.record",
         "settlement",
         &settle_no,
-        Some(&format!("登记付款 {pay_no} {} 元（{}）", yuan_text(input.amount_fen), input.method)),
+        Some(&format!("登记付款 {pay_no} {} 元（{}）{batch_note}", yuan_text(amount_fen), method)),
         None,
     );
+    Ok((id, pay_no))
+}
+
+pub fn record_payment(conn: &Connection, actor: &AuthProfile, input: RecordPaymentInput) -> Result<Option<Settlement>, String> {
+    if input.amount_fen <= 0 {
+        return Err("本次付款金额必须大于 0".into());
+    }
+    if !METHODS.contains(&input.method.as_str()) {
+        return Err(format!("未知付款方式「{}」", input.method));
+    }
+    let trade_no = input.trade_no.clone().unwrap_or_default().trim().to_string();
+    if input.method != "cash" && trade_no.is_empty() {
+        return Err("非现金付款请填交易流水号，便于对账".into());
+    }
+
+    let now = now_iso();
+    let (id, _pay_no) = apply_ticket_payment(conn, actor, &input.settle_no, input.amount_fen, &input.method, Some(&trade_no), None, &now)?;
     load_settlement_by_id(conn, id)
+}
+
+// ---------------------------------------------------------------- 批量付款
+
+/// 批量付款的一张票：结算单号 + 本次为它付的金额（默认 = 该票当前尚欠）。
+#[derive(Debug, Deserialize)]
+pub struct BatchPayLine {
+    pub settle_no: String,
+    pub amount_fen: i64,
+}
+
+/// 一次汇总付款：同一个售粮人的若干张结算单，共享一个汇总付款单号（HZ）。
+#[derive(Debug, Deserialize)]
+pub struct BatchPayInput {
+    pub lines: Vec<BatchPayLine>,
+    pub method: String,
+    #[serde(default)]
+    pub trade_no: Option<String>,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub operator_id: Option<i64>,
+}
+
+/// 批量付款的回执：汇总单号 + 本次合计 + 逐票写库后的最新状态（前端逐票出结算凭证用）。
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchPayResult {
+    pub batch_no: String,
+    pub total_fen: i64,
+    pub settlements: Vec<Settlement>,
+}
+
+/// 「同一个人」的硬边界：整批必须是同一个 party_id。
+/// 关键字搜票会跨人（姓名 LIKE 是模糊的），这张闸让"混着两个人的票开一张付款单"
+/// 在命令层就开不出去，而不是指望前端界面别选错。
+fn party_of(conn: &Connection, settle_no: &str) -> Result<Option<i64>, String> {
+    conn.query_row("SELECT party_id FROM settlement WHERE settle_no = ?1", params![settle_no], |r| r.get(0))
+        .optional()
+        .map_err(|e| format!("读取结算单失败：{e}"))
+}
+
+pub fn pay_batch(conn: &Connection, actor: &AuthProfile, input: BatchPayInput) -> Result<BatchPayResult, String> {
+    if input.lines.is_empty() {
+        return Err("请至少勾选一张要付款的结算单".into());
+    }
+    if !METHODS.contains(&input.method.as_str()) {
+        return Err(format!("未知付款方式「{}」", input.method));
+    }
+    let trade_no = input.trade_no.clone().unwrap_or_default().trim().to_string();
+    if input.method != "cash" && trade_no.is_empty() {
+        return Err("非现金付款请填交易流水号，便于对账".into());
+    }
+    // 同号提交两行视为笔误，直接拦——与其在分摊处算出怪数，不如让人重选
+    let mut seen = std::collections::BTreeSet::new();
+    for line in &input.lines {
+        if !seen.insert(line.settle_no.as_str()) {
+            return Err(format!("结算单 {} 在清单里出现了两次，请检查勾选", line.settle_no));
+        }
+    }
+
+    // 定人：以第一张票的售粮人为准，其余票必须同一人
+    let party_id = party_of(conn, &input.lines[0].settle_no)?.ok_or_else(|| {
+        format!("结算单 {} 查无此单，请刷新后重新勾选", input.lines[0].settle_no)
+    })?;
+    for line in &input.lines {
+        match party_of(conn, &line.settle_no)? {
+            Some(pid) if pid == party_id => {}
+            Some(_) => return Err(format!("结算单 {} 不是售粮人的票，批量付款只能付同一个人的票据", line.settle_no)),
+            None => return Err(format!("结算单 {} 查无此单，请刷新后重新勾选", line.settle_no)),
+        }
+    }
+
+    let now = now_iso();
+    let batch_no = next_no(conn, "HZ")?;
+    let mut total = 0i64;
+    let mut ids = Vec::with_capacity(input.lines.len());
+    for line in &input.lines {
+        let (id, _pay_no) = apply_ticket_payment(
+            conn,
+            actor,
+            &line.settle_no,
+            line.amount_fen,
+            &input.method,
+            Some(&trade_no),
+            Some(&batch_no),
+            &now,
+        )?;
+        total += line.amount_fen;
+        ids.push(id);
+    }
+
+    let mut settlements = Vec::with_capacity(ids.len());
+    for id in &ids {
+        settlements.push(load_settlement_by_id(conn, *id)?.ok_or_else(|| "读取结算单失败：单据在读取途中消失".to_string())?);
+    }
+    Ok(BatchPayResult { batch_no, total_fen: total, settlements })
 }
 
 // ----------------------------------------------------------------- Tauri 命令
@@ -345,4 +468,9 @@ pub async fn settlement_credits(app: AppHandle) -> Result<Vec<CreditRow>, String
 #[tauri::command]
 pub async fn payment_add(app: AppHandle, input: RecordPaymentInput) -> Result<Option<Settlement>, String> {
     write_tx(&app, move |conn, actor| record_payment(conn, actor, input), SETTLE_ROLES, "登记付款").await
+}
+
+#[tauri::command]
+pub async fn payment_batch_add(app: AppHandle, input: BatchPayInput) -> Result<BatchPayResult, String> {
+    write_tx(&app, move |conn, actor| pay_batch(conn, actor, input), SETTLE_ROLES, "批量付款").await
 }

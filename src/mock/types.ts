@@ -424,6 +424,26 @@ export interface PaymentRecord {
   remark: string | null;
 }
 
+/** 批量付款的一张票：结算单号 + 本次为它付的金额（默认 = 该票当前尚欠） */
+export interface BatchPayLine {
+  settle_no: string;
+  amount_fen: number;
+}
+
+export interface BatchPayInput {
+  lines: BatchPayLine[];
+  method: PaymentMethod;
+  trade_no?: string | null;
+  operator_id?: ID;
+}
+
+/** 批量付款回执：汇总付款单号（HZ）+ 本次合计 + 逐票写库后的最新状态（前端逐票出结算凭证用） */
+export interface BatchPayResult {
+  batch_no: string;
+  total_fen: number;
+  settlements: Settlement[];
+}
+
 export interface PrintLog {
   id: ID;
   /**

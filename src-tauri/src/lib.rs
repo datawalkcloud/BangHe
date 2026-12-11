@@ -240,6 +240,7 @@ pub fn run() {
             settlements::settlement_pending,
             settlements::settlement_credits,
             settlements::payment_add,
+            settlements::payment_batch_add,
             outbound::outbound_list,
             outbound::outbound_get,
             outbound::outbound_save,

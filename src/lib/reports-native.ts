@@ -32,16 +32,18 @@ export const reportsApi = {
     runningInTauri() ? call<DailyReport>("report_daily", { date }) : mock.reportDaily(date),
 
   listSettlements: (
-    filter: { paymentStatus?: Settlement["payment_status"] | "all"; keyword?: string; limit?: number } = {},
+    filter: { paymentStatus?: Settlement["payment_status"] | "all"; keyword?: string; limit?: number; unpaidOnly?: boolean } = {},
   ): Promise<Settlement[]> => {
     if (!runningInTauri()) return mock.listSettlements(filter);
-    const { paymentStatus, keyword, limit } = filter;
+    const { paymentStatus, keyword, limit, unpaidOnly } = filter;
     return call<Settlement[]>("settlement_list", {
       filters: {
         // "all" 是前端的"不限"，不是库里的取值，透传进去会查出空表
         paymentStatus: paymentStatus && paymentStatus !== "all" ? paymentStatus : null,
         keyword: keyword ?? null,
         limit: limit ?? null,
+        // 批量付款只挑未付清的票；缺省 false，不影响其余调用方
+        unpaidOnly: unpaidOnly ?? false,
       },
     });
   },

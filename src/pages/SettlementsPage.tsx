@@ -11,7 +11,7 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ScanLineIcon, WalletIcon } from "lucide-react";
+import { ScanLineIcon, WalletIcon, BanknoteIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import { SETTLEMENT_SCAN_LIMIT } from "@/lib/reports-native";
 import type { Settlement } from "@/mock/types";
@@ -24,6 +24,7 @@ import { DataTable, type Column } from "@/components/ui/data-table";
 import { PaymentStatusBadge, ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
 import { detailColumn } from "@/components/business/quickDetail";
+import { BatchPayDialog } from "@/components/settlement/BatchPayDialog";
 import { StatCard, StatCardGrid } from "@/components/business/StatCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,6 +41,7 @@ export function SettlementsPage() {
   const [status, setStatus] = useState<SettlePayStatus | "all">("all");
   const [kw, setKw] = useState("");
   const [applied, setApplied] = useState("");
+  const [batchOpen, setBatchOpen] = useState(false);
 
   /**
    * 提交关键字：本版的结算凭证已经不打码了（02 §F1.4：磅房只认磅单码，且码就是单号本体），
@@ -173,6 +175,10 @@ export function SettlementsPage() {
         description={`共 ${rows.length} 张结算单 · ${capped ? "（部分和）" : ""}应付 ${money(totals.payable)} · 未付 ${money(totals.unpaid)}`}
         actions={
           <>
+            <Button size="sm" variant="outline" onClick={() => setBatchOpen(true)}>
+              <BanknoteIcon />
+              批量付款
+            </Button>
             <Button size="sm" variant="outline" render={<Link to="/payments" />}>
               <WalletIcon />
               付款与挂账
@@ -298,6 +304,9 @@ export function SettlementsPage() {
           />
         </div>
       </div>
+
+      {/* 批量付款：先定人再列票，整批事务核销（详见 BatchPayDialog 头注） */}
+      <BatchPayDialog open={batchOpen} onClose={() => setBatchOpen(false)} />
     </div>
   );
 }

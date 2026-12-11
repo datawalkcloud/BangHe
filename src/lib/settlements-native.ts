@@ -13,7 +13,7 @@
  */
 import { runningInTauri } from "@/lib/native";
 import { api as mock } from "@/mock/api";
-import type { Settlement } from "@/mock/types";
+import type { BatchPayInput, BatchPayResult, Settlement } from "@/mock/types";
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -40,4 +40,13 @@ export const settlementsApi = {
 
   recordPayment: (input: RecordPaymentInput): Promise<Settlement | null> =>
     runningInTauri() ? call("payment_add", { input }) : mock.recordPayment(input),
+
+  /**
+   * 批量付款：同一个售粮人的若干张结算单汇总核销，共享一个 HZ 汇总付款单号。
+   * 命令层在**一个事务**里逐票复核（查无此单 / 已撤销 / 跨人混票 / 超额），任一票
+   * 非法就整批回滚并回中文短句——第二次提交同一批时票已付清、尚欠归零，必然被拦，
+   * 这是防重复付/假单支付的硬闸。回执带逐票写库后的最新状态，前端逐票出结算凭证。
+   */
+  payBatch: (input: BatchPayInput): Promise<BatchPayResult> =>
+    runningInTauri() ? call("payment_batch_add", { input }) : mock.payBatch(input),
 };

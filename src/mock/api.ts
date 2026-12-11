@@ -9,6 +9,8 @@
 import type {
   AppSetting,
   AuditLog,
+  BatchPayInput,
+  BatchPayResult,
   CardIssueResult,
   CardLocateResult,
   CardPoolRow,
@@ -462,11 +464,13 @@ export const api = {
   },
 
   /* -------------------------------------------------------- 结算/付款 */
-  async listSettlements(filter: { paymentStatus?: Settlement["payment_status"] | "all"; keyword?: string } = {}): Promise<Settlement[]> {
+  async listSettlements(filter: { paymentStatus?: Settlement["payment_status"] | "all"; keyword?: string; unpaidOnly?: boolean } = {}): Promise<Settlement[]> {
     await sleep();
     const kw = (filter.keyword ?? "").trim().toLowerCase();
     return settlements.filter((s) => {
       if (filter.paymentStatus && filter.paymentStatus !== "all" && s.payment_status !== filter.paymentStatus) return false;
+      // 批量付款：只列未付清且未撤销的票（与 reports.rs 的 unpaid_only 同口径）
+      if (filter.unpaidOnly && !(s.status === "normal" && s.payment_status !== "paid")) return false;
       if (kw && !`${s.settle_no} ${s.party_name}`.toLowerCase().includes(kw)) return false;
       return true;
     });
@@ -2058,6 +2062,73 @@ export const api = {
       if (s.payment_status === "paid") o.paid_at = now;
     }
     return s;
+  },
+
+  /**
+   * 批量付款（同一个售粮人的若干张结算单汇总核销，共享一个 HZ 汇总付款单号）。
+   * 与真库同一套闸门：查无此单 / 已撤销 / 跨人混票 / 超额 / 重复单号，整批拒绝
+   * （真库靠事务回滚，这里压根不落任何行）；金额按票当场复核，防止陈旧余额重复付。
+   */
+  async payBatch(input: BatchPayInput): Promise<BatchPayResult> {
+    await sleep(120);
+    if (input.lines.length === 0) throw new Error("请至少勾选一张要付款的结算单");
+    const seen = new Set<string>();
+    let partyId: number | null = null;
+    const tickets: Settlement[] = [];
+    for (const line of input.lines) {
+      if (seen.has(line.settle_no)) throw new Error(`结算单 ${line.settle_no} 在清单里出现了两次，请检查勾选`);
+      seen.add(line.settle_no);
+      const s = settlements.find((x) => x.settle_no === line.settle_no);
+      if (!s) throw new Error(`结算单 ${line.settle_no} 查无此单，请刷新后重新勾选`);
+      if (s.status === "revoked") throw new Error(`结算单 ${s.settle_no} 已撤销，不能再登记付款`);
+      if (partyId == null) partyId = s.party_id;
+      else if (s.party_id !== partyId) throw new Error(`结算单 ${s.settle_no} 不是售粮人的票，批量付款只能付同一个人的票据`);
+      const unpaid = Math.max(0, s.payable_fen - s.paid_fen);
+      if (line.amount_fen <= 0) throw new Error(`结算单 ${s.settle_no} 的本次付款金额必须大于 0`);
+      if (line.amount_fen > unpaid) throw new Error(`结算单 ${s.settle_no}：本次付款 ${(line.amount_fen / 100).toFixed(2)} 元超出未付余额 ${(unpaid / 100).toFixed(2)} 元`);
+      tickets.push(s);
+    }
+    const nowD = new Date();
+    const ym = `${nowD.getFullYear()}${String(nowD.getMonth() + 1).padStart(2, "0")}`;
+    // 与真库同口径：业务单号纯数字（0026 退役字母前缀），汇总号走 HZ 独立计数器
+    const batchNo = `${station.code}${ym}${String(payments.length + 1).padStart(6, "0")}`;
+    const now = localIso(nowD);
+    let total = 0;
+    for (const line of input.lines) {
+      const s = tickets.find((x) => x.settle_no === line.settle_no)!;
+      total += line.amount_fen;
+      s.paid_fen += line.amount_fen;
+      s.payment_status = s.paid_fen >= s.payable_fen ? "paid" : "partial";
+      s.main_method = input.method;
+      payments.push({
+        id: payments.length + 1,
+        pay_no: `FK${station.code}${s.business_date.replace(/-/g, "")}${String(payments.length + 1).padStart(6, "0")}`,
+        settlement_id: s.id,
+        settle_no: s.settle_no,
+        order_id: null,
+        order_no: null,
+        party_id: s.party_id,
+        party_name: s.party_name,
+        amount_fen: line.amount_fen,
+        method: input.method,
+        trade_no: input.trade_no ?? null,
+        payee_name: s.payee_name,
+        paid_at: now,
+        operator_id: input.operator_id ?? 0,
+        voucher_no: null,
+        reversed: 0,
+        remark: null,
+      });
+      for (const row of s.orders) {
+        const o = orderById(row.order_id);
+        if (!o) continue;
+        o.paid_amount_fen = s.paid_fen / s.order_count;
+        o.payment_status = s.payment_status;
+        o.payment_method = input.method;
+        if (s.payment_status === "paid") o.paid_at = now;
+      }
+    }
+    return { batch_no: batchNo, total_fen: total, settlements: tickets };
   },
 
   /** 全局检索（Ctrl+K）：单号 / 姓名 / 证号后 4 位 / 车牌 */

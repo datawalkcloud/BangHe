@@ -22,7 +22,10 @@ use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::orders::{
     capture, create_order, save_party, settle, CaptureInput, CreateOrderInput, PartySaveInput, SettleInput,
 };
-use banghe_lib::settlements::{credits, pending_settlements, record_payment, settlement_detail, RecordPaymentInput};
+use banghe_lib::settlements::{
+    credits, pay_batch, pending_settlements, record_payment, settlement_detail, BatchPayInput, BatchPayLine,
+    RecordPaymentInput,
+};
 
 fn db() -> Connection {
     let conn = in_memory_migrated("0.1.0", MIGRATIONS).expect("内存库应能跑完全部迁移脚本");
@@ -333,7 +336,8 @@ fn payment_does_not_flip_signature_and_rejects_bad_inputs() {
     assert!(e.contains("未知付款方式"), "{e}");
     let e = pay(&conn, &no, 100, "bank", None).unwrap_err();
     assert!(e.contains("流水号"), "{e}");
-    assert!(pay(&conn, "JS01999999000002", 100, "cash", None).unwrap().is_none(), "查无此单回 None");
+    let e = pay(&conn, "JS01999999000002", 100, "cash", None).unwrap_err();
+    assert!(e.contains("查无此单"), "{e}");
 
     let s = pay(&conn, &no, 100, "cash", None).unwrap().unwrap();
     assert_eq!(s.signed_by_party, 0, "补付不代签");
@@ -376,4 +380,115 @@ fn credits_lists_aging_and_excludes_settled_and_revoked() {
 
     conn.execute("UPDATE settlement SET status='revoked' WHERE settle_no=?1", params![&stale]).unwrap();
     assert!(!credits(&conn).unwrap().iter().any(|x| x.settlement.settle_no == stale), "撤销单退出挂账（看板 v_payable 同口径）");
+}
+
+// ---------------------------------------------------------------- 批量付款
+
+fn batch(conn: &Connection, lines: Vec<(&str, i64)>, method: &str, trade_no: Option<&str>) -> Result<banghe_lib::settlements::BatchPayResult, String> {
+    // 与生产路径 write_tx 同构：Err 即回滚（Transaction 离开作用域未提交 = 回滚）
+    let tx = conn.unchecked_transaction().unwrap();
+    let r = pay_batch(
+        &tx,
+        &actor(4, "cashier"),
+        BatchPayInput {
+            lines: lines.into_iter().map(|(no, amt)| BatchPayLine { settle_no: no.into(), amount_fen: amt }).collect(),
+            method: method.into(),
+            trade_no: trade_no.map(str::to_string),
+            operator_id: None,
+        },
+    );
+    if r.is_ok() {
+        tx.commit().unwrap();
+    }
+    r
+}
+
+fn pay_rows(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM payment_record", [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn pay_batch_pays_one_partys_tickets_under_one_batch_no() {
+    let conn = db();
+    ensure_users(&conn);
+    let xm = wheat(&conn);
+    let a = new_party(&conn, "周一周", "341204199301272023");
+    let b = new_party(&conn, "王二麻", "341204199301272024");
+    let t1 = settle_credit(&conn, a, xm);
+    let t2 = settle_credit(&conn, a, xm);
+    let _b_ticket = settle_credit(&conn, b, xm);
+
+    let r = batch(&conn, vec![(&t1, 2_400_000), (&t2, 2_400_000)], "cash", None).unwrap();
+    assert!(
+        r.batch_no.chars().all(|c| c.is_ascii_digit()) && r.batch_no.len() >= 8,
+        "业务单号纯数字（0026 退役字母前缀），汇总号不例外：{}",
+        r.batch_no
+    );
+    assert_eq!(r.total_fen, 4_800_000);
+    assert!(r.settlements.iter().all(|s| s.payment_status == "paid"), "两票都付清");
+
+    let (rows, batch_rows): (i64, i64) = conn
+        .query_row("SELECT COUNT(*), COUNT(batch_no) FROM payment_record", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(rows, 2, "一票一条流水");
+    assert_eq!(batch_rows, 2, "同一批的流水共享汇总单号");
+    let distinct: i64 = conn
+        .query_row("SELECT COUNT(DISTINCT batch_no) FROM payment_record", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(distinct, 1);
+    let audits: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log WHERE action='pay.record'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(audits, 2, "逐票留审计痕迹");
+    // 别人的票没被碰到
+    let b_paid: i64 = conn
+        .query_row("SELECT paid_fen FROM settlement WHERE party_id = ?1", params![b], |r| r.get(0))
+        .unwrap();
+    assert_eq!(b_paid, 0);
+}
+
+#[test]
+fn pay_batch_rejects_cross_party_and_rolls_back_everything() {
+    let conn = db();
+    ensure_users(&conn);
+    let xm = wheat(&conn);
+    let a = new_party(&conn, "赵大", "341204199301272025");
+    let b = new_party(&conn, "钱小", "341204199301272026");
+    let t1 = settle_credit(&conn, a, xm);
+    let t2 = settle_credit(&conn, b, xm);
+
+    let e = batch(&conn, vec![(&t1, 2_400_000), (&t2, 2_400_000)], "cash", None).unwrap_err();
+    assert!(e.contains("同一个人"), "{e}");
+    assert_eq!(pay_rows(&conn), 0, "整批回滚，一条流水都不留");
+    let unpaid: i64 = conn.query_row("SELECT SUM(payable_fen - paid_fen) FROM settlement", [], |r| r.get(0)).unwrap();
+    assert_eq!(unpaid, 4_800_000, "两张票分文未动");
+}
+
+#[test]
+fn pay_batch_rejects_stale_resubmit_overpay_and_dup_lines() {
+    let conn = db();
+    ensure_users(&conn);
+    let xm = wheat(&conn);
+    let a = new_party(&conn, "孙八", "341204199301272027");
+    let t1 = settle_credit(&conn, a, xm);
+    let t2 = settle_credit(&conn, a, xm);
+
+    // 同号出现两次：笔误当场拦
+    let e = batch(&conn, vec![(&t1, 100), (&t1, 100)], "cash", None).unwrap_err();
+    assert!(e.contains("两次"), "{e}");
+
+    // 首次付清一票 + 金额超额：整批拒绝
+    let e = batch(&conn, vec![(&t1, 2_400_000), (&t2, 9_999_999)], "cash", None).unwrap_err();
+    assert!(e.contains("超出未付余额"), "{e}");
+    assert_eq!(pay_rows(&conn), 0, "超额拒绝时已付清的那票也不能留半笔");
+
+    // 全额付清后原样重交（连点/重放）：票已付清、尚欠归零，必然被拦
+    batch(&conn, vec![(&t1, 2_400_000), (&t2, 2_400_000)], "cash", None).unwrap();
+    let e = batch(&conn, vec![(&t1, 2_400_000), (&t2, 2_400_000)], "cash", None).unwrap_err();
+    assert!(e.contains("超出未付余额"), "{e}");
+    assert_eq!(pay_rows(&conn), 2, "重放没有多写流水");
+
+    // 非现金缺流水号在入口就拦，不碰库
+    let e = batch(&conn, vec![(&t1, 1)], "wechat", None).unwrap_err();
+    assert!(e.contains("流水号"), "{e}");
 }

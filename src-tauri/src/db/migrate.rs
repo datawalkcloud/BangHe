@@ -234,6 +234,10 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0041_variety_category.sql",
         sql: include_str!("migrations/0041_variety_category.sql"),
     },
+    Migration {
+        name: "0042_payment_batch.sql",
+        sql: include_str!("migrations/0042_payment_batch.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。
