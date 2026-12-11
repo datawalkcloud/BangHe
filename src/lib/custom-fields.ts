@@ -15,10 +15,12 @@ import type { CustomField, CustomFieldEntity, CustomFieldValue } from "@/mock/ty
 
 /**
  * 某一对象行该渲的字段：启用 + 适用于该范围值，按 `sort_order`、再按 id 稳定排。
- * 与 `masters.rs::apply_custom_field_values` 的筛法、`mock/masters.ts` 同一判据。
+ * 与 `masters.rs::custom_field_applies` 逐字同一条判据。
  *
- * `scope` 为 `party` 时传身份（§9.6 五类之一）；对象没有子集维度时传 null，
- * 此时只要启用就都算可见（不限范围的字段本来就该出现）。
+ * `scope_values` 为空＝**不限范围**（03 §9.31）：这一维界面上暂时不暴露，新建一律落空数组，
+ * 所以"空"才是常态、必须看得见字段；把它当成"哪都不出现"会让所有自建字段凭空消失。
+ *
+ * `scope` 传 null 表示该对象压根没有子集维度，此时只看启用。
  */
 export function visibleCustomFields(
   fields: readonly CustomField[],
@@ -26,7 +28,7 @@ export function visibleCustomFields(
   scope: string | null | undefined,
 ): CustomField[] {
   return fields
-    .filter((f) => f.entity === entity && f.is_active === 1 && (scope == null || f.scope_values.includes(scope)))
+    .filter((f) => f.entity === entity && f.is_active === 1 && (scope == null || f.scope_values.length === 0 || f.scope_values.includes(scope)))
     .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
 }
 

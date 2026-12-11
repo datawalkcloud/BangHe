@@ -2322,15 +2322,12 @@ pub fn save_custom_field(
         out
     };
     // 子集值域按对象解释：`party` 认 §9.6 五类身份，别的对象将来各自定。
-    // 空数组是合法值（不限子集），但建档表单目前只有身份这一维，空着等于"哪都不出现"，要拦。
-    if scope_values.is_empty() {
-        return Err(format!("至少勾一项：{}", if ent.scope_hint.is_empty() { "这个字段要出现在哪些范围上" } else { ent.scope_hint }));
-    }
-    if ent.code == "party" {
-        for s in &scope_values {
-            if !PartyType::VALUES.contains(&s.as_str()) {
-                return Err(format!("身份「{s}」不在值域内（{}）", PartyType::VALUES.join(" / ")));
-            }
+    // **空数组是合法值，含义是「不限子集」**（03 §9.31）。这一维界面上暂时不暴露
+    // （现场用不上"同一栏只给某些身份看"），新建一律落空数组；列留着，将来要按身份分档
+    // 只加界面、不动表。非空时仍校验值域，别让历史数据或手工写入绕过界面写进野值。
+    for s in &scope_values {
+        if ent.code == "party" && !PartyType::VALUES.contains(&s.as_str()) {
+            return Err(format!("身份「{s}」不在值域内（{}）", PartyType::VALUES.join(" / ")));
         }
     }
     let mut dict_values: Vec<String> = Vec::new();
@@ -2499,7 +2496,16 @@ pub fn list_custom_field_value_rows(conn: &Connection, entity: &str) -> Result<V
     Ok(rows)
 }
 
-/// 写入某个对象行的字段值。`values` 是表单提交的**当前范围可见启用字段**那一屏的值：
+/// 字段是否出现在某个对象行的表单上：`scope_values` 为空＝**不限子集**（03 §9.31），
+/// 非空时须含本行的范围值。
+///
+/// 这一维界面上暂时不暴露（现场用不上"同一栏只给某些身份看"），新建一律落空数组；
+/// 列与判据都留着，将来要按身份分档只加界面、不动表也不动这条函数。
+pub fn custom_field_applies(field: &CustomField, scope: &str) -> bool {
+    field.scope_values.is_empty() || field.scope_values.iter().any(|s| s == scope)
+}
+
+/// 写入某个对象行的字段值。`values` 是表单提交的**当前可见启用字段**那一屏的值：
 /// 在里面且非空＝写入，在里面但交空串＝清空那一格，**不在可见集里的字段一律不动**——
 /// 已停用的与该对象以别的范围时期填下的值都原样保留。
 ///
@@ -2515,7 +2521,7 @@ pub fn apply_custom_field_values(
     let submitted: std::collections::HashMap<i64, &str> =
         values.iter().map(|v| (v.field_id, v.value_text.as_str())).collect();
 
-    for field in list_custom_fields(conn, entity)?.into_iter().filter(|f| f.is_active == 1 && f.scope_values.iter().any(|s| s == scope)) {
+    for field in list_custom_fields(conn, entity)?.into_iter().filter(|f| f.is_active == 1 && custom_field_applies(f, scope)) {
         let raw = submitted.get(&field.id).copied().unwrap_or("");
         match normalize_field_value(&field, raw)? {
             Some(text) => {

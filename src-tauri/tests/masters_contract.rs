@@ -1079,10 +1079,11 @@ fn custom_field_save_validates_label_type_and_scope() {
     bad_scope.scope_values = vec!["household".into()];
     assert!(save_custom_field(&conn, &a, bad_scope).unwrap_err().contains("不在值域内"));
 
-    let mut no_scope = field_input("没勾身份");
+    // 空范围是合法值 = 不限子集（03 §9.31），且是本轮界面的常态：不该被挡
+    let mut no_scope = field_input("不限身份");
     no_scope.scope_values = vec![];
-    let e = save_custom_field(&conn, &a, no_scope).unwrap_err();
-    assert!(e.contains("至少勾一项"), "一个范围都不勾要挡：{e}");
+    let f = save_custom_field(&conn, &a, no_scope).expect("空范围应放行");
+    assert!(f.scope_values.is_empty());
 }
 
 /// 停用的旧名不挡新建（`uk_custom_field_label` 是部分唯一索引），启用行之间照旧互斥。
@@ -1512,4 +1513,73 @@ fn applying_values_rejects_a_field_from_another_entity() {
     apply_custom_field_values(&conn, "warehouse", pid, "house", &[cf(f.id, "三桥村")]).unwrap();
     assert!(list_custom_field_value_rows(&conn, "warehouse").unwrap().is_empty(), "跨对象写值必须写不进去");
     assert!(custom_field_values(&conn, "party", pid).unwrap().is_empty());
+}
+
+/// 空 `scope_values` = **不限子集**（03 §9.31）。本轮界面不暴露这一维、新建一律落空数组，
+/// 所以"空"才是常态：它必须让字段在所有身份上都出现。若按"空＝哪都不出现"实现，
+/// 界面上一根字段都建不出来——这条断言就是防那个反向。
+#[test]
+fn an_empty_scope_means_the_field_applies_to_every_row_of_that_entity() {
+    let conn = db();
+    let a = actor();
+    let mut i = field_input("所属村集体经济组织");
+    i.scope_values = vec![];
+    let f = save_custom_field(&conn, &a, i).unwrap();
+
+    // 农户与合作社两种身份都该看得到、都写得进去
+    for (name, idc, ptype) in [
+        ("孙大娘", "341221198203159061", "farmer"),
+        ("某合作社", "91341221MA2T00006X", "cooperative"),
+    ] {
+        let pid = save_party(
+            &conn,
+            &a,
+            PartySaveInput {
+                name: Some(name.into()),
+                party_type: Some(ptype.into()),
+                id_card_no: Some(idc.into()),
+                ..empty_party_save()
+            },
+        )
+        .unwrap()
+        .id;
+        apply_custom_field_values(&conn, "party", pid, ptype, &[cf(f.id, "三桥村")]).unwrap();
+        assert_eq!(
+            custom_field_values(&conn, "party", pid).unwrap().first().map(|v| v.value_text.as_str()),
+            Some("三桥村"),
+            "{ptype} 也该看到不限范围的字段"
+        );
+    }
+}
+
+/// 不限范围的必填字段对**每种身份**都拦得住（不是只对 farmer 生效）。
+#[test]
+fn a_required_field_without_scope_blocks_every_identity() {
+    let conn = db();
+    let a = actor();
+    let mut i = field_input("村组编号");
+    i.scope_values = vec![];
+    i.required = 1;
+    let f = save_custom_field(&conn, &a, i).unwrap();
+
+    for (name, idc, ptype) in [("周建国", "341221198203159071", "farmer"), ("某公司", "91341221MA2T00007Y", "company")] {
+        let e = {
+            let tx = conn.unchecked_transaction().unwrap();
+            let out = save_party(
+                &tx,
+                &a,
+                PartySaveInput {
+                    name: Some(name.into()),
+                    party_type: Some(ptype.into()),
+                    id_card_no: Some(idc.into()),
+                    custom_values: Some(vec![cf(f.id, "")]),
+                    ..empty_party_save()
+                },
+            );
+            let err = out.err();
+            drop(tx);
+            err.expect("不限范围的必填字段对该身份也该拦")
+        };
+        assert!(e.contains("必填"), "{ptype}：{e}");
+    }
 }

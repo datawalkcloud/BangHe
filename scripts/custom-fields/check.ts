@@ -91,8 +91,11 @@ const corp = seedField({ label: "企业补充说明", entity: "party", scope: "c
 const retired = seedField({ label: "已废字段", entity: "party", scope: "farmer", is_active: 0 });
 // 同一个 sort_order 区间、不同对象：验证字典按对象隔离，不会串到农户的可见集里
 const whNote = seedField({ label: "仓房备注", entity: "warehouse", scope: "house", sort_order: 15 });
+// 去掉范围维度后的常态：新建一律落空数组，含义是「不限身份、哪档都出现」（03 §9.31）。
+// 上面几条用的都是显式范围，若不单独钉这一条，把「空」实现成「哪都不出现」照样能全绿。
+const anyScope = seedField({ label: "所属村集体经济组织(不限)", entity: "party", scope: "", sort_order: 999, scope_values: [] });
 
-ok("可见集按 sort_order 排、不按 id", visibleFieldsFor("party", "farmer").map((f) => f.id).join() === [org.id, area.id].join(), visibleFieldsFor("party", "farmer").map((f) => f.id));
+ok("可见集按 sort_order 排、不按 id", visibleFieldsFor("party", "farmer").map((f) => f.id).join() === [org.id, area.id, anyScope.id].join(), visibleFieldsFor("party", "farmer").map((f) => f.id));
 ok("停用的字段不进可见集", !visibleFieldsFor("party", "farmer").some((f) => f.id === retired.id));
 ok("别的范围的字段不进可见集", !visibleFieldsFor("party", "farmer").some((f) => f.id === corp.id));
 ok("别的对象的字段绝不串进来（泛化后最容易出的错）", !visibleFieldsFor("party", "farmer").some((f) => f.id === whNote.id), visibleFieldsFor("party", "farmer").map((f) => f.label));
@@ -100,7 +103,15 @@ ok("仓房那边只看得到自己的字段", visibleFieldsFor("warehouse", "hou
 ok("mock 与 lib 那份是同一判据（同输入同输出）", visibleFieldsFor("party", "farmer").map((f) => f.id).join() === visibleCustomFields(customFields, "party", "farmer").map((f) => f.id).join());
 // scope=null 是「这个对象没有子集维度」的情形（如仓房只有仓房本身）：此时只看启用，
 // 不该因为没传范围就一条都不给——那会让接了无子集维度的对象发现字段永远出不来。
-ok("范围为 null 时只看启用（对象没有子集维度的情形）", visibleFieldsFor("party", null).map((f) => f.id).join() === [org.id, area.id, corp.id].join(), visibleFieldsFor("party", null).map((f) => f.id));
+ok("范围为 null 时只看启用（对象没有子集维度的情形）", visibleFieldsFor("party", null).map((f) => f.id).join() === [org.id, area.id, corp.id, anyScope.id].join(), visibleFieldsFor("party", null).map((f) => f.id));
+
+/* ------------------------------------ 空范围 = 不限（去掉那一维之后的常态） */
+
+for (const scope of ["farmer", "large_grower", "broker", "cooperative", "company"]) {
+  ok(`空范围字段在「${scope}」上可见`, visibleFieldsFor("party", scope).some((f) => f.id === anyScope.id), visibleFieldsFor("party", scope).map((f) => f.id));
+}
+ok("空范围字段照样写得进值", submit("party", 6006, "company", cf(anyScope.id, "三桥村")) === "" && valuesOfEntity("party", 6006).length === 1);
+ok("非空范围的字段不受影响，仍只在勾中的身份上出现", !visibleFieldsFor("party", "company").some((f) => f.id === org.id));
 ok("农户包装函数与通用函数同结果", visiblePartyFieldsOf("party", "farmer"));
 
 /** 页面用的便捷包装（entity 固定 party）——单独验一次，防它哪天偷偷改了判据 */

@@ -809,10 +809,10 @@ export const api = {
     if (!TYPES.includes(input.data_type)) {
       throw new Error(`字段类型「${input.data_type}」不在值域内（${TYPES.join(" / ")}）`);
     }
-    // 范围值域按对象解释：本轮只有 party，认 §9.6 五类身份
+    // 范围值域按对象解释：本轮只有 party，认 §9.6 五类身份。
+    // 空数组是合法值 = 不限范围（03 §9.31），且是常态——界面上暂时不暴露这一维，新建一律落空。
     const scopeIds = Object.keys(PARTY_TYPE);
     const scopeValues = [...new Set(input.scope_values)];
-    if (scopeValues.length === 0) throw new Error(`至少勾一项：${ent.label === "农户单位" ? "出现在哪些身份的档案上" : "这个字段要出现在哪些范围上"}`);
     for (const t of scopeValues) {
       if (!scopeIds.includes(t)) throw new Error(`身份「${t}」不在值域内（${scopeIds.join(" / ")}）`);
     }

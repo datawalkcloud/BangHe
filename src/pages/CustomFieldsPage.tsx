@@ -16,8 +16,8 @@ import { LockIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { CustomField, CustomFieldEntity } from "@/mock/types";
-import type { CustomFieldType, PartyType } from "@/lib/constants";
-import { CUSTOM_FIELD_TYPE, PARTY_TYPE } from "@/lib/constants";
+import type { CustomFieldType } from "@/lib/constants";
+import { CUSTOM_FIELD_TYPE } from "@/lib/constants";
 import { useCustomFieldEntities, useCustomFields, useCustomFieldValueRows, useStaff } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
@@ -26,7 +26,6 @@ import { DataTable, type Column } from "@/components/ui/data-table";
 import { ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -55,7 +54,6 @@ interface CustomFieldForm {
   data_type: CustomFieldType;
   unit: string;
   dictText: string;
-  scopeValues: string[];
   required: boolean;
   sortOrder: string;
   active: boolean;
@@ -66,7 +64,7 @@ interface CustomFieldForm {
 function fieldForm(f?: CustomField): CustomFieldForm {
   if (!f) {
     // 新建默认只勾农户身份：这一轮的现场诉求就是农户档案，别一上来把五类全勾上
-    return { id: null, label: "", data_type: "text", unit: "", dictText: "", scopeValues: ["farmer"], required: false, sortOrder: "", active: true, description: "" };
+    return { id: null, label: "", data_type: "text", unit: "", dictText: "", required: false, sortOrder: "", active: true, description: "" };
   }
   return {
     id: f.id,
@@ -74,7 +72,6 @@ function fieldForm(f?: CustomField): CustomFieldForm {
     data_type: f.data_type,
     unit: f.unit ?? "",
     dictText: f.dict_values.join("\n"),
-    scopeValues: [...f.scope_values],
     required: f.required === 1,
     sortOrder: String(f.sort_order),
     active: f.is_active === 1,
@@ -85,15 +82,6 @@ function fieldForm(f?: CustomField): CustomFieldForm {
 /** 类型换了之后哪些输入项还有意义：只有数字带单位、只有下拉带候选 */
 const hasUnit = (t: CustomFieldType) => t === "number";
 const hasDict = (t: CustomFieldType) => t === "select";
-
-/**
- * 范围（`scope_values`）的可选值按对象取。本轮只有 `party`，认 §9.6 五类身份；
- * 接新对象时在这里加一项，并把后端 `save_custom_field` 的值域校验一起补上——
- * 两边只改一处就会出现"界面能勾、保存被拒"或反过来。
- */
-const SCOPE_OPTIONS: Partial<Record<CustomFieldEntity, { value: string; label: string }[]>> = {
-  party: (Object.keys(PARTY_TYPE) as PartyType[]).map((k) => ({ value: k, label: PARTY_TYPE[k] })),
-};
 
 export function CustomFieldsPage() {
   const { data: entities = [] } = useCustomFieldEntities();
@@ -159,7 +147,8 @@ export function CustomFieldsPage() {
         dict_values: hasDict(form?.data_type as CustomFieldType)
           ? (form?.dictText ?? "").split(/[\n,，]/).map((s) => s.trim()).filter(Boolean)
           : [],
-        scope_values: form?.scopeValues ?? [],
+        // 界面不暴露这一维，一律交空数组 = 不限范围（03 §9.31）；列留着，将来加勾选即可
+        scope_values: [],
         required: form?.required ? 1 : 0,
         sort_order: Number(form?.sortOrder) || 0,
         is_active: form?.active ? 1 : 0,
@@ -193,12 +182,6 @@ export function CustomFieldsPage() {
    *  · 留「范围」与「已填」：前者决定字段出现在哪些行的表单上，后者是删除前那个
    *    不可逆操作的影响面（云效没有这两列，因为它不按子集分档、也不靠这个数拦删除）。
    */
-  const scopeLabel = (f: CustomField) => {
-    const opts = SCOPE_OPTIONS[f.entity];
-    if (!opts) return f.scope_values.join("、");
-    return f.scope_values.map((v) => opts.find((o) => o.value === v)?.label ?? v).join("、");
-  };
-
   const columns: Column<CustomField>[] = [
     {
       key: "label",
@@ -225,11 +208,6 @@ export function CustomFieldsPage() {
         );
       },
       sortValue: (f) => f.data_type,
-    },
-    {
-      key: "scope",
-      header: active.scope_hint ? "适用范围" : "范围",
-      cell: (f) => <span className="text-xs text-muted-foreground">{scopeLabel(f)}</span>,
     },
     {
       key: "desc",
@@ -300,18 +278,10 @@ export function CustomFieldsPage() {
   ];
 
   const labelErr = form && !form.label.trim() ? "字段名称必填" : "";
-  const scopeErr = form && form.scopeValues.length === 0 ? "至少勾一项范围" : "";
   const unitErr = form && hasUnit(form.data_type) && form.unit.trim().length > 8 ? "单位太长（≤8 字）" : "";
   const descErr = form && form.description.trim().length > 120 ? "说明太长（≤120 字）" : "";
-  const hasErr = !!(labelErr || scopeErr || unitErr || descErr);
+  const hasErr = !!(labelErr || unitErr || descErr);
   const pendingUsed = pendingDelete ? (usedBy.get(pendingDelete.id)?.size ?? 0) : 0;
-
-  const toggleScope = (v: string) =>
-    setForm((f) =>
-      f ? { ...f, scopeValues: f.scopeValues.includes(v) ? f.scopeValues.filter((x) => x !== v) : [...f.scopeValues, v] } : f,
-    );
-
-  const scopeOptions = SCOPE_OPTIONS[entity] ?? [];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -452,18 +422,11 @@ export function CustomFieldsPage() {
                   options={(Object.keys(CUSTOM_FIELD_TYPE) as CustomFieldType[]).map((k) => ({ value: k, label: CUSTOM_FIELD_TYPE[k] }))}
                 />
               </Field>
-              <div className="flex flex-col gap-1.5 text-xs text-muted-foreground sm:col-span-2">
-                <span>{active.scope_hint || "适用范围"} *</span>
-                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                  {scopeOptions.map((o) => (
-                    <Label key={o.value} className="flex items-center gap-1.5 font-normal">
-                      <Checkbox checked={form.scopeValues.includes(o.value)} onCheckedChange={() => toggleScope(o.value)} aria-label={o.label} />
-                      {o.label}
-                    </Label>
-                  ))}
-                </div>
-                {scopeErr && <span className="text-destructive">{scopeErr}</span>}
-              </div>
+              {/*
+                「出现在哪些档案上」这一维暂时不做界面（03 §9.31 的 `scope_values`）：现场用不上
+                "同一栏只给某些身份看"，新建一律落空数组 = 不限范围。列与后端判据都留着，
+                将来要按身份分档只加这一组勾选、不动表也不动取值逻辑。
+              */}
               {hasUnit(form.data_type) && (
                 <Field label="单位（选填）" error={unitErr || undefined}>
                   <Input value={form.unit} onChange={(e) => patch({ unit: e.target.value })} aria-invalid={unitErr ? true : undefined} className="text-sm" placeholder="亩 / 公斤 / 袋" />
