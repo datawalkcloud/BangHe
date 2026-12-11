@@ -797,6 +797,9 @@ export const api = {
       if (!ids.includes(t)) throw new Error(`身份「${t}」不在值域内（${ids.join(" / ")}）`);
     }
     const dictValues = [...new Set((input.dict_values ?? []).map((v) => v.trim()).filter(Boolean))];
+    // 说明上限与真库 `masters.rs::DESCRIPTION_MAX_CHARS` 同值：它要挂在输入框下面当提示
+    const desc = input.description?.trim() ?? "";
+    if (desc.length > 120) throw new Error(`字段说明最长 120 字，当前 ${desc.length} 字`);
     if (partyFields.some((f) => f.label === label && f.is_active === 1 && f.id !== input.id)) {
       throw new Error(`已有同名字段「${label}」，换一个名字`);
     }
@@ -813,6 +816,8 @@ export const api = {
         required: (input.required ?? before.required) as 0 | 1,
         sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : before.sort_order,
         is_active: (input.is_active ?? before.is_active) as 0 | 1,
+        // 改字段不换作者：created_by 从 before 原样带过来，与真库那条 UPDATE 不带这一列同口径
+        description: input.description?.trim() || null,
       };
       partyFields[idx] = next;
       // 改了类型：真库不清历史（清就是丢数据），只在审计里点明有多少格要复核，mock 同话术
@@ -838,6 +843,9 @@ export const api = {
       required: (input.required ?? 0) as 0 | 1,
       sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : partyFields.length + 1,
       is_active: (input.is_active ?? 1) as 0 | 1,
+      created_by: input.operator_id,
+      created_at: localIso(new Date()),
+      description: input.description?.trim() || null,
     };
     partyFields.push(created);
     auditMaster("party_field.create", "party_field", label, input.operator_id);

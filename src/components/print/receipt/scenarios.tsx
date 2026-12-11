@@ -171,10 +171,11 @@ const SAMPLE_PARTY: Party = {
  * 这才是现场最常见的真实形状（字段建了、这户还没填）。
  */
 const SAMPLE_PARTY_FIELDS: PartyField[] = [
-  { id: 1, label: "所属村集体经济组织", data_type: "select", unit: null, dict_values: ["三桥村集体经济", "石桥村集体经济"], party_types: ["farmer", "large_grower"], required: 0, sort_order: 10, is_active: 1 },
-  { id: 2, label: "种植面积", data_type: "number", unit: "亩", dict_values: [], party_types: ["farmer", "large_grower"], required: 0, sort_order: 20, is_active: 1 },
-  { id: 3, label: "是否示范户", data_type: "bool", unit: null, dict_values: [], party_types: ["farmer"], required: 0, sort_order: 30, is_active: 1 },
-  { id: 4, label: "旧版粮号", data_type: "text", unit: null, dict_values: [], party_types: ["farmer"], required: 0, sort_order: 40, is_active: 0 },
+  { id: 1, label: "所属村集体经济组织", data_type: "select", unit: null, dict_values: ["三桥村集体经济", "石桥村集体经济"], party_types: ["farmer", "large_grower"], required: 0, sort_order: 10, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: "本户粮款补贴归口的那个村集体经济组织" },
+  { id: 2, label: "种植面积", data_type: "number", unit: "亩", dict_values: [], party_types: ["farmer", "large_grower"], required: 0, sort_order: 20, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: "本户自种加流转的合计面积" },
+  // 第三条故意留空说明、且档案里没填值：预览里要看得出「没提示」与「没填」是两件事
+  { id: 3, label: "是否示范户", data_type: "bool", unit: null, dict_values: [], party_types: ["farmer"], required: 0, sort_order: 30, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: null },
+  { id: 4, label: "旧版粮号", data_type: "text", unit: null, dict_values: [], party_types: ["farmer"], required: 0, sort_order: 40, is_active: 0, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: null },
 ];
 
 const SAMPLE_QC: QcReport = {

@@ -63,6 +63,8 @@ function seedField(patch: Partial<PartyField> & { label: string; scope: PartyTyp
     required: 0,
     sort_order: seq * 10,
     is_active: 1,
+    created_by: null,
+    description: null,
     ...patch,
   };
   partyFields.push(f);

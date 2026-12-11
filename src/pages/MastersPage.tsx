@@ -16,7 +16,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Link, Navigate } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { LockIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { LockIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { AppSetting, GrainVariety, PartyField, PriceList, QuickOption, VarietyCategory, VarietyGrade, Warehouse } from "@/mock/types";
@@ -1407,12 +1407,14 @@ interface PartyFieldForm {
   required: boolean;
   sortOrder: string;
   active: boolean;
+  /** 这栏该填什么的说明（0044），建档表单那一格的提示文案吃它 */
+  description: string;
 }
 
 function partyFieldForm(f?: PartyField): PartyFieldForm {
   if (!f) {
     // 新建默认只勾农户：这一轮的现场诉求就是农户档案，别一上来就把五类全勾上
-    return { id: null, label: "", data_type: "text", unit: "", dictText: "", partyTypes: ["farmer"], required: false, sortOrder: "", active: true };
+    return { id: null, label: "", data_type: "text", unit: "", dictText: "", partyTypes: ["farmer"], required: false, sortOrder: "", active: true, description: "" };
   }
   return {
     id: f.id,
@@ -1424,6 +1426,7 @@ function partyFieldForm(f?: PartyField): PartyFieldForm {
     required: f.required === 1,
     sortOrder: String(f.sort_order),
     active: f.is_active === 1,
+    description: f.description ?? "",
   };
 }
 
@@ -1434,13 +1437,31 @@ const hasDict = (t: PartyFieldType) => t === "select";
 function PartyFieldsSection() {
   const { data: rows = [] } = usePartyFields();
   const { data: valueRows = [] } = usePartyFieldValueRows();
+  const { data: staff = [] } = useStaff();
   const queryClient = useQueryClient();
   const can = useSession((s) => s.can);
   const editable = can("setting.write");
 
   const [form, setForm] = useState<PartyFieldForm | null>(null);
   const [pendingDelete, setPendingDelete] = useState<PartyField | null>(null);
+  /**
+   * 搜索框的输入态与**已提交**的查询词分开存：占位写的是「回车查询」，就得按回车才过滤。
+   * 边打字边过滤看着更跟手，但字段名里出现「面」这种单字会把列表闪成看不懂的样子，
+   * 而且与「农户与单位」那页的关键字框行为不一致——同一仓库里两处搜索不该一种即时、一种回车。
+   */
+  const [kwInput, setKwInput] = useState("");
+  const [kw, setKw] = useState("");
   const patch = (p: Partial<PartyFieldForm>) => setForm((f) => (f ? { ...f, ...p } : f));
+
+  /** 创建人显示名：与价目表制单人同一做法，库里只存 id，姓名现查 */
+  const staffName = (id: number | null) => (id == null ? "--" : (staff.find((u) => u.id === id)?.display_name ?? `#${id}`));
+
+  const shown = useMemo(() => {
+    const ordered = rows.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+    const q = kw.trim().toLowerCase();
+    if (!q) return ordered;
+    return ordered.filter((f) => `${f.label} ${f.description ?? ""}`.toLowerCase().includes(q));
+  }, [rows, kw]);
 
   /** 字段用侧（档案表单/详情/列表/CSV）共用这几份缓存，改完一起失效 */
   const refresh = () => {
@@ -1476,6 +1497,7 @@ function PartyFieldsSection() {
         required: form?.required ? 1 : 0,
         sort_order: Number(form?.sortOrder) || 0,
         is_active: form?.active ? 1 : 0,
+        description: (form?.description ?? "").trim() || null,
       }),
     onSuccess: (f) => {
       toast.success(`字段「${f.label}」已保存`);
@@ -1495,38 +1517,68 @@ function PartyFieldsSection() {
     onError: (e: Error) => toast.error(`删除失败：${e.message}`),
   });
 
+  /**
+   * 列序照云效那张「工作项字段」表：字段名 → 类型 → 创建人 → 创建时间 → 描述 → 操作。
+   *
+   * 两处按本仓库实情调整，不是漏抄：
+   *  · 「单位 / 候选」不单列，折进类型那一格当后缀（`数字 · 亩`、`下拉选择 · 3 项`）——
+   *    它是类型的附庸，单开一列会让另外三列挤到看不全。
+   *  · 不排「排序」列：表体本身就按 sort_order 出，行序就是答案，再摆一个数字是重复信息。
+   *  · 留「适用身份」与「已填」：前者决定这根字段出现在哪些档案表单上，后者是删除前的影响面
+   *    （云效没有这两列，是因为它不需要按身份分档、也不靠这个数拦一次不可逆的删除）。
+   */
   const columns: Column<PartyField>[] = [
     {
       key: "label",
-      header: "字段名称",
+      header: "字段名",
       cell: (f) => (
         <span className="flex items-center gap-1.5">
-          <span>{f.label}</span>
+          <span className="font-medium">{f.label}</span>
           {f.required === 1 && <ToneBadge tone="warning">必填</ToneBadge>}
           {f.is_active === 0 && <ToneBadge tone="neutral">停用</ToneBadge>}
         </span>
       ),
       sortValue: (f) => f.label,
     },
-    { key: "type", header: "类型", cell: (f) => PARTY_FIELD_TYPE[f.data_type] ?? f.data_type },
     {
-      key: "shapes",
-      header: "单位 / 候选",
-      cell: (f) =>
-        hasUnit(f.data_type) ? (
-          <span className="text-xs text-muted-foreground">{f.unit ? `单位：${f.unit}` : "未设单位"}</span>
-        ) : hasDict(f.data_type) ? (
-          <span className="block max-w-[18rem] truncate text-xs text-muted-foreground">
-            {f.dict_values.length > 0 ? `${f.dict_values.length} 项：${f.dict_values.join("、")}` : "空＝可自填"}
+      key: "type",
+      header: "类型",
+      cell: (f) => {
+        const suffix = hasUnit(f.data_type) ? f.unit : hasDict(f.data_type) && f.dict_values.length > 0 ? `${f.dict_values.length} 项` : null;
+        return (
+          <span className="text-muted-foreground">
+            {PARTY_FIELD_TYPE[f.data_type] ?? f.data_type}
+            {suffix && <span className="ml-1 text-xs">· {suffix}</span>}
           </span>
-        ) : (
-          <span className="text-xs text-muted-foreground">—</span>
-        ),
+        );
+      },
+      sortValue: (f) => f.data_type,
     },
     {
       key: "scope",
       header: "适用身份",
-      cell: (f) => <span className="text-xs">{f.party_types.map((t) => PARTY_TYPE[t] ?? t).join("、")}</span>,
+      cell: (f) => <span className="text-xs text-muted-foreground">{f.party_types.map((t) => PARTY_TYPE[t] ?? t).join("、")}</span>,
+    },
+    {
+      key: "desc",
+      header: "描述",
+      // 没写说明就显式给「--」，与创建时间同一套空值写法：留白会被读成"这列没内容"而不是"这条没填"
+      cell: (f) => (
+        <span className="block max-w-[22rem] truncate text-xs text-muted-foreground" title={f.description ?? undefined}>
+          {f.description || "--"}
+        </span>
+      ),
+    },
+    {
+      key: "creator",
+      header: "创建人",
+      cell: (f) => <span className="text-xs text-muted-foreground">{staffName(f.created_by)}</span>,
+    },
+    {
+      key: "created",
+      header: "创建时间",
+      cell: (f) => <span className="tnum text-xs text-muted-foreground">{f.created_at ? f.created_at.slice(0, 10) : "--"}</span>,
+      sortValue: (f) => f.created_at,
     },
     {
       key: "used",
@@ -1535,34 +1587,40 @@ function PartyFieldsSection() {
       cell: (f) => <span className="tnum">{usedBy.get(f.id)?.size ?? 0} 档</span>,
       sortValue: (f) => usedBy.get(f.id)?.size ?? 0,
     },
-    { key: "sort", header: "排序", align: "right", cell: (f) => <span className="tnum">{f.sort_order}</span>, sortValue: (f) => f.sort_order },
     {
       key: "op",
       header: "操作",
+      align: "right",
+      // 图标态（照云效那一列的两个图标按钮）。图标不带文字就必须给 title + aria-label：
+      // 鼠标悬停要说得出是什么，读屏软件也不能只念出两个"按钮"
       cell: (f) => (
-        <span className="flex items-center gap-1">
+        <span className="flex items-center justify-end gap-0.5">
           <Button
-            size="xs"
+            size="icon-xs"
             variant="ghost"
+            title="编辑字段"
+            aria-label={`编辑字段「${f.label}」`}
             disabled={!editable}
             onClick={(e) => {
               e.stopPropagation();
               setForm(partyFieldForm(f));
             }}
           >
-            编辑
+            <PencilIcon />
           </Button>
           <Button
-            size="xs"
+            size="icon-xs"
             variant="ghost"
             className="text-destructive hover:text-destructive"
+            title="删除字段"
+            aria-label={`删除字段「${f.label}」`}
             disabled={!editable}
             onClick={(e) => {
               e.stopPropagation();
               setPendingDelete(f);
             }}
           >
-            <Trash2Icon /> 删除
+            <Trash2Icon />
           </Button>
         </span>
       ),
@@ -1572,7 +1630,8 @@ function PartyFieldsSection() {
   const labelErr = form && !form.label.trim() ? "字段名称必填" : "";
   const typesErr = form && form.partyTypes.length === 0 ? "至少勾一种身份" : "";
   const unitErr = form && hasUnit(form.data_type) && form.unit.trim().length > 8 ? "单位太长（≤8 字）" : "";
-  const hasErr = !!(labelErr || typesErr || unitErr);
+  const descErr = form && form.description.trim().length > 120 ? "说明太长（≤120 字）" : "";
+  const hasErr = !!(labelErr || typesErr || unitErr || descErr);
   const pendingUsed = pendingDelete ? (usedBy.get(pendingDelete.id)?.size ?? 0) : 0;
 
   const toggleType = (t: PartyType) =>
@@ -1582,7 +1641,35 @@ function PartyFieldsSection() {
 
   return (
     <div className="flex flex-col gap-3">
-      <SectionBar note="这里加出来的字段会出现在档案表单、详情页、档案列表与收购台账 CSV。停用只是从表单里拿掉，已填的值照旧保留可导出；删除会连带清掉这些格。" />
+      {/*
+        页头照云效那张表的顶栏：左边一句这页是干什么的，右边「搜索框 + 新建」并排。
+        新建放右上而不是只藏在空态里——站长加完一根还想加第二根时，空态已经不见了，
+        入口不能跟着一起消失。
+      */}
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+          这里加出来的字段会出现在建档表单、档案详情、档案列表、收购台账 CSV 与小票模板里。
+          停用只是从表单里拿掉，已填的值照旧保留、可导出；删除会连带清掉这些格。
+        </p>
+        <Input
+          value={kwInput}
+          onChange={(e) => {
+            setKwInput(e.target.value);
+            // 清空输入即清空查询：留着上一次的词会让"全清掉了列表却没变"变成一次误判
+            if (e.target.value === "") setKw("");
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") setKw(kwInput);
+          }}
+          placeholder="输入字段名称，回车查询"
+          aria-label="搜索档案自定义字段"
+          className="h-8 w-64 text-sm"
+        />
+        <Button size="sm" disabled={!editable} onClick={() => setForm(partyFieldForm())}>
+          {editable ? <PlusIcon /> : <LockIcon />}
+          新建
+        </Button>
+      </div>
       {!editable && (
         <CallOut tone="neutral" title="当前岗位只能查看">
           需要站长岗位才能维护档案自定义字段。
@@ -1590,24 +1677,36 @@ function PartyFieldsSection() {
       )}
       <DataTable
         columns={columns}
-        rows={rows.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)}
+        rows={shown}
         rowKey={(f) => f.id}
         rowClassName={(f) => (f.is_active === 1 ? undefined : "text-muted-foreground")}
         empty={
           <EmptyState
-            title="还没有自定义字段"
-            description="农户档案目前只有内置那几格。加一个「所属村集体经济组织」之类的字段，它就会出现在建档表单里。"
+            title={kw.trim() ? `没有名字含「${kw.trim()}」的字段` : "还没有自定义字段"}
+            description={
+              kw.trim()
+                ? "换个词，或清空搜索框看全部。"
+                : "农户档案目前只有内置那几格。加一个「所属村集体经济组织」之类的字段，它就会出现在建档表单里。"
+            }
             action={
-              <Button size="sm" disabled={!editable} onClick={() => setForm(partyFieldForm())}>
-                {editable ? <PlusIcon /> : <LockIcon />}
-                新增字段
-              </Button>
+              kw.trim() ? (
+                <Button size="sm" variant="outline" onClick={() => { setKwInput(""); setKw(""); }}>
+                  清空搜索
+                </Button>
+              ) : (
+                <Button size="sm" disabled={!editable} onClick={() => setForm(partyFieldForm())}>
+                  {editable ? <PlusIcon /> : <LockIcon />}
+                  新建字段
+                </Button>
+              )
             }
           />
         }
         toolbar={
           <span className="text-xs text-muted-foreground">
-            共 {rows.length} 个字段，{rows.filter((r) => r.is_active === 1).length} 个启用中
+            {kw.trim()
+              ? `筛出 ${shown.length} / 共 ${rows.length} 个字段`
+              : `共 ${rows.length} 个字段，${rows.filter((r) => r.is_active === 1).length} 个启用中`}
           </span>
         }
       />
@@ -1665,6 +1764,20 @@ function PartyFieldsSection() {
                   </span>
                 </Field>
               )}
+              {/* 说明（0044）：建档表单那一格的提示文案直接吃它，所以这里写的就是磅员看到的 */}
+              <Field label="描述（选填，会显示成建档时那一格的提示）" error={descErr || undefined} className="sm:col-span-2">
+                <Textarea
+                  rows={2}
+                  value={form.description}
+                  onChange={(e) => patch({ description: e.target.value })}
+                  aria-invalid={descErr ? true : undefined}
+                  className="text-sm"
+                  placeholder="本户自种加流转的合计面积，按流转合同上的数填"
+                />
+                <span className="text-[11px] text-muted-foreground">
+                  写给填档案的人看：这一栏该填什么、按什么口径填。留空就没有提示。
+                </span>
+              </Field>
               <Label className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Switch checked={form.required} onCheckedChange={(v) => patch({ required: v === true })} aria-label="建档必填" />
                 建档必填（只拦档案表单，不影响过磅与结算）

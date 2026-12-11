@@ -17,7 +17,7 @@
  *  - **证号 / 手机号占用**：一人一档一号，撞上时端出那张档案给「我要变更」，
  *    重复建档会让一个人出现两个余额。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowRightIcon, ContactIcon, CreditCardIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -270,84 +270,77 @@ function CustomFieldControl({
       {field.required === 1 && <span className="ml-0.5 text-destructive">*</span>}
     </span>
   );
+  /**
+   * 说明文案（0044 的 `description`）。放在控件下面而不是 title 属性里：
+   * 悬停才看得到的提示，磅员在窗口上不会去悬停；而写死在框里又会挤掉占位示例。
+   * 空说明就整段不渲，不留一行空白。
+   */
+  const hint = field.description?.trim() ? (
+    <span className="text-[11px] leading-snug text-muted-foreground">{field.description}</span>
+  ) : null;
+
+  /*
+   * 控件本体。`wrap` 决定外层用 Label 还是 div：单行文本与多行文本用 Label，
+   * 点标题就能聚焦到输入框；而下拉/日期/数字这几样自己管焦点，套进 Label 会让
+   * 点标题把下拉展开又立刻收起（与本页「身份类型」「挂账额度」那几格同一处理）。
+   * 统一在这里出，六个分支就不会出现「有的分支漏了提示」那种分叉。
+   */
+  const box = (control: ReactNode, wrap: "label" | "div") => {
+    const cls = "flex flex-col gap-1 text-xs text-muted-foreground";
+    const inner = [head, control, hint];
+    return wrap === "label" ? <Label className={cls}>{inner}</Label> : <div className={cls}>{inner}</div>;
+  };
+
   switch (field.data_type) {
     case "textarea":
-      return (
-        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {head}
-          <Textarea rows={2} value={value} onChange={(e) => onChange(e.target.value)} className="text-sm" />
-        </Label>
-      );
+      return box(<Textarea rows={2} value={value} onChange={(e) => onChange(e.target.value)} className="text-sm" />, "label");
     case "number":
-      return (
-        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {head}
-          <KeypadInput
-            aria-label={label}
-            value={value}
-            onChangeValue={onChange}
-            keys={digitKeys({ decimalPoint: true })}
-            columns={6}
-            maxLength={16}
-            toggleLabel="数字"
-            inputMode="decimal"
-            autoComplete="off"
-            placeholder={field.unit ?? "数字"}
-            inputClassName="tnum text-sm"
-          />
-        </div>
+      return box(
+        <KeypadInput
+          aria-label={label}
+          value={value}
+          onChangeValue={onChange}
+          keys={digitKeys({ decimalPoint: true })}
+          columns={6}
+          maxLength={16}
+          toggleLabel="数字"
+          inputMode="decimal"
+          autoComplete="off"
+          placeholder={field.unit ?? "数字"}
+          inputClassName="tnum text-sm"
+        />,
+        "div",
       );
     case "date":
-      return (
-        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {head}
-          <DatePicker value={value} onChange={onChange} aria-label={label} placeholder="选择日期" />
-        </div>
-      );
+      return box(<DatePicker value={value} onChange={onChange} aria-label={label} placeholder="选择日期" />, "div");
     case "bool":
-      return (
-        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {head}
-          <Choose
-            aria-label={label}
-            value={value === "1" ? "1" : value === "0" ? "0" : ""}
-            onChange={onChange}
-            options={[
-              { value: "", label: "未填" },
-              { value: "1", label: "是" },
-              { value: "0", label: "否" },
-            ]}
-          />
-        </div>
+      return box(
+        <Choose
+          aria-label={label}
+          value={value === "1" ? "1" : value === "0" ? "0" : ""}
+          onChange={onChange}
+          options={[
+            { value: "", label: "未填" },
+            { value: "1", label: "是" },
+            { value: "0", label: "否" },
+          ]}
+        />,
+        "div",
       );
     case "select":
-      if (field.dict_values.length === 0) {
-        return (
-          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-            {head}
-            <CreatableChoose aria-label={label} value={value} onChange={onChange} options={[]} placeholder="填写，可留空" />
-          </div>
-        );
-      }
-      return (
-        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {head}
-          <CreatableChoose
-            aria-label={label}
-            value={value}
-            onChange={onChange}
-            options={field.dict_values}
-            placeholder="从清单里选，也可现填"
-          />
-        </div>
+      // 候选为空时退化成可自造项：站长建字段往往先只起个名，给一个空死的下拉这格就填不进去
+      return box(
+        <CreatableChoose
+          aria-label={label}
+          value={value}
+          onChange={onChange}
+          options={field.dict_values}
+          placeholder={field.dict_values.length === 0 ? "填写，可留空" : "从清单里选，也可现填"}
+        />,
+        "div",
       );
     default:
-      return (
-        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          {head}
-          <Input value={value} onChange={(e) => onChange(e.target.value)} className="text-sm" />
-        </Label>
-      );
+      return box(<Input value={value} onChange={(e) => onChange(e.target.value)} className="text-sm" />, "label");
   }
 }
 

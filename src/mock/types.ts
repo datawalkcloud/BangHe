@@ -101,6 +101,15 @@ export interface PartyField {
   sort_order: number;
   /** 停用＝不再出现在表单，已填的值原样保留并可展示/导出 */
   is_active: 0 | 1;
+  /**
+   * 建档人（03 §9.31，迁移 0044）。0043 到 0044 之间建的那批是 null，界面显示「--」——
+   * 不替没有记录的过去编一个作者出来。姓名由前端 `useStaffNames()` 现查。
+   */
+  created_by: number | null;
+  /** 建档时间（0043 就有这一列，随 0044 一起出参给维护列表那栏显示） */
+  created_at: string;
+  /** 这栏该填什么。建档表单那一格的提示文案吃它，留空＝没有提示 */
+  description: string | null;
 }
 
 /** 一张档案某字段的值（03 §9.32） */

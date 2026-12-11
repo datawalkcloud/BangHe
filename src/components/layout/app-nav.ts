@@ -14,7 +14,8 @@ import {
   BoxesIcon,
   ClipboardListIcon,
   CreditCardIcon,
-  FlaskConicalIcon,
+   FlaskConicalIcon,
+  FormInputIcon,
   LayoutDashboardIcon,
   LifeBuoyIcon,
   PackageOpenIcon,
@@ -70,6 +71,12 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     label: "管理",
     items: [
       item("基础档案", "/masters/varieties", BookOpenIcon, "品种、仓房、价目、档案字段、参数"),
+      // 档案字段单列一个入口（照云效把「工作项字段」摆在基本设置下）：它改的不是某张票的版式，
+      // 而是所有档案的列，站长找它的频率远高于找某个参数。仍指 /masters/fields —— 复用同一路由，
+      // 不另开页面，切到「基础档案」tab 看到的还是同一份数据。
+      // 摆在第 10 位是刻意的：侧栏快捷键只覆盖前 9 项（AppShell 的 `NAV_FLAT[key-1]`），
+      // 插在这儿不动任何已有 Alt 绑定；插到「基础档案」前面就会把后面九项整体后移一位。
+      item("档案字段", "/masters/fields", FormInputIcon, "建档要记哪些栏，由站长自己加"),
       item("台账报表", "/reports/ledger", BarChart3Icon, "监管台账与统计分析"),
       item("设备中心", "/devices", PlugZapIcon, "地磅、读卡、抓拍、打印"),
       item("系统设置", "/system/audit", Settings2Icon, "操作留痕、备份、人员权限"),

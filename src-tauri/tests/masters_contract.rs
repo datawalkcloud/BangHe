@@ -1008,6 +1008,7 @@ fn field_input(label: &str) -> PartyFieldInput {
         required: 0,
         sort_order: 0,
         is_active: 1,
+        description: None,
         operator_id: 0,
     }
 }
@@ -1335,4 +1336,96 @@ fn retiring_a_field_keeps_its_values_readable() {
     let got = get_party(&conn, pid).unwrap().unwrap();
     assert_eq!(got.party.custom_fields.len(), 1, "停用不该动已填的值");
     assert_eq!(got.party.custom_fields[0].value_text, "三桥村第一集体经济组织");
+}
+
+/* ---------------------------------------------- 创建人与描述（0044） */
+
+/// 建档人取会话里那个人，而不是前端传来的 `operator_id`。
+/// 前端那个数只是占位——命令层 `operator()` 已经按会话核过岗，写库必须以它为准，
+/// 否则改一下请求体就能把字段记到别人名下。
+#[test]
+fn created_by_comes_from_the_session_not_the_payload() {
+    let conn = db();
+    let a = actor(); // id = 1
+    let f = save_party_field(&conn, &a, field_input("所属村集体经济组织")).unwrap();
+    assert_eq!(f.created_by, Some(a.id), "创建人应是会话里的站长");
+
+    // 入参故意填一个别人的 id，仍应以会话为准
+    let mut spoof = field_input("种植面积");
+    spoof.operator_id = 999;
+    let f2 = save_party_field(&conn, &a, spoof).unwrap();
+    assert_eq!(f2.created_by, Some(a.id), "operator_id=999 不该被写进库");
+}
+
+/// 改字段不换作者：创建人记的是"谁加的这根字段"，不是"最后一次动它的人"。
+#[test]
+fn editing_a_field_keeps_its_creator() {
+    let conn = db();
+    let a = actor();
+    let f = save_party_field(&conn, &a, field_input("旧名")).unwrap();
+    assert_eq!(f.created_by, Some(a.id));
+
+    let mut rename = field_input("新名");
+    rename.id = Some(f.id);
+    rename.party_types = f.party_types.clone();
+    let after = save_party_field(&conn, &a, rename).unwrap();
+    assert_eq!(after.created_by, Some(a.id), "改名不该把作者抹掉");
+    assert_eq!(after.label, "新名");
+}
+
+/// 0043 与 0044 之间建的那批字段没有作者记录，留 NULL 让界面显示「--」，
+/// 而不是回填一个「站长」——给没有记录的历史编一个作者是伪造留痕。
+#[test]
+fn fields_created_before_the_author_column_read_as_unknown_creator() {
+    let conn = db();
+    // 绕过服务层，复刻 0043 当时那条 INSERT（那时还没有 created_by 这一列）
+    conn.execute(
+        "INSERT INTO party_field (label, data_type, party_types, required, sort_order, is_active, created_at)
+         VALUES ('历史字段', 'text', '[\"farmer\"]', 0, 1, 1, '2026-12-11T10:00:00.000+08:00')",
+        [],
+    )
+    .unwrap();
+    let row = list_party_fields(&conn).unwrap().into_iter().find(|f| f.label == "历史字段").unwrap();
+    assert_eq!(row.created_by, None, "老行作者留空，界面据此显示「--」");
+    assert_eq!(row.description, None);
+}
+
+/// 描述：去空白后为空一律 NULL（留空串会让"没写说明"与"说明是空"在库里长得一样），
+/// 超上限直接拒——它要挂在输入框下面当提示，写成长篇会把建档表单撑变形。
+#[test]
+fn description_is_trimmed_to_null_and_length_capped() {
+    let conn = db();
+    let a = actor();
+    let mut blank = field_input("是否示范户");
+    blank.description = Some("   ".into());
+    let f = save_party_field(&conn, &a, blank).unwrap();
+    assert_eq!(f.description, None, "全空白应落成 NULL 而不是空串");
+
+    let mut with = field_input("入社年份");
+    with.description = Some("  按流转合同起始日填  ".into());
+    let f = save_party_field(&conn, &a, with).unwrap();
+    assert_eq!(f.description.as_deref(), Some("按流转合同起始日填"), "两端空白要削掉，中间保留");
+
+    let mut long = field_input("长说明");
+    long.description = Some("字".repeat(121));
+    let e = save_party_field(&conn, &a, long).unwrap_err();
+    assert!(e.contains("最长 120 字"), "超上限要报人话：{e}");
+}
+
+/// 描述改回空要能清掉（不是只加不改）：UPDATE 带着 description，空串归一成 NULL。
+#[test]
+fn description_can_be_cleared_back_to_empty() {
+    let conn = db();
+    let a = actor();
+    let mut with = field_input("流转面积");
+    with.description = Some("本户流转进来的面积".into());
+    let f = save_party_field(&conn, &a, with).unwrap();
+    assert_eq!(f.description.as_deref(), Some("本户流转进来的面积"));
+
+    let mut cleared = field_input("流转面积");
+    cleared.id = Some(f.id);
+    cleared.party_types = f.party_types.clone();
+    cleared.description = Some("".into());
+    let after = save_party_field(&conn, &a, cleared).unwrap();
+    assert_eq!(after.description, None, "清空要真落成 NULL，不能留着旧说明");
 }

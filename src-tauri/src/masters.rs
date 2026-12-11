@@ -2101,6 +2101,13 @@ pub struct PartyField {
     pub required: i64,
     pub sort_order: i64,
     pub is_active: i64,
+    /// 建档人（0044）。0043 那阵建出来的字段没有作者记录，留 `NULL`、界面显示「--」，
+    /// 不替它们编一个「站长」上去。姓名由前端拿 `useStaffNames()` 现查（与价目表制单人同一做法）。
+    pub created_by: Option<i64>,
+    /// 建档时间（0043 就有这一列，随 0044 一起出参给维护列表那栏显示）
+    pub created_at: String,
+    /// 这栏该填什么的说明（0044）。建档表单那一格的提示文案吃它。
+    pub description: Option<String>,
 }
 
 /// 一张档案上某个自定义字段的值。值统一是字符串，由 `data_type` 决定怎么渲、怎么校验。
@@ -2120,7 +2127,8 @@ pub struct PartyFieldValueRow {
 }
 
 /// 库里可直接映射的列序；JSON 两列单独解，故不入常量。
-const PARTY_FIELD_COLS: &str = "id, label, data_type, unit, party_types, required, sort_order, is_active";
+/// 第 9~11 列是 0044 补的创建人/创建时间/描述，第 12 列 `dict_values` 由取用侧自己接（见下面两处）。
+const PARTY_FIELD_COLS: &str = "id, label, data_type, unit, party_types, required, sort_order, is_active, created_by, created_at, description";
 
 fn json_text_list(raw: Option<String>) -> Vec<String> {
     raw.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
@@ -2140,6 +2148,9 @@ fn map_party_field(r: &rusqlite::Row<'_>) -> rusqlite::Result<PartyField> {
         required: r.get(5)?,
         sort_order: r.get(6)?,
         is_active: r.get(7)?,
+        created_by: r.get(8)?,
+        created_at: r.get(9)?,
+        description: r.get(10)?,
     })
 }
 
@@ -2154,7 +2165,7 @@ pub fn list_party_fields(conn: &Connection) -> Result<Vec<PartyField>, String> {
     let rows = stmt
         .query_map([], |r| {
             let mut f = map_party_field(r)?;
-            f.dict_values = json_text_list(r.get::<_, Option<String>>(8)?);
+            f.dict_values = json_text_list(r.get::<_, Option<String>>(11)?);
             Ok(f)
         })
         .and_then(|m| m.collect::<Result<Vec<_>, _>>())
@@ -2168,7 +2179,7 @@ fn party_field_by_id(conn: &Connection, id: i64) -> Result<PartyField, String> {
         params![id],
         |r| {
             let mut f = map_party_field(r)?;
-            f.dict_values = json_text_list(r.get::<_, Option<String>>(8)?);
+            f.dict_values = json_text_list(r.get::<_, Option<String>>(11)?);
             Ok(f)
         },
     )
@@ -2193,6 +2204,9 @@ pub struct PartyFieldInput {
     pub sort_order: i64,
     #[serde(default = "enabled")]
     pub is_active: i64,
+    /// 这栏该填什么的说明（0044）。建档表单那一格的提示文案吃它。
+    #[serde(default)]
+    pub description: Option<String>,
     #[serde(default)]
     #[allow(dead_code)]
     pub operator_id: i64,
@@ -2209,6 +2223,10 @@ pub struct DeletePartyFieldInput {
 /// 值的长度上限：字段是备注性的档案信息，不是正文。超了直接拒，免得有人把整篇说明塞进一格
 /// 再在 CSV 与详情页里撑破版式。
 const VALUE_MAX_CHARS: usize = 500;
+
+/// 字段说明的上限（0044）。它要当建档表单那一格的提示文案用，写成长篇说明会把表单撑变形；
+/// 真要说清楚一件事，那是「常用语」和备注的活，不是字段定义。
+const DESCRIPTION_MAX_CHARS: usize = 120;
 
 /// 按字段定义校验并归一一格值。返回 `None` 表示"这格等于没填"，由调用方删行。
 ///
@@ -2279,6 +2297,17 @@ pub fn save_party_field(
         }
     }
     let unit = input.unit.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+    // 描述去空白后为空一律 NULL（与 `unit` 同口径）：留空串会让"没写说明"与"说明是空"在库里长得一样
+    let description = input
+        .description
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty());
+    if let Some(d) = &description {
+        let n = d.chars().count();
+        if n > DESCRIPTION_MAX_CHARS {
+            return Err(format!("字段说明最长 {DESCRIPTION_MAX_CHARS} 字，当前 {n} 字"));
+        }
+    }
 
     let sort_order = if input.sort_order > 0 {
         input.sort_order
@@ -2300,9 +2329,9 @@ pub fn save_party_field(
                 // 同名字段只在启用行之间互斥（uk_party_field_label 是部分唯一索引）
                 conn.execute(
                     "UPDATE party_field SET label = ?1, data_type = ?2, unit = ?3, dict_values = ?4,
-                        party_types = ?5, required = ?6, sort_order = ?7, is_active = ?8
-                     WHERE id = ?9",
-                    params![label, input.data_type, unit, dict_json, types_json, input.required, sort_order, input.is_active, id],
+                        party_types = ?5, required = ?6, sort_order = ?7, is_active = ?8, description = ?9
+                     WHERE id = ?10",
+                    params![label, input.data_type, unit, dict_json, types_json, input.required, sort_order, input.is_active, description, id],
                 )
                 .map_err(|e| {
                     if is_unique_conflict(&e) {
@@ -2337,9 +2366,9 @@ pub fn save_party_field(
             }
             None => {
                 conn.execute(
-                    "INSERT INTO party_field (label, data_type, unit, dict_values, party_types, required, sort_order, is_active, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![label, input.data_type, unit, dict_json, types_json, input.required, sort_order, input.is_active, now_iso()],
+                    "INSERT INTO party_field (label, data_type, unit, dict_values, party_types, required, sort_order, is_active, created_at, created_by, description)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![label, input.data_type, unit, dict_json, types_json, input.required, sort_order, input.is_active, now_iso(), actor.id, description],
                 )
                 .map_err(|e| {
                     if is_unique_conflict(&e) {
