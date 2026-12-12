@@ -1705,8 +1705,8 @@ export const api = {
     // 价闸（02 §F1.4）：毛重是"这车粮上磅"的那一刻，价必须在这之前谈定并落在单上。文案与
     // Rust `orders.rs::capture`、前端 `lib/weigh-gate.ts` 逐字一致——三处说的是同一条规矩。
     // 皮重那一捕不设这道闸：空车多重与这车粮值多少钱无关，而先捕皮重的车毛重那一捕照样被拦下。
-    if (input.weigh_type === "gross" && o.price_fen_per_ton == null) {
-      throw new Error("本单还没有单价：请先在称重区把单价填好（定价 / 改价），再刷卡或录入毛重");
+    if (input.weigh_type === "tare" && o.price_fen_per_ton == null) {
+      throw new Error("本单还没有单价：请先在称重区把单价填好（定价 / 改价），再刷卡或录入皮重");
     }
     // 回皮人工核对闸（issue #5 加强）：捕皮重必须先经磅员人工核对车牌，凭据缺失即拦下这一捕。
     // 文案与 Rust `orders.rs::capture`、前端 `lib/weigh-gate.ts::tareGateOf` 逐字一致。

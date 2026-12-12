@@ -321,7 +321,7 @@ export function WeighPanel({
    */
   function blockOnPrice(message: string) {
     toast.warning(message, { id: `ws-price-required:${order?.order_no ?? "-"}` });
-    announce("这一单还没有单价，请先填好单价再捕毛重", `ws-price-required:${order?.order_no ?? "-"}`);
+    announce("这一单还没有单价，请先填好单价再回皮", `ws-price-required:${order?.order_no ?? "-"}`);
     if (can("price.override")) setPriceOpen(true);
   }
 
@@ -341,8 +341,8 @@ export function WeighPanel({
       announce("手录重量需要磅员或站长岗位", "w-nomanual");
       return;
     }
-    // 价是成交前提：毛重那一捕之前单上必须有价（02 §F1.4）。排在读数、容差两道闸之前——
-    // 缺价是"这一单还不该收粮"，不是"这一次读数不合法"，先说前面那件事。
+    // 价是回皮的前提：捕皮重（回皮）之前单上必须有价（02 §F1.4）。排在读数、容差两道闸之前——
+    // 缺价是"这一单结算重量要定了却还没定价"，不是"这一次读数不合法"，先说前面那件事。
     const priceMsg = priceGateOf(order, type);
     if (priceMsg) {
       blockOnPrice(priceMsg);
@@ -698,16 +698,15 @@ export function WeighPanel({
           </p>
         )}
         {/*
-          价闸的说明（02 §F1.4）：毛重那一捕之前单上必须有价——票面要给客户一个价，库里的账也要
-          有个凭据。只在"毛重还没捕"的时候说这句话：捕过毛重的单不该再被它拦住（价已经在这条路上了），
-          而皮重那一捕本来就不设这道闸。
+          价闸的说明（02 §F1.4）：回皮（捕皮重）之前单上必须有价——农产品按质论价，卸货化验后价才谈得准，
+          毛重那一捕不设这道闸。所以只在"毛重已捕、皮重未捕、还没定价"时说这句：正是该定价再回皮的当口。
         */}
-        {order && order.price_fen_per_ton == null && order.gross_weight_01kg == null && (
+        {order && order.price_fen_per_ton == null && order.gross_weight_01kg != null && order.tare_weight_01kg == null && (
           <p className="text-xs text-destructive">
             本单还没有单价：
             {can("price.override")
-              ? "捕毛重前必须先定价：点上面「先定价（本单还没价）」，再刷卡或点捕获。"
-              : "捕毛重前必须由磅员或站长定价，本岗位改不了这一格。"}
+              ? "回皮前必须先定价：点上面「先定价（本单还没价）」，再刷卡或录入皮重。"
+              : "回皮前必须由磅员或站长定价，本岗位改不了这一格。"}
           </p>
         )}
 

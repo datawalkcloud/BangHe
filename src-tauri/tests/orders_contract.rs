@@ -488,19 +488,19 @@ fn weigh_flow_drives_status_and_party_tare() {
     assert!(e.contains("不能再称重"), "拒绝原因要回人话：{e}");
 }
 
-/// 毛重那一捕之前单上必须有价（02 §F1.4）。
+/// 回皮（捕皮重）之前单上必须有价（02 §F1.4），毛重那一捕不设价闸。
 ///
-/// 闸口刻意落在**毛重**：那是"这车粮上磅"的那一刻，谈成才卸货。皮重不设这道闸——空车多重与
-/// 这车粮值多少钱无关，而一次/二次称重顺序自由，先捕皮重后捕毛重的车，毛重那一捕照样被拦下。
-/// 拦下的只是这一捕：单的状态、重量、轨迹一概不写，填好价再捕照常有迹可循。
+/// 农产品按质论价：毛重那一刻货没卸完、化验没出，价常常定不下来——先过磅收进来，卸货化验后价才谈得准。
+/// 所以硬闸从毛重挪到回皮：空车再上磅之前价必须已落在单上，否则回皮这一捕拦下。拦下的只是这一捕：
+/// 状态、皮重、净重、轨迹一概不写，填好价再回皮照常有迹可循。
 #[test]
-fn a_gross_capture_needs_a_price_on_the_order() {
+fn a_tare_capture_needs_a_price_on_the_order() {
     let conn = db();
     ensure_users(&conn);
     let p = new_party(&conn, "价", "341204199301272099");
     let xm: i64 = conn.query_row("SELECT id FROM grain_variety WHERE code='XM'", [], |r| r.get(0)).unwrap();
-    // 这个品种在价目表里没有现行价 → 制单不带价。**制单那一刻不拦**（价是后头补得上的，
-    // 号取不出来才是真卡住现场），拦的是收粮那一捕。
+    // 这个品种在价目表里没有现行价 → 制单不带价。**制单那一刻不拦**（价是回皮前才要的，
+    // 号取不出来才是真卡住现场），毛重那一捕也不拦。
     let no = create_order(
         &conn,
         &actor(1, "weigher"),
@@ -520,18 +520,39 @@ fn a_gross_capture_needs_a_price_on_the_order() {
     .expect("没价的单也要制得出来")
     .order_no;
 
-    let e = cap(&conn, &no, "gross", 200000, None).unwrap_err();
-    assert!(e.contains("单价"), "没价的毛重捕获必须被拦下：{e}");
+    // ① 没价也能捕毛重：重车先上磅，质量未定，价此刻本就不该卡住收粮
+    capture_gross(&conn, &no, 200000);
     let o = load_order_full(&conn, &no).unwrap().unwrap();
     assert!(o.price_fen_per_ton.is_none(), "制单时该品种没有现行价目，本单不该凭空有价");
-    assert_eq!(o.status, "registered", "拦下的是这一捕，不推进状态");
-    assert!(o.gross_weight_01kg.is_none());
-    assert!(o.records.as_ref().unwrap().is_empty(), "被拦下的一捕不许留轨迹");
+    assert_eq!(o.gross_weight_01kg, Some(200000), "没价也收得下毛重");
+    assert_eq!(o.status, "gross_weighed");
 
-    // 皮重那一捕不设这道闸：先捕皮重的车（一次/二次称重顺序自由）照样收得下
-    capture_tare(&conn, &no, 100000, None);
+    // ② 没价就要回皮（捕皮重）→ 价闸拦下这一捕，皮重 / 净重 / 状态 / 轨迹都不写
+    let e = capture(
+        &conn,
+        &actor(2, "weigher"),
+        CaptureInput {
+            order_no: no.clone(),
+            weigh_type: "tare".into(),
+            weight_01kg: 100000,
+            source: "scale".into(),
+            operator_id: None,
+            raw_frame: None,
+            has_photo: Some(false),
+            tare_override: None,
+            tare_warning: None,
+            frames: Vec::new(),
+            tare_confirmed: Some("photo_matched".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(e.contains("单价"), "没价的回皮必须被拦下：{e}");
+    let o = load_order_full(&conn, &no).unwrap().unwrap();
+    assert!(o.tare_weight_01kg.is_none(), "被拦下的回皮不得写皮重");
+    assert!(o.net_weight_01kg.is_none(), "被拦下的回皮不得算净重");
+    assert_eq!(o.status, "gross_weighed", "拦下的是这一捕，不推进状态");
 
-    // 现场谈定价（该品种无现行价目 ⇒ 手工定价，事由必填）→ 毛重那一捕照常过，净重也算得出
+    // ③ 现场谈定价（该品种无现行价目 ⇒ 手工定价）→ 回皮照样过，净重算出、推进 to_settle
     set_price(
         &conn,
         &actor(1, "station_master"),
@@ -545,7 +566,7 @@ fn a_gross_capture_needs_a_price_on_the_order() {
     )
     .unwrap()
     .expect("单应存在");
-    capture_gross(&conn, &no, 200000);
+    capture_tare(&conn, &no, 100000, None);
     let o = load_order_full(&conn, &no).unwrap().unwrap();
     assert_eq!(o.net_weight_01kg, Some(100000));
     assert_eq!(o.status, "to_settle");
