@@ -83,6 +83,44 @@ export function useQuickOptions(kind: QuickOptionKind) {
   return { options, ...rest };
 }
 
+/* ------------------------------------------------------ 开户银行字典（§9.33） */
+/** 银行整表（含停用行与网点行，维护页要看得到；下拉侧按 is_active 过滤） */
+export function useBanks() {
+  return useQuery({ queryKey: ["banks"], queryFn: () => api.banks(), staleTime: 300_000 });
+}
+
+/**
+ * 开户行两级级联候选（启用行）：总行 + 各自下属网点。
+ * 返回按总行分组的树；`findBank` 把档案里存的 `bank_name` 文本反解回（总行, 网点）——
+ * 认不中（老档案手录的行外值）返回 null，表单侧回落成手录框。
+ */
+export function useBankTree() {
+  const { data = [], ...rest } = useBanks();
+  const tree = useMemo(() => {
+    const heads = data
+      .filter((b) => b.parent_id == null && b.is_active === 1)
+      .sort((a, b) => a.sort_order - b.sort_order);
+    return heads.map((head) => ({
+      head,
+      children: data
+        .filter((b) => b.parent_id === head.id && b.is_active === 1)
+        .sort((a, b) => a.sort_order - b.sort_order),
+    }));
+  }, [data]);
+  const findBank = useMemo(() => {
+    return (name: string | null | undefined): { head: string; child: string | null } | null => {
+      if (!name) return null;
+      for (const { head, children } of tree) {
+        if (head.name === name) return { head: head.name, child: null };
+        const hit = children.find((c) => c.name === name);
+        if (hit) return { head: head.name, child: hit.name };
+      }
+      return null;
+    };
+  }, [tree]);
+  return { tree, findBank, ...rest };
+}
+
 /* ------------------------------------------------------ 品种分类字典（§9.30） */
 /** 两级分类的父级整表（软删行不出现）；分类下拉、档案分区、报表分组共用同一份缓存 */
 export function useVarietyCategories() {

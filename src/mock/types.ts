@@ -239,6 +239,20 @@ export interface VarietyCategory {
   is_active: 0 | 1;
 }
 
+/**
+ * 开户银行字典（03 §9.33，迁移 0046）。两级级联：`parent_id` 为空是总行（如 中国农业银行），
+ * 非空是其下属网点（如 中国农业银行西华县支行）——只此两级。站长在「基础档案 › 开户银行」
+ * 增删改停用，农户档案的 `bank_name` 文本就从这里选。DTO 字段与 Rust `masters::Bank` 逐字一致。
+ * 与 `variety_category` 同构：业务表存文本、不引用本表行 id，删字典行不动历史、付款导出不受影响。
+ */
+export interface Bank {
+  id: ID;
+  parent_id: ID | null;
+  name: string;
+  sort_order: number;
+  is_active: 0 | 1;
+}
+
 export interface PriceList {
   id: ID;
   variety_id: ID;

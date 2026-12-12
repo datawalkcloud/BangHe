@@ -47,6 +47,7 @@ import type {
   Station,
   StockBalanceRow,
   PartyRankRow,
+  Bank,
   UserAccount,
   VarietyCategory,
   VarietyGrade,
@@ -73,6 +74,7 @@ import {
   settings,
   station,
   users,
+  banks,
   varieties,
   varietyCategories,
   varietyGrades,
@@ -757,6 +759,77 @@ export const api = {
     if (idx < 0) throw new Error("这条分类不存在");
     const [removed] = varietyCategories.splice(idx, 1);
     auditMaster("variety_category.delete", "variety_category", removed.name, input.operator_id);
+    return removed;
+  },
+
+  /* ------------------------------------ 开户银行字典（§9.33，迁移 0046，两级级联） */
+  /** 银行整表（含停用行，档案维护页要看得到；表单侧下拉由前端按 is_active 过滤） */
+  async banks(): Promise<Bank[]> {
+    await sleep(0);
+    return banks.map((b) => ({ ...b }));
+  },
+
+  /**
+   * 新增 / 修改一条银行。与真库 `master_save_bank` 同闸：名称必填、同级不重名、
+   * 级联只两级（parent 必须是总行）、带网点的总行不许降级成网点。
+   * 落库是自由文本，`party.bank_name` 存的就是这串文本本身。排序号 ≤0 排到本层末尾。
+   */
+  async saveBank(input: Partial<Bank> & { name: string; operator_id: number; id?: number | null }): Promise<Bank> {
+    await sleep(60);
+    const name = input.name.trim();
+    const isChild = input.parent_id != null;
+    if (!name) throw new Error(isChild ? "网点名称必填" : "银行名称必填");
+    if (isChild) {
+      const parent = banks.find((b) => b.id === input.parent_id);
+      if (!parent) throw new Error(`上级银行（id=${input.parent_id}）不存在，请重新选择`);
+      if (parent.parent_id != null) throw new Error(`「${parent.name}」本身已是网点，网点下面不再挂网点（级联只两级）`);
+    }
+    const idx = input.id != null ? banks.findIndex((b) => b.id === input.id) : -1;
+    if (idx >= 0 && isChild) {
+      if (banks[idx].id === input.parent_id) throw new Error("不能把银行挂到自己下面");
+      if (banks.some((b) => b.parent_id === input.id)) throw new Error("该行下面已有网点，不能改成网点；请先清空下属网点");
+    }
+    if (banks.some((b) => (b.parent_id ?? 0) === (input.parent_id ?? 0) && b.name === name && b.id !== input.id)) {
+      throw new Error(`已有同名银行「${name}」，换一个`);
+    }
+    const siblings = banks.filter((b) => (b.parent_id ?? 0) === (input.parent_id ?? 0));
+    const givenSort = input.sort_order && input.sort_order > 0 ? input.sort_order : null;
+    const sort_order =
+      givenSort ?? (idx >= 0 ? banks[idx].sort_order : Math.max(0, ...siblings.map((b) => b.sort_order)) + 10);
+    if (idx >= 0) {
+      const next: Bank = {
+        ...banks[idx],
+        parent_id: input.parent_id ?? null,
+        name,
+        sort_order,
+        is_active: input.is_active ?? banks[idx].is_active,
+      };
+      banks[idx] = next;
+      auditMaster("bank.update", "bank", name, input.operator_id);
+      return { ...next };
+    }
+    const created: Bank = {
+      id: banks.reduce((m, b) => Math.max(m, b.id), 0) + 1,
+      parent_id: input.parent_id ?? null,
+      name,
+      sort_order,
+      is_active: input.is_active ?? 1,
+    };
+    banks.push(created);
+    auditMaster("bank.create", "bank", name, input.operator_id);
+    return { ...created };
+  },
+
+  /** 删除一条银行。物理删（与分类同口径）：删总行连带其网点；档案 bank_name 存文本、不动历史。 */
+  async deleteBank(input: { id: number; operator_id: number }): Promise<Bank> {
+    await sleep(60);
+    const idx = banks.findIndex((b) => b.id === input.id);
+    if (idx < 0) throw new Error("这条银行不存在");
+    const [removed] = banks.splice(idx, 1);
+    for (let i = banks.length - 1; i >= 0; i--) {
+      if (banks[i].parent_id === removed.id) banks.splice(i, 1);
+    }
+    auditMaster("bank.delete", "bank", removed.name, input.operator_id);
     return removed;
   },
 

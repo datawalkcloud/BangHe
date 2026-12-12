@@ -250,6 +250,10 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0045_custom_field_generic.sql",
         sql: include_str!("migrations/0045_custom_field_generic.sql"),
     },
+    Migration {
+        name: "0046_bank.sql",
+        sql: include_str!("migrations/0046_bank.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。

@@ -2652,3 +2652,215 @@ pub async fn master_custom_field_value_rows(app: AppHandle, input: CustomFieldsQ
         .await
         .map_err(|e| format!("字段值读取任务失败：{e}"))?
 }
+
+// ============================================================ §9.33 开户银行字典
+//
+// 农户档案的「开户行」从自由文本升级成两级级联字典（迁移 0046）：
+// `parent_id IS NULL` 是总行，非空是其下属网点——只此两级，分理处那一层对付款与迎检
+// 没有意义，不做。与品种分类同一套软字典纪律：
+//   · `party.bank_name` 存的仍是选中那一行的名字文本本身，不引用本表行 id——
+//     删字典行不动历史，付款导出与票面永不因字典改动断链；
+//   · 老档案手录过的行外值照常显示与保存（下拉认不中时前端回落成手录框），
+//     字典不回填——本地没有对应行是常态而不是脏数据。
+
+/// 一条银行。DTO 字段与 `src/mock/types.ts::Bank` 逐字一致。
+#[derive(Debug, Clone, Serialize)]
+pub struct Bank {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: String,
+    pub sort_order: i64,
+    pub is_active: i64,
+}
+
+const BANK_COLS: &str = "id, parent_id, name, sort_order, is_active";
+
+fn map_bank(r: &rusqlite::Row<'_>) -> rusqlite::Result<Bank> {
+    Ok(Bank {
+        id: r.get(0)?,
+        parent_id: r.get(1)?,
+        name: r.get(2)?,
+        sort_order: r.get(3)?,
+        is_active: r.get(4)?,
+    })
+}
+
+/// 银行整表（含停用行，档案维护页要看得到；表单侧下拉由前端按 is_active 过滤）。
+/// 总行在前、按 sort_order，网点跟在各自总行后面。
+pub fn list_banks(conn: &Connection) -> Result<Vec<Bank>, String> {
+    let sql = format!(
+        "SELECT {BANK_COLS} FROM bank
+         ORDER BY COALESCE(parent_id, id), parent_id IS NULL DESC, sort_order, name"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| format!("读取银行字典失败：{e}"))?;
+    let rows = stmt
+        .query_map([], map_bank)
+        .map_err(|e| format!("读取银行字典失败：{e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("读取银行字典失败：{e}"))?;
+    Ok(rows)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BankInput {
+    pub id: Option<i64>,
+    /// None＝总行；Some＝该总行下的网点。只允许挂到总行下（压平第三级）
+    #[serde(default)]
+    pub parent_id: Option<i64>,
+    pub name: String,
+    /// 0＝没给排序号，保存时自动排到本层末尾
+    #[serde(default)]
+    pub sort_order: i64,
+    #[serde(default = "enabled")]
+    pub is_active: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteBankInput {
+    pub id: i64,
+    /// 前端透传，后端以会话为准忽略
+    #[serde(default)]
+    pub operator_id: i64,
+}
+
+fn bank_by_id(conn: &Connection, id: i64) -> Result<Bank, String> {
+    conn.query_row(
+        &format!("SELECT {BANK_COLS} FROM bank WHERE id = ?1"),
+        params![id],
+        map_bank,
+    )
+    .map_err(|e| format!("银行保存后读取失败：{e}"))
+}
+
+/// 校验入参的 parent_id：非空时必须指向一个真实存在的**总行**（级联只两级）。
+fn check_bank_parent(conn: &Connection, parent_id: Option<i64>) -> Result<(), String> {
+    let Some(pid) = parent_id else { return Ok(()) };
+    let (name, grand): (String, Option<i64>) = conn
+        .query_row(
+            "SELECT name, parent_id FROM bank WHERE id = ?1",
+            params![pid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| format!("上级银行（id={pid}）不存在，请重新选择"))?;
+    if grand.is_some() {
+        return Err(format!("「{name}」本身已是网点，网点下面不再挂网点（级联只两级）"));
+    }
+    Ok(())
+}
+
+/// 新增 / 修改一条银行。同级不重名（网点撞 `uk_bank_child`，总行由 COALESCE 条件兜）；
+/// 落库是自由文本，`party.bank_name` 存的就是这串文本本身。与分类字典同一套软字典纪律。
+pub fn save_bank(conn: &Connection, actor: &AuthProfile, input: BankInput) -> Result<Bank, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err(if input.parent_id.is_some() { "网点名称必填" } else { "银行名称必填" }.into());
+    }
+    check_bank_parent(conn, input.parent_id)?;
+    // 编辑总行时不许把自己挂到自己下面，也不许把带着网点的总行降级成网点（会压出第三级）
+    if let (Some(id), Some(pid)) = (input.id, input.parent_id) {
+        if id == pid {
+            return Err("不能把银行挂到自己下面".into());
+        }
+        let kids: i64 = conn
+            .query_row("SELECT COUNT(*) FROM bank WHERE parent_id = ?1", params![id], |r| r.get(0))
+            .map_err(|e| format!("检查下属网点失败：{e}"))?;
+        if kids > 0 {
+            return Err("该行下面已有网点，不能改成网点；请先清空下属网点".into());
+        }
+    }
+    let sort_order = if input.sort_order > 0 {
+        input.sort_order
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 10 FROM bank WHERE parent_id IS ?1",
+            params![input.parent_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(10)
+    };
+    if let Some(id) = input.id {
+        bank_by_id(conn, id)?; // 编辑不存在的行要立刻说"不存在"，而不是默默 UPDATE 0 行
+    }
+    // 同级不重名：新建查全部，编辑排除自己（`IS NOT ?3` 对 NULL id 恒真，等价于不排除）
+    let dup: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM bank WHERE COALESCE(parent_id, 0) = ?1 AND name = ?2 AND id IS NOT ?3",
+            params![input.parent_id.unwrap_or(0), name, input.id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("检查银行重名失败：{e}"))?;
+    if dup > 0 {
+        return Err(format!("已有同名银行「{name}」，换一个"));
+    }
+
+    match input.id {
+        Some(id) => {
+            conn.execute(
+                "UPDATE bank SET parent_id = ?1, name = ?2, sort_order = ?3, is_active = ?4 WHERE id = ?5",
+                params![input.parent_id, name, sort_order, input.is_active, id],
+            )
+            .map_err(|e| {
+                if is_unique_conflict(&e) {
+                    format!("已有同名银行「{name}」，换一个")
+                } else {
+                    format!("银行保存失败：{e}")
+                }
+            })?;
+            let row = bank_by_id(conn, id)?;
+            audit(conn, actor, "bank.update", "bank", &name, None);
+            Ok(row)
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO bank (parent_id, name, sort_order, is_active, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![input.parent_id, name, sort_order, input.is_active, now_iso()],
+            )
+            .map_err(|e| {
+                if is_unique_conflict(&e) {
+                    format!("已有同名银行「{name}」，换一个")
+                } else {
+                    format!("银行保存失败：{e}")
+                }
+            })?;
+            let row = bank_by_id(conn, conn.last_insert_rowid())?;
+            audit(conn, actor, "bank.create", "bank", &name, None);
+            Ok(row)
+        }
+    }
+}
+
+/// 删除一条银行（物理删，与分类字典同口径）。档案 bank_name 存的是文本本身、
+/// 不引用本表行，删了不动历史；删总行连带其网点（外键 ON DELETE CASCADE）。
+pub fn delete_bank(conn: &Connection, actor: &AuthProfile, id: i64) -> Result<Bank, String> {
+    let row = bank_by_id(conn, id)?;
+    conn.execute("DELETE FROM bank WHERE id = ?1", params![id])
+        .map_err(|e| format!("银行删除失败：{e}"))?;
+    audit(conn, actor, "bank.delete", "bank", &row.name, None);
+    Ok(row)
+}
+
+#[tauri::command]
+pub async fn master_banks(app: AppHandle) -> Result<Vec<Bank>, String> {
+    let pool = pool_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_banks(conn)))
+        .await
+        .map_err(|e| format!("银行字典读取任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_save_bank(app: AppHandle, input: BankInput) -> Result<Bank, String> {
+    let pool = pool_of(&app)?;
+    let actor = operator(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_bank(conn, &actor, input)))
+        .await
+        .map_err(|e| format!("银行保存任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_delete_bank(app: AppHandle, input: DeleteBankInput) -> Result<Bank, String> {
+    let pool = pool_of(&app)?;
+    let actor = operator(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_bank(conn, &actor, input.id)))
+        .await
+        .map_err(|e| format!("银行删除任务失败：{e}"))?
+}

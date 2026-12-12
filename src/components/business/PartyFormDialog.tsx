@@ -31,6 +31,7 @@ import { actorId } from "@/store/session";
 import type { IdCardResult } from "@/store/device";
 import { CardScanDialog } from "@/components/business/CardScanDialog";
 import { ALL, Choose } from "@/components/business/Choose";
+import { FilterChoose } from "@/components/business/FilterChoose";
 import {
   CustomFieldBlock,
   fieldValuesOf,
@@ -50,7 +51,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { WeightField } from "@/components/business/NumField";
 import { PlateField } from "@/components/business/PlateField";
-import { useWarehouses, useVisibleCustomFields } from "@/hooks/useLookups";
+import { useBankTree, useWarehouses, useVisibleCustomFields } from "@/hooks/useLookups";
 
 /** 表单态用「元 / 十进制」的人话单位，提交时才换算回分值与 0.1 kg */
 export interface PartyForm {
@@ -278,6 +279,8 @@ export function PartyFormDialog({
 }) {
   const qc = useQueryClient();
   const { data: warehouses = [] } = useWarehouses();
+  /** 开户行两级级联字典（§9.33）：总行→网点；档案里的老手录值认不中时回落手录框 */
+  const { tree: bankTree, findBank } = useBankTree();
   const [form, setForm] = useState<PartyForm>(initial);
   /**
    * 站长自建的档案字段（03 §9.31），已按当前身份筛成「这一张表单该渲的那几根」。
@@ -633,10 +636,57 @@ export function PartyFormDialog({
             住址（写入磅单与台账，迎检必填）
             <Input value={form.address} onChange={(e) => patch({ address: e.target.value })} className="text-sm" />
           </Label>
-          <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            开户行
-            <Input value={form.bank_name} onChange={(e) => patch({ bank_name: e.target.value })} className="text-sm" />
-          </Label>
+          {/* 开户行（§9.33 两级级联）：先选总行、再选网点，落库仍是选中那一行的名字文本。
+              字典没数据、或老档案手录的值认不中时，回落成原来的自由文本框，不挡保存。 */}
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>开户行</span>
+            {(() => {
+              const trimmed = form.bank_name.trim();
+              const pick = findBank(trimmed || null);
+              const manual = trimmed !== "" && pick == null;
+              if (bankTree.length === 0 || manual) {
+                return (
+                  <div className="flex items-center gap-2">
+                    <Input value={form.bank_name} onChange={(e) => patch({ bank_name: e.target.value })} className="text-sm" />
+                    {manual && bankTree.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        className="shrink-0"
+                        onClick={() => patch({ bank_name: "" })}
+                      >
+                        改用下拉
+                      </Button>
+                    )}
+                  </div>
+                );
+              }
+              const headNode = pick ? bankTree.find((n) => n.head.name === pick.head) : undefined;
+              return (
+                <div className="flex flex-col gap-1.5">
+                  <FilterChoose
+                    aria-label="开户银行总行"
+                    value={pick?.head ?? ""}
+                    placeholder="搜索并选择总行"
+                    emptyText="没有匹配的总行，请到「基础档案 › 开户银行」维护"
+                    onChange={(v) => patch({ bank_name: v })}
+                    options={bankTree.map((n) => n.head.name)}
+                  />
+                  {headNode && headNode.children.length > 0 && (
+                    <FilterChoose
+                      aria-label="开户银行网点"
+                      value={pick?.child ?? ""}
+                      placeholder="搜索网点（留空即按总行）"
+                      emptyText="该总行下暂无网点，留空即按总行"
+                      onChange={(v) => patch({ bank_name: v || headNode.head.name })}
+                      options={headNode.children.map((c) => c.name)}
+                    />
+                  )}
+                </div>
+              );
+            })()}
+          </div>
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
             <span>银行账号</span>
             <KeypadInput

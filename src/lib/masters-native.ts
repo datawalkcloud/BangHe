@@ -32,6 +32,7 @@ import type {
   Station,
   UserAccount,
   VarietyCategory,
+  Bank,
   VarietyGrade,
   Warehouse,
 } from "@/mock/types";
@@ -92,6 +93,9 @@ export type DeleteVarietyGradeInput = { id: number; operator_id: number };
 
 export type VarietyCategoryInput = Parameters<typeof mock.saveVarietyCategory>[0];
 export type DeleteVarietyCategoryInput = { id: number; operator_id: number };
+/** 开户银行字典（§9.33，两级级联）入参，与 Rust `BankInput` / `DeleteBankInput` 逐字段同名 */
+export type BankInput = Parameters<typeof mock.saveBank>[0];
+export type DeleteBankInput = { id: number; operator_id: number };
 
 /** 档案自定义字段字典（§9.31）：写入入参与删除入参，签名跟着 mock 走，页面零改动 */
 export type CustomFieldInput = Parameters<typeof mock.saveCustomField>[0];
@@ -142,6 +146,11 @@ export const mastersApi = {
   deleteVarietyCategory: routeSave<VarietyCategory, DeleteVarietyCategoryInput>("master_delete_variety_category", (i) =>
     mock.deleteVarietyCategory(i),
   ),
+
+  /** 开户银行字典（§9.33，迁移 0046）：总行/网点两级级联整表；写走 input，返回后端重读的那一行 */
+  banks: route<Bank[]>("master_banks", () => mock.banks()),
+  saveBank: routeSave<Bank, BankInput>("master_save_bank", (i) => mock.saveBank(i)),
+  deleteBank: routeSave<Bank, DeleteBankInput>("master_delete_bank", (i) => mock.deleteBank(i)),
 
   /**
    * 自定义字段字典（§9.31 / §9.32，0045 泛化成按对象分）：整表读含停用行，

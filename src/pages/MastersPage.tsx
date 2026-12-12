@@ -19,15 +19,15 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LockIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import type { AppSetting, GrainVariety, PriceList, QuickOption, VarietyCategory, VarietyGrade, Warehouse } from "@/mock/types";
+import type { AppSetting, Bank, GrainVariety, PriceList, QuickOption, VarietyCategory, VarietyGrade, Warehouse } from "@/mock/types";
 import type { Grade, QuickOptionKind } from "@/lib/constants";
 import { INDICATORS, QUICK_OPTION_KINDS } from "@/lib/constants";
 import { density, fromPercent, fromYuanPerKg, percent, price as fmtPrice, priceNumber, toYuanPerKg, todayISO, weight } from "@/lib/format";
 import { needsPrintVerify, verifyReceiptPrinter, type PrintVerify } from "@/lib/print-guard";
 import { SETTINGS_GROUP } from "@/lib/settings-catalog";
-import { useAllQuickOptions, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useVisibleFields, useWarehouses, usePrices, useSettings } from "@/hooks/useLookups";
+import { useAllQuickOptions, useBanks, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useVisibleFields, useWarehouses, usePrices, useSettings } from "@/hooks/useLookups";
+import { ALL, Choose } from "@/components/business/Choose";
 import { actorId, useActor, useSession } from "@/store/session";
-import { Choose } from "@/components/business/Choose";
 import { CreatableChoose } from "@/components/business/CreatableChoose";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { ToneBadge } from "@/components/business/badges";
@@ -53,12 +53,13 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
-export type MastersSection = "varieties" | "categories" | "grades" | "warehouses" | "prices" | "options" | "settings";
+export type MastersSection = "varieties" | "categories" | "grades" | "banks" | "warehouses" | "prices" | "options" | "settings";
 
 const SECTIONS: { key: MastersSection; label: string }[] = [
   { key: "varieties", label: "品种与指标" },
   { key: "categories", label: "品种分类" },
   { key: "grades", label: "品种等级" },
+  { key: "banks", label: "开户银行" },
   { key: "warehouses", label: "仓房与货位" },
   { key: "prices", label: "收购价目表" },
   { key: "options", label: "常用语/快捷选项" },
@@ -97,6 +98,7 @@ export function MastersPage({ section }: { section: MastersSection }) {
         {section === "varieties" && <VarietiesSection />}
         {section === "categories" && <VarietyCategoriesSection />}
         {section === "grades" && <VarietyGradesSection />}
+        {section === "banks" && <BanksSection />}
         {section === "warehouses" && <WarehousesSection />}
         {section === "prices" && <PricesSection />}
         {section === "options" && <QuickOptionsSection />}
@@ -1583,6 +1585,238 @@ function VarietyCategoriesSection() {
             <DialogDescription className="text-xs">
               将移除{pendingDelete ? <span className="font-medium"> {pendingDelete.name}</span> : null}。
               历史单据与票面存的是品种原来那串类别文本，删除字典行不动它们；只是以后品种「类别」下拉里不再出现这个候选。需要留档请改用「停用」。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPendingDelete(null)}>
+              取消
+            </Button>
+            <Button variant="destructive" disabled={del.isPending} onClick={() => pendingDelete && del.mutate(pendingDelete.id)}>
+              {del.isPending ? "删除中…" : "确认删除"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- 开户银行 */
+
+/** 一条银行的编辑态。上级留「总行」＝不挂上级；排序号留空＝排到本层末尾。 */
+interface BankForm {
+  id: number | null;
+  /** ALL＝总行（无上级）；否则是所选总行的 id */
+  parent: string;
+  name: string;
+  sortOrder: string;
+  active: boolean;
+}
+
+/**
+ * 开户银行维护（03 §9.33，迁移 0046）。两级级联字典：`上级` 为空是总行（如 中国农业银行），
+ * 挂上总行的是网点（如 中国农业银行西华县支行）——只此两级。农户档案的「开户行」下拉、
+ * 付款导出读的都是这里维护的名字。与分类字典同构：档案存文本、不引用本表行，
+ * 删字典行不动历史、票面照旧；老档案手录的行外值也照常显示与保存。
+ */
+function BanksSection() {
+  const { data: rows = [] } = useBanks();
+  const queryClient = useQueryClient();
+  const can = useSession((s) => s.can);
+  const editable = can("setting.write");
+
+  const [form, setForm] = useState<BankForm | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<Bank | null>(null);
+  const patch = (p: Partial<BankForm>) => setForm((f) => (f ? { ...f, ...p } : f));
+
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["banks"] });
+    void queryClient.invalidateQueries({ queryKey: ["audits"] });
+  };
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.saveBank({
+        id: form?.id ?? undefined,
+        operator_id: actorId(),
+        parent_id: form?.parent === ALL ? null : Number(form?.parent),
+        name: (form?.name ?? "").trim(),
+        sort_order: Number(form?.sortOrder) || 0,
+        is_active: form?.active ? 1 : 0,
+      }),
+    onSuccess: (b) => {
+      toast.success(`银行「${b.name}」已保存`);
+      setForm(null);
+      refresh();
+    },
+    onError: (e: Error) => toast.error(`保存失败：${e.message}`),
+  });
+
+  const del = useMutation({
+    mutationFn: (id: number) => api.deleteBank({ id, operator_id: actorId() }),
+    onSuccess: (b) => {
+      toast.success(`已删除银行「${b.name}」`);
+      setPendingDelete(null);
+      refresh();
+    },
+    onError: (e: Error) => toast.error(`删除失败：${e.message}`),
+  });
+
+  const heads = rows.filter((b) => b.parent_id == null).sort((a, b) => a.sort_order - b.sort_order);
+  const nameOf = (id: number | null) => rows.find((b) => b.id === id)?.name ?? "";
+  const childCount = (id: number) => rows.filter((b) => b.parent_id === id).length;
+  // 展示顺序与后端 list_banks 同口径：总行在前、网点跟在各自总行后面
+  const ordered: Bank[] = heads.flatMap((h) => [
+    h,
+    ...rows.filter((b) => b.parent_id === h.id).sort((a, b) => a.sort_order - b.sort_order),
+  ]);
+  // 编辑总行时上级不能选自己；带网点的总行改不了上级（后端同闸，这里直接锁死候选）
+  const editingRow = form?.id != null ? rows.find((b) => b.id === form.id) : undefined;
+  const parentLocked = !!editingRow && childCount(editingRow.id) > 0;
+
+  const columns: Column<Bank>[] = [
+    {
+      key: "level",
+      header: "层级",
+      cell: (b) =>
+        b.parent_id == null ? (
+          <span className="font-medium">总行</span>
+        ) : (
+          <span className="pl-4 text-muted-foreground">└ {nameOf(b.parent_id)}</span>
+        ),
+      sortValue: (b) => (b.parent_id == null ? 0 : 1),
+    },
+    {
+      key: "name",
+      header: "名称",
+      cell: (b) => (
+        <span className="flex items-center gap-1.5">
+          <span>{b.name}</span>
+          {b.is_active === 0 && <ToneBadge tone="neutral">停用</ToneBadge>}
+          {b.parent_id == null && childCount(b.id) > 0 && (
+            <span className="tnum text-xs text-muted-foreground">{childCount(b.id)} 个网点</span>
+          )}
+        </span>
+      ),
+      sortValue: (b) => b.name,
+    },
+    { key: "sort", header: "排序", align: "right", cell: (b) => <span className="tnum">{b.sort_order}</span>, sortValue: (b) => b.sort_order },
+    {
+      key: "op",
+      header: "操作",
+      cell: (b) => (
+        <span className="flex items-center gap-1">
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={!editable}
+            onClick={() => setForm({ id: b.id, parent: b.parent_id == null ? ALL : String(b.parent_id), name: b.name, sortOrder: String(b.sort_order), active: b.is_active === 1 })}
+          >
+            编辑
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            disabled={!editable}
+            onClick={() => setPendingDelete(b)}
+          >
+            <Trash2Icon /> 删除
+          </Button>
+        </span>
+      ),
+    },
+  ];
+
+  const nameErr = form && !form.name.trim() ? (form.parent === ALL ? "银行名称必填" : "网点名称必填") : "";
+
+  return (
+    <div className="flex flex-col gap-3">
+      <SectionBar note="农户档案的「开户行」从这里选：先选总行，再选网点（没有网点就存总行名）。新增银行或新网点在这里补一行即可。停用或删除都不影响历史档案与付款导出（档案存的是名字文本本身）。" />
+      {!editable && (
+        <CallOut tone="neutral" title="当前岗位只能查看">
+          需要站长岗位才能维护开户银行。
+        </CallOut>
+      )}
+      <div className="flex items-center justify-end gap-2">
+        <span className="tnum text-xs text-muted-foreground">
+          {rows.filter((b) => b.is_active === 1).length}/{rows.length} 条启用
+        </span>
+        <Button size="sm" disabled={!editable} onClick={() => setForm({ id: null, parent: ALL, name: "", sortOrder: "", active: true })}>
+          {editable ? <PlusIcon /> : <LockIcon />}
+          新增银行/网点
+        </Button>
+      </div>
+      <DataTable
+        columns={columns}
+        rows={ordered}
+        rowKey={(b) => b.id}
+        rowClassName={(b) => (b.is_active === 1 ? undefined : "text-muted-foreground")}
+        empty={<EmptyState title="还没有银行字典" description="先新增总行（如 中国农业银行），再在总行下补网点。" />}
+      />
+
+      <Dialog open={form !== null} onOpenChange={(v) => !v && setForm(null)}>
+        <DialogContent className="max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm">{form?.id == null ? "新增银行" : `编辑「${form?.name}」`}</DialogTitle>
+            <DialogDescription className="text-xs">
+              不选上级就是总行；选了上级，这一行就是它下面的网点（级联只两级）。名字就是农户「开户行」下拉里能选到的那一项，落库是文本本身。
+            </DialogDescription>
+          </DialogHeader>
+          {form && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="上级（总行）">
+                <Choose
+                  aria-label="上级总行"
+                  size="sm"
+                  value={form.parent}
+                  onChange={(v) => patch({ parent: v })}
+                  disabled={parentLocked}
+                  options={[
+                    { value: ALL, label: "无（这是一条总行）" },
+                    ...heads
+                      .filter((h) => h.id !== form.id)
+                      .map((h) => ({ value: String(h.id), label: h.name, disabled: h.is_active === 0 })),
+                  ]}
+                />
+              </Field>
+              <Field label={form.parent === ALL ? "银行名称 *" : "网点名称 *"} error={nameErr || undefined}>
+                <Input
+                  value={form.name}
+                  onChange={(e) => patch({ name: e.target.value })}
+                  aria-invalid={nameErr ? true : undefined}
+                  placeholder={form.parent === ALL ? "如 中国农业银行" : "如 中国农业银行西华县支行"}
+                  className="text-sm"
+                />
+              </Field>
+              <DecimalField label="排序号" value={form.sortOrder} onChange={(v) => patch({ sortOrder: v })} placeholder="留空排到本层末尾" />
+              <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
+                <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="启用银行" />
+                启用（停用后不再出现在农户「开户行」下拉候选里）
+              </Label>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setForm(null)}>
+              取消
+            </Button>
+            <Button disabled={!!nameErr || save.isPending} onClick={() => save.mutate()}>
+              {save.isPending ? "保存中…" : "保存"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pendingDelete !== null} onOpenChange={(v) => !v && setPendingDelete(null)}>
+        <DialogContent className="max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm">删除银行</DialogTitle>
+            <DialogDescription className="text-xs">
+              将移除{pendingDelete ? <span className="font-medium"> {pendingDelete.name}</span> : null}。
+              {pendingDelete?.parent_id == null && childCount(pendingDelete?.id ?? -1) > 0 && (
+                <span className="text-destructive"> 它下面的 {childCount(pendingDelete?.id ?? -1)} 个网点会一并删除。</span>
+              )}
+              历史档案与付款导出存的是原来那串名字文本，删除字典行不动它们；只是以后「开户行」下拉里不再出现这个候选。需要留档请改用「停用」。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

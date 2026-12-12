@@ -4,6 +4,7 @@
  */
 import type {
   AppSetting,
+  Bank,
   DeviceConfig,
   GrainVariety,
   Party,
@@ -167,6 +168,29 @@ export const varietyCategories: VarietyCategory[] = [
   ...new Set(varieties.map((v) => v.category).filter((c) => c !== "")),
 ].map((name, i) => ({ id: i + 1, name, sort_order: (i + 1) * 10, is_active: 1 as const }));
 
+/**
+ * 开户银行两级级联字典（浏览器预览常驻小表；桌面端读 bank 表、种子见迁移 0046）。
+ * 总行在前、网点挂各自总行下；「基础档案 › 开户银行」可增删改停用，
+ * 农户档案 `bank_name` 存的是选中那一行的文本本身，与分类字典同一套软字典纪律。
+ */
+export const banks: Bank[] = [
+  { id: 1, parent_id: null, name: "中国农业发展银行", sort_order: 10, is_active: 1 },
+  { id: 2, parent_id: null, name: "农村信用社/农村商业银行", sort_order: 20, is_active: 1 },
+  { id: 3, parent_id: null, name: "中国邮政储蓄银行", sort_order: 30, is_active: 1 },
+  { id: 4, parent_id: null, name: "中国农业银行", sort_order: 40, is_active: 1 },
+  { id: 5, parent_id: null, name: "中国工商银行", sort_order: 50, is_active: 1 },
+  { id: 6, parent_id: null, name: "中国建设银行", sort_order: 60, is_active: 1 },
+  { id: 7, parent_id: null, name: "村镇银行", sort_order: 220, is_active: 1 },
+  { id: 8, parent_id: 2, name: "周口农商银行川汇支行", sort_order: 10, is_active: 1 },
+  { id: 9, parent_id: 2, name: "周口农商银行东王村分理处", sort_order: 20, is_active: 1 },
+  { id: 10, parent_id: 3, name: "中国邮政储蓄银行周口市川汇区支行", sort_order: 10, is_active: 1 },
+  { id: 11, parent_id: 4, name: "中国农业银行西华县支行", sort_order: 10, is_active: 1 },
+  { id: 12, parent_id: 7, name: "周口市川汇区郑杭村镇银行", sort_order: 10, is_active: 1 },
+];
+
+/** 演示档案的开户行候选：从字典里挑启用行（含网点），与下拉所见一致 */
+const BANK_PICKS = ["周口农商银行川汇支行", "中国邮政储蓄银行周口市川汇区支行", "中国农业银行西华县支行", "周口市川汇区郑杭村镇银行"];
+
 export const varietySpec = (id: number): VarietySpec => VARIETY_SPECS[id - 1];
 
 /* ------------------------------------------------------------ 仓房与货位 */
@@ -318,7 +342,7 @@ export const parties: Party[] = [];
         id_card_verified: chance(0.72) ? 1 : 0,
         phone: `1${pick(["3", "5", "7", "8", "9"])}${int(0, 9)}${pad(int(10000000, 99999999), 8)}`,
         address: `河南省${pick(TOWNS)}${pick(VILLAGES)}`,
-        bank_name: hasBank ? pick(["农商行", "邮政储蓄", "农业银行", "村镇银行"]) : null,
+        bank_name: hasBank ? pick(BANK_PICKS) : null,
         bank_account: hasBank ? `62${pad(int(10, 99))}${pad(int(10000000, 99999999), 8)}${pad(int(1000, 9999), 4)}` : null,
         credit_limit_fen: credit,
         default_warehouse_id: slot.warehouse.id,

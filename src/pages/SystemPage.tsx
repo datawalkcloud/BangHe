@@ -858,7 +858,7 @@ function BackupSection() {
       });
       if (typeof picked !== "string") return; // 站长按了取消
       const { invoke } = await import("@tauri-apps/api/core");
-      const path = await invoke<string>("export_write", { path: picked, content: JSON.stringify(doc, null, 2), format: "Json" });
+      const path = await invoke<string>("export_write", { path: picked, content: JSON.stringify(doc, null, 2), format: "json" });
       const n = (k: string) => (Array.isArray(doc[k]) ? doc[k].length : 0);
       toast.success(
         <>

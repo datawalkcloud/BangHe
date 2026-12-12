@@ -375,11 +375,7 @@ export function BasicsSection() {
                 empty={
                   <EmptyState
                     title={kw.trim() ? `没有名字含「${kw.trim()}」的字段` : `「${active.label}」还没有自定义字段`}
-                    description={
-                      kw.trim()
-                        ? "换个词，或清空搜索框看全部。"
-                        : `目前只有内置那几格。加一个「所属村集体经济组织」之类的字段，它就会出现在${active.label}的表单里。`
-                    }
+                    description={kw.trim() ? "换个词，或清空搜索框看全部。" : undefined}
                     action={
                       kw.trim() ? (
                         <Button size="sm" variant="outline" onClick={() => { setKwInput(""); setKw(""); }}>
