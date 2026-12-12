@@ -109,7 +109,7 @@ export function PriceDialog({
             {order.price_fen_per_ton == null ? "定价" : "改价"} · {order.order_no}
           </DialogTitle>
           <DialogDescription className="text-xs">
-            本单价用于出票与结算。偏离价目表现行价可写一句改价事由（选填）；已结算的单不能再改价，需站长红冲更正。
+            本单价用于出票与结算。偏离价目表现行价可写一句改价事由（选填）；已结算但未付款的单可由站长改价（货款与结算单随之重算），已付款则需站长红冲更正。
           </DialogDescription>
         </DialogHeader>
 

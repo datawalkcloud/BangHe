@@ -2717,13 +2717,53 @@ fn set_price_keeps_reason_optional_and_blocks_settled_orders() {
     let o = set_price(&conn, &actor(1, "weigher"), PriceAdjustInput { price_list_id: Some(list_id), ..adjust(240000, "") }).unwrap().unwrap();
     assert_eq!((o.price_fen_per_ton, o.price_override_reason.clone()), (Some(240000), None));
 
-    // ⑤ 已结算：票面已经把这个价印给客户了，要改只能站长红冲
+    // ⑤ 已结算但一分未付（payment_status=unpaid）：不再一律挡红冲，但改价收紧到仅站长——磅员先被挡回
     capture_gross(&conn, &no, 200000);
     capture_tare(&conn, &no, 100000, None);
-    settle_now(&conn, &no, 240000, false);
+    settle_now(&conn, &no, 240000, false); // pay_now=false ⇒ 挂账，payment_status = unpaid
     let e = set_price(&conn, &actor(1, "weigher"), adjust(260000, "市场价又涨了")).unwrap_err();
-    assert!(e.contains("红冲"), "要说清去走红冲，实际：{e}");
+    assert!(e.contains("仅限站长"), "已结算改价要挡在站长之外，实际：{e}");
     assert_eq!(price_audit(&no).len(), 3, "被拦下的改价不留痕");
+
+    // ⑥ 站长改这张已结算未付款单的价：单价落库，货款/应付按结算重量重算，并回写结算单与明细
+    //    结算重量 = 净重 100000(0.1kg)、无扣量扣款 ⇒ 货款 = 260000 × 100000 ÷ 10000 = 2600000 分
+    let o = set_price(&conn, &actor(2, "station_master"), adjust(260000, "市场价又涨了")).unwrap().unwrap();
+    assert_eq!(o.price_fen_per_ton, Some(260000));
+    assert_eq!(
+        (o.goods_amount_fen, o.payable_amount_fen, o.payment_status.as_str()),
+        (Some(2600000), Some(2600000), "unpaid"),
+        "改价后货款/应付须随结算重量重算，且未付款仍挂账"
+    );
+    let (sg, sp): (i64, i64) = conn
+        .query_row(
+            "SELECT s.total_goods_fen, s.payable_fen FROM settlement s
+             JOIN settlement_order so ON so.settlement_id = s.id
+             WHERE so.order_id = (SELECT id FROM weigh_order WHERE order_no = ?1)",
+            params![no],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((sg, sp), (2600000, 2600000), "结算单货款/应付须与本单同步重算");
+    let (sog, sop): (i64, i64) = conn
+        .query_row(
+            "SELECT goods_amount_fen, price_fen_per_ton FROM settlement_order
+             WHERE order_id = (SELECT id FROM weigh_order WHERE order_no = ?1)",
+            params![no],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((sog, sop), (2600000, 260000), "结算明细按重算后的货款/单价回写");
+    assert_eq!(price_audit(&no).len(), 4, "改价成功留一条痕");
+
+    // ⑦ 一旦付过款（payment_status ≠ unpaid），改价重新锁死——票面=账上不能再被单方改动
+    conn.execute(
+        "UPDATE weigh_order SET payment_status = 'partial', paid_amount_fen = 100000 WHERE order_no = ?1",
+        params![no],
+    )
+    .unwrap();
+    let e = set_price(&conn, &actor(2, "station_master"), adjust(270000, "再涨")).unwrap_err();
+    assert!(e.contains("红冲"), "付过款要说清走红冲/退款，实际：{e}");
+    assert_eq!(price_audit(&no).len(), 4, "被拦下的改价不留痕");
 }
 
 /// 还没定品种的单不许定价：价对不回价目表，"偏离了多少"在库里没有任何一处能发现

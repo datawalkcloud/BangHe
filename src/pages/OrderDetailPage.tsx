@@ -27,7 +27,7 @@ import { INDICATORS, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_METHOD, PA
 import { dateTime, money, orDash, percent, price as fmtPrice, density, weight, varietyLabel } from "@/lib/format";
 import { awaitingPayment, creditPayGate, unpaidFen } from "@/lib/settle-gate";
 import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots, customFieldsQueryOptions } from "@/hooks/useLookups";
-import { actorId, useSession } from "@/store/session";
+import { actorId, useActor, useSession } from "@/store/session";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -92,6 +92,7 @@ export function OrderDetailBody({
   const queryClient = useQueryClient();
   const names = useStaffNames();
   const can = useSession((s) => s.can);
+  const actor = useActor();
   const { data: station } = useStation();
 
   /**
@@ -380,17 +381,21 @@ export function OrderDetailBody({
           ? "当前岗位无权调整等级（需化验员、出纳或站长）"
           : null;
   /**
-   * 价的闸门与等级同一条线：结算完成（settled/paid/archived/reversed）后价就是"钱"的一部分，
-   * 票面也已经把它印给客户了，想改只能由站长红冲——否则会出现"票上是这个价、账上是另一个价"。
+   * 价的闸门：结算前的现场议价磅员就能定；**已结算但未付款（payment_status = unpaid）的单也放开改价，
+   * 只交给站长**——改价会连带重算货款与结算单，比结算前重一档。一旦付过款（partial / paid）或进入
+   * paid / archived / reversed 终态，钱已经动过，仍只能由站长红冲更正——否则"票上是这个价、账上是那个价"。
    */
   const priceBlocked =
     locked
       ? "作废/拒收的单不能再定价"
-      : ["settled", "paid", "archived", "reversed"].includes(order.status)
-        ? "本单已结算，改价请先由站长红冲"
-        : !can("price.override")
-          ? "当前岗位无权定价（需磅员或站长）"
-          : null;
+      : ["paid", "archived", "reversed"].includes(order.status) ||
+        (order.status === "settled" && order.payment_status !== "unpaid")
+        ? "本单已付款，改价请先由站长红冲"
+        : order.status === "settled" && actor?.role !== "station_master"
+          ? "本单已结算，改价仅限站长"
+          : !can("price.override")
+            ? "当前岗位无权定价（需磅员或站长）"
+            : null;
   /** 补打角标只看 print_log 里真正出过纸的那几条，与工作台同一口径 */
   const weighPrinted = prints.filter((p) => p.doc_type === "weigh_order" && p.result === "success").length;
   /**

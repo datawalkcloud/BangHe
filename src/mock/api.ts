@@ -2120,7 +2120,8 @@ export const api = {
    * 价**不是结算的产物，是成交的前提**：农户到站先问价、谈成才卸货。所以制单那一刻就按价目表
    * 带一次挂牌价（见 `createOrder`），化验定级之后按实际等级修正、或现场议价，都走这条命令。
    * 与 Rust `orders.rs::set_price` 同口径：
-   *  - 闸门沿用 PRE_SETTLE：作废 / 拒收 / 已结算等终态一律拦下（改已经收过的钱是红冲的事）；
+    *  - 闸门：作废 / 拒收一律拦下；已结算但一分未付（unpaid）允许改价并同步重算货款与所属结算单，
+    *    付过款（partial / paid）或 paid / archived / reversed 终态仍须站长红冲（改已经收过的钱是红冲的事）；
    *  - 偏离价目表现行价（含该品种压根没有现行价目＝手工定价）时**事由选填**，写了就留痕；
    *  - 送了 `price_list_id` 就必须真的是该品种现行有效的那一行，否则取价来源会变成一句随手填的备注；
    *  - 价没变就直接回读，既不动库也不在审计里留"改了个寂寞"的噪音（同 setOrderGrade）。
@@ -2142,8 +2143,15 @@ export const api = {
     if (["voided", "rejected"].includes(o.status)) {
       throw new Error(`本单已${o.status === "voided" ? "作废" : "化验拒收"}，不能再定价`);
     }
-    if (["settled", "paid", "archived", "reversed"].includes(o.status)) {
-      throw new Error(`本单当前为「${o.status}」，已结算的单改价请先由站长红冲`);
+    // 结算前照旧放行；已结算但一分未付（unpaid）允许改价并同步重算货款/结算单；
+    // 付过款（partial / paid）或 paid/archived/reversed 终态仍须站长红冲——与 Rust set_price 同口径。
+    const postSettleEditable = o.status === "settled" && o.payment_status === "unpaid";
+    if (["settled", "paid", "archived", "reversed"].includes(o.status) && !postSettleEditable) {
+      throw new Error(
+        o.status === "settled"
+          ? "本单已付款，改价请先由站长红冲/退款"
+          : `本单当前为「${o.status}」，已结算并付款的单改价请先由站长红冲`,
+      );
     }
     if (o.variety_id == null) {
       throw new Error("本单还没有定收购品种：价对不回价目表，请先定品种再定价");
@@ -2169,6 +2177,31 @@ export const api = {
     o.price_list_id = listId;
     o.price_override_reason = storedReason;
     o.updated_at = now;
+    // 结算后改价：重算货款/应付，并回写所属结算单与其明细（对齐 Rust orders.rs::set_price 的 post_settle 支）
+    if (postSettleEditable) {
+      const wt = o.settlement_weight_01kg;
+      if (wt == null) throw new Error("本单缺少结算重量，无法重算货款");
+      const newGoods = amountFen(wt, input.price_fen_per_ton);
+      const newPayable = newGoods - o.deduction_fee_fen;
+      if (newPayable < 0) throw new Error("改价后货款小于扣款，应付金额不得为负，请核对单价与扣款");
+      const oldGoods = o.goods_amount_fen ?? 0;
+      o.goods_amount_fen = newGoods;
+      o.payable_amount_fen = newPayable;
+      o.payment_status = newPayable === 0 ? "paid" : "unpaid";
+      if (newPayable === 0) o.paid_at = now;
+      const st = settlements.find((s) => s.orders.some((r) => r.order_id === o.id));
+      if (st) {
+        const row = st.orders.find((r) => r.order_id === o.id);
+        if (row) {
+          row.goods_amount_fen = newGoods;
+          row.price_fen_per_ton = input.price_fen_per_ton;
+        }
+        const delta = newGoods - oldGoods;
+        st.total_goods_fen += delta;
+        st.payable_fen += delta;
+        st.payment_status = st.paid_fen >= st.payable_fen ? "paid" : "unpaid";
+      }
+    }
     auditLogs.unshift({
       id: o.id,
       at: now,

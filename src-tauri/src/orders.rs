@@ -3958,14 +3958,22 @@ pub fn set_price(conn: &Connection, actor: &AuthProfile, input: PriceAdjustInput
         .optional()
         .map_err(|e| format!("读取磅单失败：{e}"))?;
     let Some(order) = order else { return Ok(None) };
-    // 闸门沿用 PRE_SETTLE：一旦结算，价就是货款的一部分，要改请站长走红冲（02 §F6.3），
-    // 不许在这里把已经收过的钱改掉。与 set_grade / set_variety 同一条纪律。
-    if !PRE_SETTLE.contains(&order.status.as_str()) {
+    // 闸门：结算前照旧放行。**已结算但一分未付（payment_status = 'unpaid'）的单也允许改价**——
+    // 挂账之后、出纳付款之前把议价修正回来，不必走红冲。一旦付过款（partial / paid），钱已经动过，
+    // 改价会破坏"票面 = 账上"的对账链，仍须站长红冲。与 set_grade / set_variety 不同：那两个只动
+    // 磅单快照，这一个结算后要连带重算货款与结算单，故只对"未付款"这一档开口。
+    let post_settle_editable = order.status == "settled" && order.payment_status == "unpaid";
+    if !PRE_SETTLE.contains(&order.status.as_str()) && !post_settle_editable {
         return Err(match order.status.as_str() {
             "voided" => "本单已作废，不能再定价".into(),
             "rejected" => "本单化验拒收，不能再定价".into(),
-            other => format!("本单当前为「{other}」，已结算的单改价请先由站长红冲（02 §F6.3）"),
+            "settled" => "本单已付款，改价请先由站长红冲/退款（02 §F6.3）".into(),
+            other => format!("本单当前为「{other}」，已结算并付款的单改价请先由站长红冲"),
         });
+    }
+    // 结算之后改价＝改一笔已经入账的货款，比结算前的现场议价重得多——只交给站长。
+    if post_settle_editable && actor.role != "station_master" {
+        return Err("本单已结算，改价仅限站长（02 §F6.3）".into());
     }
     let Some(variety_id) = order.variety_id else {
         return Err("本单还没有定收购品种：价对不回价目表，请先定品种再定价".into());
@@ -3996,6 +4004,26 @@ pub fn set_price(conn: &Connection, actor: &AuthProfile, input: PriceAdjustInput
         return Ok(Some(order));
     }
     let now = now_iso();
+    // 结算后改价：先按新单价算出货款与应付并当场校验，再落笔——避免"单价已改、货款对不上"的半写状态
+    // （写命令外层有事务兜底，但把校验放在写库之前，直接调用 `set_price` 的路径也不会留下脏数据）。
+    // 结算重量与扣款不变，只按新单价重算货款，应付 = 货款 − 扣款（与 `settle` 同一式）。未付款⇒已付恒 0。
+    let reprice = if post_settle_editable {
+        let settle_weight = order
+            .settlement_weight_01kg
+            .ok_or_else(|| "本单缺少结算重量，无法重算货款".to_string())?;
+        let new_goods = amount_fen(settle_weight, input.price_fen_per_ton);
+        let new_payable = new_goods - order.deduction_fee_fen;
+        if new_payable < 0 {
+            return Err(format!(
+                "改价后货款（{:.2}元）小于扣款（{:.2}元），应付金额不得为负，请核对单价与扣款",
+                new_goods as f64 / 100.0,
+                order.deduction_fee_fen as f64 / 100.0,
+            ));
+        }
+        Some((new_goods, new_payable))
+    } else {
+        None
+    };
     conn.execute(
         "UPDATE weigh_order SET price_fen_per_ton = ?2, price_list_id = ?3, price_override_reason = ?4,
                 updated_at = ?5, updated_by = ?6
@@ -4003,6 +4031,31 @@ pub fn set_price(conn: &Connection, actor: &AuthProfile, input: PriceAdjustInput
         params![order.id, input.price_fen_per_ton, list_id, stored_reason, now, actor.id],
     )
     .map_err(|e| format!("定价失败：{e}"))?;
+    // 货款随之回写：磅单 + 结算明细那一行 + 结算单增量平移（扣款/已付不动）
+    if let Some((new_goods, new_payable)) = reprice {
+        // 归零应付即当场结清（零元单），否则仍挂账；paid_at 只在结清那刻落时间
+        let pay_status = if new_payable == 0 { "paid" } else { "unpaid" };
+        conn.execute(
+            "UPDATE weigh_order SET goods_amount_fen = ?2, payable_amount_fen = ?3, payment_status = ?4,
+                    paid_at = CASE WHEN ?4 = 'paid' THEN ?5 ELSE paid_at END
+             WHERE id = ?1",
+            params![order.id, new_goods, new_payable, pay_status, now],
+        )
+        .map_err(|e| format!("重算货款失败：{e}"))?;
+        conn.execute(
+            "UPDATE settlement_order SET goods_amount_fen = ?2, price_fen_per_ton = ?3 WHERE order_id = ?1",
+            params![order.id, new_goods, input.price_fen_per_ton],
+        )
+        .map_err(|e| format!("回写结算明细失败：{e}"))?;
+        let delta = new_goods - order.goods_amount_fen.unwrap_or(0);
+        conn.execute(
+            "UPDATE settlement SET total_goods_fen = total_goods_fen + ?2, payable_fen = payable_fen + ?2,
+                    updated_at = ?3
+             WHERE id = (SELECT settlement_id FROM settlement_order WHERE order_id = ?1)",
+            params![order.id, delta, now],
+        )
+        .map_err(|e| format!("回写结算单失败：{e}"))?;
+    }
     audit(
         conn,
         actor,
