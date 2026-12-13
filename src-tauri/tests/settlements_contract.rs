@@ -412,6 +412,27 @@ fn pay_rows(conn: &Connection) -> i64 {
     conn.query_row("SELECT COUNT(*) FROM payment_record", [], |r| r.get(0)).unwrap()
 }
 
+/// P0：同一结算单 + 同一外部交易流水号不得二次入账。金额未超余额时旧的「超额」闸拦不住连点/重放，
+/// 必须靠幂等判据补上；批量各票 settlement_id 不同、共用流水号不受影响；换流水号的正常续付放行。
+#[test]
+fn record_payment_rejects_duplicate_trade_no_on_same_settlement() {
+    let conn = db();
+    ensure_users(&conn);
+    let a = new_party(&conn, "重付", "341204199301272131");
+    let no = settle_credit(&conn, a, wheat(&conn)); // 应付 2_400_000，未付
+    pay(&conn, &no, 500_000, "bank", Some("TX-DUP")).unwrap();
+    assert_eq!(pay_rows(&conn), 1, "首笔登记应落一行流水");
+
+    // 同流水号重复提交：500000 ≤ 尚欠 1_900_000，超额闸放行，但幂等闸必须拦下
+    let e = pay(&conn, &no, 500_000, "bank", Some("TX-DUP")).unwrap_err();
+    assert!(e.contains("重复"), "重复交易流水号应被拒：{e}");
+    assert_eq!(pay_rows(&conn), 1, "重复提交不得多写流水");
+
+    // 换一张流水号的续付不受影响（幂等只钉「同单同号」）
+    pay(&conn, &no, 500_000, "bank", Some("TX-OTHER")).unwrap();
+    assert_eq!(pay_rows(&conn), 2, "不同流水号正常续付");
+}
+
 #[test]
 fn pay_batch_pays_one_partys_tickets_under_one_batch_no() {
     let conn = db();
@@ -511,6 +532,11 @@ fn pay_batch_accepts_agency_method_without_trade_no() {
         .query_row("SELECT method FROM payment_record LIMIT 1", [], |r| r.get(0))
         .unwrap();
     assert_eq!(method, "TVILLAGE1");
+    // P1：代收付款的流水收款人必须是代收单位（村集体A），不能沿用结算单上的农户
+    let payee_name: String = conn
+        .query_row("SELECT payee_name FROM payment_record LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(payee_name, "村集体A", "代收流水收款人须取代收单位，而非售粮人");
 }
 
 #[test]

@@ -303,6 +303,21 @@ static FK_OFF_MIGRATIONS: &[&str] = &[
     "0048_agency_party_account.sql",
 ];
 
+/// 程序侧**前置清理**：某些脚本因历史脏行撞上收紧后的约束会整段回滚、把库永久卡在中途。
+/// 历史脚本字节改不得（校验和 → 已应用的机器全部拒启），故在**同一迁移事务内**先跑这段清理，
+/// 与脚本同成败；没这些脏行的库为空操作。仅在对应脚本仍待执行时触发，不动 SQL 文件一个字节。
+static PRECLEAN_SQL: &[(&str, &str)] = &[
+    // 0050 重建 print_log 并收窄 doc_type 值域。代收付批次在 0047 建、0049 又物理删了来源表，
+    // 若某中间版本库曾打印过代收批次，print_log 里就残留 doc_type ∈ (agency_payment,
+    // agency_payment_detail) 的悬挂行（其 doc_id 已指向不存在的表、Rust 枚举也删了这两值）。
+    // 直接重建会让 0050 的 INSERT..SELECT 撞 CHECK、把停在 0049 的库卡死。随本迁移清掉这些
+    // 已无意义的代收打印历史——删除前执行器已按 §6 拍 pre_migrate 快照，必要时可整库回退。
+    (
+        "0050_print_log_trim_doc_type.sql",
+        "DELETE FROM print_log WHERE doc_type IN ('agency_payment','agency_payment_detail');",
+    ),
+];
+
 #[derive(Error, Debug)]
 pub enum MigrateError {
     #[error(transparent)]
@@ -491,6 +506,15 @@ fn apply_one(
         name: m.name.to_string(),
         reason: e.to_string(),
     })?;
+    // 前置清理与脚本同事务：要么一起提交、要么一起回滚，绝不留「清了历史却没跑成脚本」的半截状态。
+    if let Some((_, preclean)) = PRECLEAN_SQL.iter().find(|(name, _)| *name == m.name) {
+        if let Err(e) = tx.execute_batch(preclean) {
+            return Err(MigrateError::Failed {
+                name: m.name.to_string(),
+                reason: format!("前置清理失败：{e}"),
+            });
+        }
+    }
     if let Err(e) = tx.execute_batch(m.sql) {
         // tx 在此被 drop → 自动 ROLLBACK，脚本要么全成要么全无
         return Err(MigrateError::Failed {

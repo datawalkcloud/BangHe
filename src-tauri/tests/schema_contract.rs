@@ -2340,3 +2340,34 @@ fn migration_0047_keeps_farmer_references_and_print_history() {
         1
     );
 }
+
+/// P0-3：卡在 0049、且有代收打印历史的中间库，升级必须能自动跑通 0050，而不是被收紧后的
+/// doc_type CHECK 永久挡住。程序侧前置清理在同一迁移事务内删掉这些悬挂的代收打印历史
+/// （其来源表 agency_payment 已被 0049 物理删除、Rust 枚举也去掉了这两个值），删除前执行器
+/// 已按 §6 拍 pre_migrate 快照，可整库回退。正常库无此类行，前置清理为空操作。
+#[test]
+fn migration_0050_rescues_a_db_stuck_with_orphan_agency_print_rows() {
+    let idx = MIGRATIONS.iter().position(|m| m.name == "0050_print_log_trim_doc_type.sql").unwrap();
+    // 一路跑到 0049：代收付批次表已删、print_log 仍容忍 agency_payment doc_type（0050 才收窄）
+    let mut c = in_memory_migrated("beta", &MIGRATIONS[..idx]).unwrap();
+    c.execute(
+        "INSERT INTO print_log (doc_type, doc_id, doc_no, copies, paper, printer_name, channel, result, printed_at, operator_id)
+         VALUES ('agency_payment', 900, 'DF-old', 1, 'A4', 'p', 'preview', 'success', '2026-01-01T00:00:00.000+08:00', 1)",
+        [],
+    )
+    .unwrap();
+
+    // 补跑 0050（含前置清理）。修复前：INSERT..SELECT 把 doc_type='agency_payment' 拷进收紧后的
+    // print_log_new → CHECK 约束失败 → 迁移回滚、库停在 0049；修复后：必须一路成功。
+    migrate::apply_with(&mut c, "v1.4.0", None, None, &MIGRATIONS[..=idx])
+        .expect("带悬挂代收打印历史的库应当能自动跑通 0050");
+
+    let agency_left: i64 = c
+        .query_row("SELECT COUNT(*) FROM print_log WHERE doc_type IN ('agency_payment','agency_payment_detail')", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(agency_left, 0, "悬挂的代收打印历史必须被清掉，否则升级卡死");
+    let recorded: i64 = c
+        .query_row("SELECT COUNT(*) FROM schema_migration WHERE name = '0050_print_log_trim_doc_type.sql'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(recorded, 1, "0050 必须成功记账，库不再停在 0049");
+}

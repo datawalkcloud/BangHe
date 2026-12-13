@@ -1418,7 +1418,9 @@ fn check_agency_links(conn:&Connection,id:i64)->Result<(),String>{
 const PARTY_TYPES: &[&str] = &["farmer", "large_grower", "broker", "cooperative", "company", "village_collective"];
 
 fn id_card_fp(no: &str) -> Option<String> {
-    let no = no.trim();
+    // 归一口径必须与落库的 `id_card_no_enc`（`str::trim().to_uppercase()`）一致：否则末位 `x`/`X`
+    // 算出两个指纹，`idx_party_fp` 唯一索引与建档查重双双放行 → 同一身份证重复建档。
+    let no = no.trim().to_uppercase();
     if no.is_empty() {
         return None;
     }
@@ -3052,8 +3054,9 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
         }
     };
     // 三档口径与 `settlements::record_payment` 完全一致：没勾当场＝unpaid，勾了没付够＝partial，付够＝paid。
+    // 应付归零（扣款把货款抵满）一律视为已付清：没钱可欠，既不该挂账、也不该留在挂账台账里显示「欠 0.00」。
     // 部分付款时磅单 `paid_at` 仍留 NULL——那一列记的是"钱付清的时刻"，没付清就不许落时间。
-    let pay_status = if agency.is_some() && payable == 0 {
+    let pay_status = if payable == 0 {
         "paid"
     } else if !input.pay_now {
         "unpaid"
@@ -3542,7 +3545,7 @@ pub async fn order_capture(app: AppHandle, mut input: CaptureInput) -> Result<Op
         if let Some(weighed) = order.as_ref() {
             // capture() 成功即新增一条轨迹，`records` 按 seq 升序，最后一条就是刚称的那个头
             if let Some(record) = weighed.records.as_ref().and_then(|rs| rs.last()) {
-                attach_capture_photos(&app, weighed.id, record.id, record.operator_id, &record.weigh_type, frames).await;
+                attach_capture_photos(&app, Some(weighed.id), record.id, record.operator_id, &record.weigh_type, frames).await;
             }
         }
     }
@@ -3567,7 +3570,8 @@ pub async fn order_capture(app: AppHandle, mut input: CaptureInput) -> Result<Op
 /// 出库侧（`outbound::outbound_capture`）直接带着刚落的那条记录的头调进来。
 pub(crate) async fn attach_capture_photos(
     app: &AppHandle,
-    order_id: i64,
+    // `weigh_order.id`（入库抓拍）；出库抓拍传 `None`——`attachment.order_id` 外键只认入库单。
+    order_id: Option<i64>,
     record_id: i64,
     operator_id: i64,
     weigh_type: &str,
@@ -3753,6 +3757,10 @@ pub fn void_order(conn: &Connection, actor: &AuthProfile, input: VoidOrderInput)
             }
         }
     }
+    // 作废把这张单移出汇总，库存账入库侧那条 in 投影腿必须跟着撤：单已置 voided，不再满足
+    // `stock::IN_QUALIFIED`，`sync_in_movement` 会幂等地删掉它在 stock_movement 里那一行。
+    // 不做这一步就会出现「磅单废了、结存还挂着那几吨」的库存虚增（与 assign_destination 同一条腿）。
+    crate::stock::sync_in_movement(conn, order.id)?;
     load_order_full(conn, &order.order_no)
 }
 
@@ -4152,6 +4160,21 @@ pub fn set_price(conn: &Connection, actor: &AuthProfile, input: PriceAdjustInput
             params![order.id, delta, now],
         )
         .map_err(|e| format!("回写结算单失败：{e}"))?;
+        // 付款状态跟着新应付重算（paid_fen 在改价里不动）：应付归零即已付清，否则仍按已付分档。
+        // 磅单侧上面已置 paid，结算单不同步就会出现「磅单已付清 / 结算单未付款」分叉，
+        // 且零元结算单赖在挂账台账（credits 按 payment_status <> 'paid' 过滤）里出不去。
+        conn.execute(
+            "UPDATE settlement SET payment_status = CASE
+                     WHEN payable_fen <= paid_fen THEN 'paid'
+                     WHEN paid_fen > 0 THEN 'partial'
+                     ELSE 'unpaid' END
+             WHERE id = (SELECT settlement_id FROM settlement_order WHERE order_id = ?1)",
+            params![order.id],
+        )
+        .map_err(|e| format!("回写结算单付款状态失败：{e}"))?;
+        // 库存账 in 投影里的单价/货款也要跟着改价后的磅单同步：`sync_in_movement` 幂等重放
+        // 当前 weigh_order 的结算量/单价/货款，否则结存金额与结算金额对不上。
+        crate::stock::sync_in_movement(conn, order.id)?;
     }
     audit(
         conn,

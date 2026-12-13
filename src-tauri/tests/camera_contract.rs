@@ -102,7 +102,7 @@ fn seed_fixture(conn: &Connection) -> CaptureContext {
     )
     .unwrap();
     CaptureContext {
-        order_id,
+        order_id: Some(order_id),
         weigh_record_id: conn.last_insert_rowid(),
         operator_id: 1,
     }
@@ -599,7 +599,7 @@ fn snapshot_lands_in_app_dir_and_the_attachment_row_is_right() {
     let id = store_snapshot(&conn, &tmp.path, &jpeg, &meta(Some(dev), "cam1", &ctx))
         .expect("落盘 + 落库应成功");
 
-    let row: (String, i64, i64, i64, String, String, i64, Option<i64>, Option<i64>, Option<i64>, i64, String, String) = conn
+    let row: (String, i64, i64, Option<i64>, String, String, i64, Option<i64>, Option<i64>, Option<i64>, i64, String, String) = conn
         .query_row(
             "SELECT file_path, file_size, biz_id, order_id, biz_type, mime, encrypted,
                     width, height, source_device_id, created_by, sha256, captured_at
@@ -705,7 +705,7 @@ fn a_failed_insert_does_not_leave_an_orphan_photo() {
     let tmp = TempDir::new("orphan");
     let ctx = seed_fixture(&conn);
     // order_id 指向不存在的单：外键必拦（§9.15 的 order_id 是 REFERENCES weigh_order）
-    let broken = CaptureContext { order_id: 999_999, ..ctx };
+    let broken = CaptureContext { order_id: Some(999_999), ..ctx };
     let err = store_snapshot(&conn, &tmp.path, &fake_jpeg(), &meta(None, "cam1", &broken))
         .expect_err("库写不进去时必须报错");
     assert!(err.chars().any(|c| c as u32 >= 0x4e00), "业务失败要中文：{err}");
@@ -718,6 +718,26 @@ fn a_failed_insert_does_not_leave_an_orphan_photo() {
 }
 
 // ------------------------------------------------------- capture_snapshot 分支
+
+#[test]
+fn outbound_capture_stores_attachment_without_order_id() {
+    let conn = mem_db();
+    let tmp = TempDir::new("outboundatt");
+    let ctx = seed_fixture(&conn);
+    // 出库抓拍：order_id 传 None（attachment.order_id 外键只认入库单），仍按 biz_id 关联称重记录。
+    // 修复前这里会把出库单 id 写进入库单外键列 → FK 失败存不下图，或撞号错连到无关入库单。
+    let out_ctx = CaptureContext { order_id: None, ..ctx };
+    let id = store_snapshot(&conn, &tmp.path, &fake_jpeg(), &meta(None, "cam1", &out_ctx))
+        .expect("出库抓拍 order_id=None 应能落库");
+    let order_id: Option<i64> = conn
+        .query_row("SELECT order_id FROM attachment WHERE id=?1", params![id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(order_id, None, "出库抓拍不得把出库单 id 写进入库单外键列");
+    let biz_id: i64 = conn
+        .query_row("SELECT biz_id FROM attachment WHERE id=?1", params![id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(biz_id, ctx.weigh_record_id, "仍靠 biz_id = weigh_record.id 关联出库轨迹");
+}
 
 #[test]
 fn missing_or_mock_camera_degrades_without_touching_the_network() {

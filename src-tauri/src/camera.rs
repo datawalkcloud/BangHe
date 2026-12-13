@@ -218,7 +218,8 @@ pub struct SnapshotTarget {
 /// 附件归属与署名。设备两项由 [`capture_snapshot`] 自己填，调用方用 [`CaptureContext`]。
 #[derive(Debug, Clone)]
 pub struct AttachmentMeta {
-    pub order_id: i64,
+    /// `weigh_order.id`——仅入库抓拍有；出库抓拍传 `None`（`attachment.order_id` 外键只认入库单）。
+    pub order_id: Option<i64>,
     pub weigh_record_id: i64,
     pub operator_id: i64,
     pub device_id: Option<i64>,
@@ -232,8 +233,10 @@ pub struct AttachmentMeta {
 /// 编译器一句话也不会提示，而错误要到半年后翻照片时才看得出来。
 #[derive(Debug, Clone, Copy)]
 pub struct CaptureContext {
-    /// `weigh_order.id`——附件按单归集与按单清理要用
-    pub order_id: i64,
+    /// `weigh_order.id`——入库抓拍的按单归集与清理要用；**出库单传 `None`**：
+    /// `attachment.order_id` 外键指向 `weigh_order`，写出库单 id 会 FK 失败（存图报错）
+    /// 或撞号错连到无关入库单。出库照片靠 `biz_id = weigh_record.id` 关联即可定位。
+    pub order_id: Option<i64>,
     /// `weigh_record.id`——`attachment.biz_id`，也是调用方要回填 `photo_attachment_id` 的那行
     pub weigh_record_id: i64,
     /// 操作人 `user_account.id`（`attachment.created_by` 非空且是外键）
@@ -1447,7 +1450,7 @@ pub fn store_snapshot(
         &ImageMeta {
             biz_type: "scale_capture",
             biz_id: Some(meta.weigh_record_id),
-            order_id: Some(meta.order_id),
+            order_id: meta.order_id,
             kind: ImageKind::Jpeg,
             tag: &meta.device_code,
             source_device_id: meta.device_id,

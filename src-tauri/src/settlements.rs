@@ -272,6 +272,33 @@ pub(crate) fn apply_ticket_payment(
         ));
     }
 
+    // 付款幂等（P0）：同一结算单 + 同一外部交易流水号只认一次，防连点/重放把一笔部分付款记成两笔。
+    // 判据只取非空 trade_no——批量付款各票 settlement_id 不同、共用一个流水号不受影响；空流水号
+    // （现金/代收免填）入库即 NULL，NULL 在 SQLite 唯一位上互不相等，本就不该互相顶掉。
+    // 不加数据库层 UNIQUE 索引：存量库里可能已有重复行，加约束会让升级迁移像 0050 那样整段回滚卡死。
+    if let Some(t) = trade_no.map(str::trim).filter(|t| !t.is_empty()) {
+        let dup: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM payment_record WHERE settlement_id = ?1 AND trade_no = ?2 AND reversed = 0",
+                params![id, t],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("检查付款流水是否重复失败：{e}"))?;
+        if dup > 0 {
+            return Err(format!(
+                "交易流水号 {t} 在结算单 {settle_no} 上已登记过付款，疑似重复提交，请勿重复记账"
+            ));
+        }
+    }
+
+    // 代收付款的流水收款人必须是代收单位，不能沿用结算单上的售粮人：否则「票打的是农户、钱其实
+    // 归集到代收主体」，与 2026-12-13 起「选代收方式即登记付款」的口径对不上（结算当场那条走
+    // `agency_payee` 已对，这里补上挂账后按代收方式登记的这条路）。直付/现金维持结算单收款人不变。
+    let payee_name = match crate::orders::payment_method_kind(conn, method)? {
+        Some(kind) if kind == "agency" => crate::orders::agency_payee(conn, method)?,
+        _ => payee_name,
+    };
+
     let pay_no = next_no(conn, "FK")?;
     conn.execute(
         "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, trade_no, payee_name, paid_at, operator_id, reversed, batch_no, created_at, created_by)

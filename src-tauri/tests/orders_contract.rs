@@ -2140,7 +2140,7 @@ fn a_scale_capture_reads_back_by_attachment_and_absent_is_not_an_error() {
             &conn,
             &dir.path,
             &jpeg,
-            &AttachmentMeta { order_id, weigh_record_id: record_id, operator_id: 2, device_id: None, device_code: tag.into() },
+            &AttachmentMeta { order_id: Some(order_id), weigh_record_id: record_id, operator_id: 2, device_id: None, device_code: tag.into() },
         )
         .unwrap()
     };
@@ -2920,4 +2920,133 @@ fn capture_without_any_enabled_scale_leaves_the_quantized_column_equal_to_raw() 
     let r = &load_order_full(&conn, &no).unwrap().unwrap().records.unwrap()[0];
     assert_eq!(r.weight_01kg, 5643);
     assert_eq!(r.aligned_weight_01kg, 5643, "没有启用的磅时整量化 = 读数");
+}
+
+// ==================================================== 数据一致性修复回归（外部审查复核）
+
+/// P0：作废一张「已结算 + 去向已定」的入库磅单，必须把库存账入库侧那条 in 投影一并撤掉，
+/// 否则磅单退出汇总、结存却还挂着那几吨 → 库存虚增。
+#[test]
+fn voiding_a_settled_order_with_destination_reverses_the_stock_in_projection() {
+    let conn = db();
+    ensure_users(&conn);
+    let keeper = ensure_keeper(&conn);
+    let wh = seed_warehouse(&conn, "CW-VOID", true);
+    let xm = xm_id(&conn);
+    seed_price(&conn, xm);
+    let p = new_party(&conn, "库存作废", "341204199301272181");
+    let no = create(&conn, p, xm);
+    capture_gross(&conn, &no, 200000);
+    capture_tare(&conn, &no, 100000, None); // 结算重量 = 净重 100000（0.1kg）
+    assign(&conn, keeper, &no, Some(wh), None).unwrap();
+    settle_now(&conn, &no, 240000, false);
+
+    let oid: i64 = conn.query_row("SELECT id FROM weigh_order WHERE order_no=?1", params![no], |r| r.get(0)).unwrap();
+    let in_rows = |c: &Connection| c
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movement WHERE kind='in' AND order_id=?1 AND reversal_of_id IS NULL",
+            params![oid],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    let in_qty = |c: &Connection| c
+        .query_row(
+            "SELECT COALESCE(SUM(weight_01kg),0) FROM stock_movement WHERE kind='in' AND order_id=?1 AND reversal_of_id IS NULL",
+            params![oid],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    assert_eq!(in_rows(&conn), 1, "结算且去向已定 → 库存账应有一条入库投影");
+    assert_eq!(in_qty(&conn), 100000);
+
+    void_order(&conn, &actor(1, "station_master"), void_input(&no, "作废已入仓的单必须把库存扣回")).unwrap();
+
+    assert_eq!(in_rows(&conn), 0, "作废后入库投影必须撤掉，否则结存虚增");
+    assert_eq!(in_qty(&conn), 0);
+    let bal = banghe_lib::stock::balance(&conn).unwrap();
+    assert!(
+        bal.iter().all(|b| b.warehouse_id != wh || b.in_01kg == 0),
+        "作废后该仓房入库侧结存应归零：{bal:?}"
+    );
+}
+
+/// P1：已结算挂账单被站长改价到应付归零后——磅单、结算单付款状态必须一起翻成 paid，零元单退出挂账；
+/// 且库存账入库侧那条投影的金额/单价要跟着改价后的磅单同步，不能停在结算时的旧值。
+#[test]
+fn repricing_a_settled_credit_to_zero_pays_off_settlement_and_resyncs_stock() {
+    let conn = db();
+    ensure_users(&conn);
+    let keeper = ensure_keeper(&conn);
+    let wh = seed_warehouse(&conn, "CW-REPRICE", true);
+    let xm = xm_id(&conn);
+    seed_price(&conn, xm);
+    let p = new_party(&conn, "改价归零", "341204199301272182");
+    let no = create(&conn, p, xm);
+    capture_gross(&conn, &no, 200000);
+    capture_tare(&conn, &no, 100000, None);
+    assign(&conn, keeper, &no, Some(wh), None).unwrap();
+    // 结算：货款 240000×100000÷10000 = 2400000，扣款 1400000 ⇒ 应付 1000000，挂账未付
+    settle_full(&conn, &no, |i| i.deduction_fee_fen = 1_400_000).unwrap().expect("应可结算");
+    let oid: i64 = conn.query_row("SELECT id FROM weigh_order WHERE order_no=?1", params![no], |r| r.get(0)).unwrap();
+    let stock_amount = |c: &Connection| c
+        .query_row(
+            "SELECT amount_fen FROM stock_movement WHERE kind='in' AND order_id=?1 AND reversal_of_id IS NULL",
+            params![oid],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .unwrap();
+    assert_eq!(stock_amount(&conn), Some(2_400_000), "结算后库存投影记的是货款 2400000");
+
+    // 改价到 140000 ⇒ 新货款 1400000 = 扣款 ⇒ 应付 0（未付款单允许站长改价）
+    set_price(
+        &conn,
+        &actor(2, "station_master"),
+        PriceAdjustInput { order_no: no.clone(), price_fen_per_ton: 140000, price_list_id: None, reason: "复核后下调至扣款抵满".into(), operator_id: None },
+    )
+    .unwrap()
+    .expect("改价应成功");
+
+    let (o_payable, o_status): (i64, String) = conn
+        .query_row("SELECT payable_amount_fen, payment_status FROM weigh_order WHERE id=?1", params![oid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!((o_payable, o_status.as_str()), (0, "paid"), "磅单应付归零即已付清");
+    let (s_payable, s_status): (i64, String) = conn
+        .query_row("SELECT s.payable_fen, s.payment_status FROM settlement s JOIN settlement_order so ON so.settlement_id=s.id WHERE so.order_id=?1", params![oid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!((s_payable, s_status.as_str()), (0, "paid"), "结算单付款状态必须同步翻成 paid，不能仍挂未付");
+    let sid: i64 = conn
+        .query_row("SELECT s.id FROM settlement s JOIN settlement_order so ON so.settlement_id=s.id WHERE so.order_id=?1", params![oid], |r| r.get(0))
+        .unwrap();
+    assert!(
+        credits(&conn).unwrap().iter().all(|c| c.settlement.id != sid),
+        "零元结算单不得留在挂账台账"
+    );
+    assert_eq!(stock_amount(&conn), Some(1_400_000), "改价后库存投影金额须随货款重算，不能停在 2400000");
+}
+
+/// P1：身份证末位 `x` / `X` 是同一证号——指纹须与落库值同口径归一（大写），否则唯一索引放行重复建档。
+#[test]
+fn same_id_card_lower_and_upper_case_x_is_one_archive() {
+    let conn = db();
+    let a = new_party(&conn, "末位大写", "34120419930127203X");
+    // 同一证号、末位小写 x：查重必须拦下（修复前 id_card_fp 不归一大小写，会放行重复建档）
+    let e = save_party(
+        &conn,
+        &actor(1, "station_master"),
+        PartySaveInput {
+            id: None,
+            name: Some("末位小写".into()),
+            party_type: Some("farmer".into()),
+            id_card_no: Some("34120419930127203x".into()),
+            ..empty_party_input()
+        },
+    )
+    .unwrap_err();
+    assert!(e.contains("已建档") && e.contains("末位大写"), "大小写末位应视为同一证号：{e}");
+    // 两条路径落库的指纹一致（与 enc 的大写归一同口径）
+    let fp_a: String = conn.query_row("SELECT id_card_no_fp FROM party WHERE id=?1", params![a], |r| r.get(0)).unwrap();
+    let fp_b: String = conn
+        .query_row("SELECT id_card_no_fp FROM party WHERE name='末位大写'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fp_a, fp_b);
 }

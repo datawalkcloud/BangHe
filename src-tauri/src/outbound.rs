@@ -1155,7 +1155,9 @@ pub async fn outbound_capture(app: AppHandle, mut input: OutboundCaptureInput) -
         )
         .await?;
         if let Some((record_id, operator_id, weigh_type)) = head {
-            crate::orders::attach_capture_photos(&app, order.id, record_id, operator_id, &weigh_type, frames).await;
+            // 出库抓拍 `attachment.order_id` 传 None：那一列外键指向 weigh_order，写出库单 id 会
+            // FK 失败或撞号错连。照片靠 record_id（= attachment.biz_id = weigh_record.id）关联出库轨迹。
+            crate::orders::attach_capture_photos(&app, None, record_id, operator_id, &weigh_type, frames).await;
         }
     }
     Ok(order)
