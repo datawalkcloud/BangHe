@@ -63,6 +63,7 @@ const PAGE_LOADERS = {
   settlements: () => import("@/pages/SettlementsPage").then((m) => ({ default: m.SettlementsPage })),
   settlementDetail: () => import("@/pages/SettlementDetailPage").then((m) => ({ default: m.SettlementDetailPage })),
   payments: () => import("@/pages/PaymentsPage").then((m) => ({ default: m.PaymentsPage })),
+  paymentMethods: () => import("@/pages/PaymentMethodsPage").then((m) => ({ default: m.PaymentMethodsPage })),
   masters: () => import("@/pages/MastersPage").then((m) => ({ default: m.MastersPage })),
   reports: () => import("@/pages/ReportsPage").then((m) => ({ default: m.ReportsPage })),
   cards: () => import("@/pages/CardsPage").then((m) => ({ default: m.CardsPage })),
@@ -86,6 +87,7 @@ const QcDetailPage = lazy(PAGE_LOADERS.qcDetail);
 const SettlementsPage = lazy(PAGE_LOADERS.settlements);
 const SettlementDetailPage = lazy(PAGE_LOADERS.settlementDetail);
 const PaymentsPage = lazy(PAGE_LOADERS.payments);
+const PaymentMethodsPage = lazy(PAGE_LOADERS.paymentMethods);
 const MastersPage = lazy(PAGE_LOADERS.masters);
 const ReportsPage = lazy(PAGE_LOADERS.reports);
 const DevicesPage = lazy(PAGE_LOADERS.devices);
@@ -238,6 +240,8 @@ const devicesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/devi
 
 const cardsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/cards", component: CardsPage });
 
+const paymentMethodsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/payment-methods", component: PaymentMethodsPage });
+
 // 付费服务与售后入口；二次开发可移除，但分发须遵守 AGPL-3.0（见 SupportPage 文件头说明）
 const supportRoute = createRoute({ getParentRoute: () => rootRoute, path: "/support", component: SupportPage });
 
@@ -264,7 +268,7 @@ const loginRoute = createRoute({
   component: LoginPage,
 });
 
-const routeTree = rootRoute.addChildren([loginRoute, indexRoute, workstationRoute, ordersRoute, orderDetailRoute, outboundRoute, outboundDetailRoute, stockRoute, partiesRoute, partyDetailRoute, qcRoute, qcDetailRoute, settlementsRoute, settlementDetailRoute, paymentsRoute, mastersRoute, reportsRoute, devicesRoute, cardsRoute, supportRoute, systemRoute]);
+const routeTree = rootRoute.addChildren([loginRoute, indexRoute, workstationRoute, ordersRoute, orderDetailRoute, outboundRoute, outboundDetailRoute, stockRoute, partiesRoute, partyDetailRoute, qcRoute, qcDetailRoute, settlementsRoute, settlementDetailRoute, paymentsRoute, paymentMethodsRoute, mastersRoute, reportsRoute, devicesRoute, cardsRoute, supportRoute, systemRoute]);
 
 export const router = createRouter({
   routeTree,

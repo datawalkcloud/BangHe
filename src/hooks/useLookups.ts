@@ -10,6 +10,7 @@ import { api } from "@/lib/api";
 import { visibleCustomFields } from "@/lib/custom-fields";
 import type { CustomFieldEntity } from "@/mock/types";
 import type { PartyType, QuickOptionKind } from "@/lib/constants";
+import { PAYMENT_METHOD } from "@/lib/constants";
 
 export function useStaff() {
   return useQuery({ queryKey: ["staff"], queryFn: () => api.staff(), staleTime: 300_000 });
@@ -79,6 +80,49 @@ export function useQuickOptions(kind: QuickOptionKind) {
         .sort((a, b) => a.sort_order - b.sort_order)
         .map((r) => ({ label: r.label, value: r.value })),
     [data, kind],
+  );
+  return { options, ...rest };
+}
+
+/* ------------------------------------------------------ 支付方式注册表（§9.36） */
+/** 整表（含停用行与内置行，管理页要看得到；下拉侧按 kind + is_active 过滤） */
+export function usePaymentMethods() {
+  return useQuery({ queryKey: ["payment-methods"], queryFn: () => api.paymentMethods(), staleTime: 300_000 });
+}
+
+/** code → 显示名（注册表为准，取不到回退内置兜底，再取不到回原码） */
+export function usePaymentMethodLabel(): (code: string | null | undefined) => string {
+  const { data = [] } = usePaymentMethods();
+  return (code) => {
+    if (!code) return "—";
+    return data.find((m) => m.code === code)?.name ?? PAYMENT_METHOD[code] ?? code;
+  };
+}
+
+/** 付款渠道下拉候选：启用中的 direct 方式（不含代收，代收走批次整批登记） */
+export function useDirectMethodOptions() {
+  const { data = [], ...rest } = usePaymentMethods();
+  const options = useMemo(
+    () =>
+      data
+        .filter((m) => m.kind === "direct" && m.is_active === 1)
+        .sort((a, b) => a.sort - b.sort)
+        .map((m) => ({ value: m.code, label: m.name })),
+    [data],
+  );
+  return { options, ...rest };
+}
+
+/** 代收方式候选：启用中的 agency 方式（农户默认代收、结算归批、代付批次共用） */
+export function useAgencyMethodOptions() {
+  const { data = [], ...rest } = usePaymentMethods();
+  const options = useMemo(
+    () =>
+      data
+        .filter((m) => m.kind === "agency" && m.is_active === 1)
+        .sort((a, b) => a.sort - b.sort)
+        .map((m) => ({ value: m.code, label: m.name, payee: m.through_party_name })),
+    [data],
   );
   return { options, ...rest };
 }

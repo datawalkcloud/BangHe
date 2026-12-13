@@ -19,10 +19,9 @@ import { BanknoteIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { PaymentMethod } from "@/lib/constants";
-import { PAYMENT_METHOD } from "@/lib/constants";
 import { money, rmbUpper } from "@/lib/format";
 import { unpaidFen } from "@/lib/settle-gate";
-import { useStaffNames, useStation, useSetting } from "@/hooks/useLookups";
+import { useDirectMethodOptions, usePaymentMethodLabel, useStaffNames, useStation, useSetting } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { Button } from "@/components/ui/button";
@@ -41,6 +40,8 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
   const queryClient = useQueryClient();
   const settleNo = settlement.settle_no;
   const left = unpaidFen(settlement);
+  const methodLabel = usePaymentMethodLabel();
+  const { options: channelOptions } = useDirectMethodOptions();
 
   const [amountYuan, setAmountYuan] = useState("");
   /** 空串＝还没选，与 `SettleForm` 同一条口径（见文件头） */
@@ -100,7 +101,7 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
         toast.error("登记失败：未找到该结算单");
         return;
       }
-      toast.success(`已登记付款 ${money(amountFen)}（${PAYMENT_METHOD[method as PaymentMethod]}）`);
+      toast.success(`已登记付款 ${money(amountFen)}（${methodLabel(method)}）`);
       setAmountYuan("");
       setTradeNo("");
       setMethod("");
@@ -114,6 +115,9 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
     onError: (e) => toast.error(e instanceof Error && e.message ? e.message : "登记失败，请重试"),
   });
 
+  if (settlement.agency_method_code) {
+    return <p className="text-sm">本单由{settlement.payee_name}代收付，请在「结算台账 → 代收付批次」办理。{settlement.agency_no}</p>;
+  }
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -149,9 +153,7 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
             // 未选就是一枚真选项（空串），不是"没渲染出来的值"：原生 select 找不到匹配项时
             // 会自顾自显示第一项，那就又变成了"默认现金"
             { value: "", label: "请选择" },
-            ...(Object.keys(PAYMENT_METHOD) as PaymentMethod[])
-              .filter((k) => k !== "credit_writeoff")
-              .map((k) => ({ value: k, label: PAYMENT_METHOD[k] })),
+            ...channelOptions.filter((o) => o.value !== "credit_writeoff"),
           ]}
         />
       </Label>

@@ -60,6 +60,8 @@ export interface Party {
   address: string;
   bank_name: string | null;
   bank_account: string | null;
+  bank_account_name?: string | null;
+  default_agency_method_code?: string | null;
   credit_limit_fen: number;
   default_warehouse_id: ID | null;
   default_slot_id: ID | null;
@@ -321,6 +323,7 @@ export interface QcReport {
 }
 
 export interface WeighOrder {
+  agency_payee_name?: string | null;
   id: ID;
   order_no: string;
   business_date: string;
@@ -463,6 +466,8 @@ export interface SettlementOrderRow {
 }
 
 export interface Settlement {
+  agency_method_code?: string | null;
+  agency_no?: string | null;
   id: ID;
   settle_no: string;
   party_id: ID;
@@ -491,6 +496,7 @@ export interface Settlement {
 }
 
 export interface PaymentRecord {
+  batch_no?: string | null;
   id: ID;
   pay_no: string;
   settlement_id: ID | null;
@@ -537,7 +543,7 @@ export interface PrintLog {
    * 也与前端场景 id `ReceiptScenario` 逐字相同——`silent.ts` 把 scenario 原样写进这一列，
    * 中间没有第二份映射，所以三处必须一起改（钉它的是 receipt-code 自检 N 段）。
    */
-  doc_type: "weigh_order" | "quality_report" | "settlement_voucher" | "payment_receipt" | "outbound_order" | "outbound_voucher" | "ledger" | "daily_report";
+  doc_type: "weigh_order" | "quality_report" | "settlement_voucher" | "payment_receipt" | "outbound_order" | "outbound_voucher" | "agency_payment" | "agency_payment_detail" | "ledger" | "daily_report";
   doc_no: string;
   copies: number;
   paper: PaperKind;

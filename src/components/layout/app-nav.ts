@@ -70,6 +70,7 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     label: "管理",
     items: [
       item("基础档案", "/masters/varieties", BookOpenIcon, "品种、仓房、价目、参数"),
+      item("支付方式", "/payment-methods", CreditCardIcon, "内置渠道与自定义代收方式"),
       item("台账报表", "/reports/ledger", BarChart3Icon, "监管台账与统计分析"),
       item("设备中心", "/devices", PlugZapIcon, "地磅、读卡、抓拍、打印"),
       item("系统设置", "/system/audit", Settings2Icon, "权限、留痕、备份、基础设置、打印模板"),

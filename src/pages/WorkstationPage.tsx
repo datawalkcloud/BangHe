@@ -508,10 +508,15 @@ export function WorkstationPage() {
         setSettleNo(o.order_no);
         return;
       }
-      toast.success(`已过磅并按未付款挂账 ${r.order.order_no}`, {
-        description: `应付 ${money(r.settlement.payable_fen)}，结算单 ${r.settlement.settle_no}：客户拿好票，之后到「付款与挂账」凭它核销。`,
-      });
-      announce(autoPrintWeigh ? "过磅完成，这一单已挂账，请拿好票" : "过磅完成，这一单已挂账", `ws-auto-settle:${r.order.order_no}`);
+      if (r.settlement.agency_method_code) {
+        toast.success(`已结算，待由${r.settlement.payee_name}代付`, { description: `${r.settlement.settle_no} · ${money(r.settlement.payable_fen)}` });
+        announce("结算完成，列入代收付", `ws-auto-settle:${r.order.order_no}`);
+      } else {
+        toast.success(`已过磅并按未付款挂账 ${r.order.order_no}`, {
+          description: `应付 ${money(r.settlement.payable_fen)}，结算单 ${r.settlement.settle_no}：客户拿好票，之后到「付款与挂账」凭它核销。`,
+        });
+        announce(autoPrintWeigh ? "过磅完成，这一单已挂账，请拿好票" : "过磅完成，这一单已挂账", `ws-auto-settle:${r.order.order_no}`);
+      }
       for (const key of [
         ["order", r.order.order_no],
         ["orders"],

@@ -137,6 +137,10 @@ export function creditPayGate(bill: Settlement | null, mayPay: boolean): SettleG
       body: "它名下那张磅单作废时，这张结算单同步撤销。要重做这一笔，请在磅房另开一张磅单重新过磅结算。",
     };
   }
+  if (bill.agency_method_code) {
+    return { tone: "info", title: bill.payment_status === "paid" ? `本单已由${bill.payee_name}代付` : "本单走代收付",
+      body: `${bill.payee_name} · ${bill.agency_no ?? "待归集"}，请在「代收付批次」查看。` };
+  }
   if (unpaidFen(bill) <= 0) {
     return {
       tone: "info",

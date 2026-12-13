@@ -33,13 +33,12 @@ import { api } from "@/lib/api";
 import { announce } from "@/lib/voice-prompt";
 import type { GrainVariety, PriceList, QcReport, Settlement, WeighOrder } from "@/mock/types";
 import type { PaymentMethod } from "@/lib/constants";
-import { PAYMENT_METHOD } from "@/lib/constants";
 import { money, price as fmtPrice, rmbUpper, ton, weight } from "@/lib/format";
 import { previewSettlement } from "@/lib/calc";
 import { lookupPrice, packageDeduct01kg, settleDefaults } from "@/lib/settle-defaults";
 import { actorId, useSession } from "@/store/session";
 import { useHotkey } from "@/hooks/useHotkey";
-import { useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
+import { useDirectMethodOptions, useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
 import { Choose } from "@/components/business/Choose";
 import { ComboBox } from "@/components/business/ComboBox";
 import { MoneyField, MoneyLine, PriceField, WeightField } from "@/components/business/NumField";
@@ -99,8 +98,10 @@ export function SettleForm({
   const queryClient = useQueryClient();
   const { data: allVarieties = [] } = useVarieties();
 
-  /** 真的按未付款起步吗（见上面 `defaultUnpaid` 的说明） */
-  const startUnpaid = defaultUnpaid && allowCredit;
+  /** 本单是否归入代收付（农户档案挂了默认代收方式 → 磅单带出代收主体名） */
+  const agencyPayee = order.agency_payee_name;
+  const { options: channelOptions } = useDirectMethodOptions();
+  const startUnpaid = !!agencyPayee || (defaultUnpaid && allowCredit);
   /**
    * 能不能把这张单结掉。`settle.create`（出纳/站长）含当场付款；`settle.credit` 是磅员那条
    * ——**只能挂账、不动现金**，下面"当场已付"那一支仍然要 `pay.record`。磅员这条权只在
@@ -122,7 +123,8 @@ export function SettleForm({
    * 服务端那一刻也不写这一列（`orders.rs::settle` 的值域校验同样只在不挂账时生效）。
    */
   const [method, setMethod] = useState<PaymentMethod | "">("");
-  const [payNow, setPayNow] = useState(!startUnpaid);
+  const [directNow, setPayNow] = useState(!startUnpaid);
+  const payNow = !agencyPayee && directNow;
   const [signed, setSigned] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
   const { options: priceOptions } = useQuickOptions("price");
@@ -222,7 +224,7 @@ export function SettleForm({
       // 以服务端返回的结算单为准——实付与应付差多少，只有落库后的数算数。
       const leftFen = r.settlement.payable_fen - r.settlement.paid_fen;
       announce(
-        leftFen <= 0
+        agencyPayee ? "结算完成，已列入代收付待归集清单" : leftFen <= 0
           ? "结算完成，款已付清"
           : r.settlement.paid_fen > 0
             ? "结算完成，这一单只付了一部分，剩下的挂账"
@@ -307,7 +309,7 @@ export function SettleForm({
                         : preview.payableAmountFen != null && preview.payableAmountFen > 0 && payAmountFen <= 0
                           ? { msg: "本次实付要大于 0；不付款请取消「当场已付」改走挂账", field: "payAmount" }
                           : null
-                  : !allowCredit
+                  : !allowCredit && !agencyPayee
                     ? { msg: "已关闭挂账，本单只能当场付清" }
                     : null;
   /** 不放行的文案（提交闸门与语音共用）；字段级的还会长在对应控件上 */
@@ -495,7 +497,10 @@ export function SettleForm({
       </div>
 
       <div className="flex flex-col gap-1">
-        <div className="grid grid-cols-2 items-end gap-1.5">
+        {agencyPayee ? <div className="rounded-md bg-primary/10 p-3 text-sm">
+          <b>代收付 · {agencyPayee}</b>
+          <p className="mt-1 text-xs">本单全额归入该代收主体的待付清单，由出纳统一汇款。</p>
+        </div> : <div className="grid grid-cols-2 items-end gap-1.5">
           <Label className="flex flex-col gap-0.5 text-xs text-muted-foreground">
             支付方式
             <Choose
@@ -508,9 +513,7 @@ export function SettleForm({
                 // 未选就是一枚真选项（空串），不是"没渲染出来的值"：原生 select 找不到匹配项时
                 // 会自顾自显示第一项，那就又变成了"默认现金"
                 { value: "", label: "请选择" },
-                ...(Object.keys(PAYMENT_METHOD) as PaymentMethod[])
-                  .filter((k) => k !== "credit_writeoff")
-                  .map((k) => ({ value: k, label: PAYMENT_METHOD[k] })),
+                ...channelOptions.filter((o) => o.value !== "credit_writeoff"),
               ]}
             />
           </Label>
@@ -524,10 +527,10 @@ export function SettleForm({
               售粮人已签字
             </Label>
           </div>
-        </div>
+        </div>}
         {/* 支付方式是 `Choose`（原生 select），没有 MoneyField 那样的 `hint` 位，卡点就挨着它写一行 */}
         {gate?.field === "method" && <p className="text-xs text-destructive">{gate.msg}</p>}
-        {!payNow && !allowCredit && <p className="text-xs text-warning">已关闭挂账，本单须当场付清。</p>}
+        {!agencyPayee && !payNow && !allowCredit && <p className="text-xs text-warning">已关闭挂账，本单须当场付清。</p>}
         {canPartPay && preview.payableAmountFen != null && preview.payableAmountFen > 0 && (
           <div className="flex flex-col gap-0.5">
             <MoneyField
@@ -560,11 +563,11 @@ export function SettleForm({
           className="h-8 text-xs"
         >
           <CircleCheckIcon />
-          {settle.isPending ? "结算中…" : submitLabel}
+          {settle.isPending ? "结算中…" : agencyPayee ? "确认结算并归入代收付（F10）" : submitLabel}
         </Button>
         {/* 字段级的卡点（品种/单价/实付）已红框+红字长在控件上，这里只说不属于任何一格的原因 */}
         {blocked && gate?.field == null && <p className="text-xs text-warning">{blocked}</p>}
-        {!payNow && allowCredit && <ToneBadge tone="warning">本单将全额挂账，之后凭结算凭证核销</ToneBadge>}
+        {!agencyPayee && !payNow && allowCredit && <ToneBadge tone="warning">本单将全额挂账，之后凭结算凭证核销</ToneBadge>}
         {payNow && creditFen != null && creditFen > 0 && (
           <ToneBadge tone="warning">
             本单实付 <span className="tnum">{money(payAmountFen)}</span>，尚欠 <span className="tnum">{money(creditFen)}</span>{" "}

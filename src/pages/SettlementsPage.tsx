@@ -15,16 +15,17 @@ import { ScanLineIcon, WalletIcon, BanknoteIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import { SETTLEMENT_SCAN_LIMIT } from "@/lib/reports-native";
 import type { Settlement } from "@/mock/types";
-import { PAYMENT_METHOD, PAYMENT_STATUS } from "@/lib/constants";
+import { PAYMENT_STATUS } from "@/lib/constants";
 import { dateTime, money, rmbUpper, weight } from "@/lib/format";
 import { searchKeyword } from "@/lib/ticket-code";
-import { useSetting, useStaffNames } from "@/hooks/useLookups";
+import { usePaymentMethodLabel, useSetting, useStaffNames } from "@/hooks/useLookups";
 import { ALL, Choose } from "@/components/business/Choose";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { PaymentStatusBadge, ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
 import { InlineField, bareControl } from "@/components/business/InlineField";
 import { detailColumn } from "@/components/business/quickDetail";
+import { AgencyDialog } from "@/components/settlement/AgencyDialog";
 import { BatchPayDialog } from "@/components/settlement/BatchPayDialog";
 import { StatCard, StatCardGrid } from "@/components/business/StatCard";
 import { Button } from "@/components/ui/button";
@@ -36,6 +37,7 @@ type SettlePayStatus = "unpaid" | "partial" | "paid";
 export function SettlementsPage() {
   const navigate = useNavigate();
   const names = useStaffNames();
+  const methodLabel = usePaymentMethodLabel();
   const allowCredit = useSetting("settlement_allow_part_pay").bool;
 
   const [status, setStatus] = useState<SettlePayStatus | "all">("all");
@@ -97,7 +99,7 @@ export function SettlementsPage() {
         cell: (s) => <span className="tnum font-medium">{s.settle_no}</span>,
         sortValue: (s) => s.settle_no,
       },
-      { key: "party", header: "售粮人", cell: (s) => s.payee_name, sortValue: (s) => s.payee_name },
+      { key: "party", header: "售粮人", cell: (s) => s.party_name, sortValue: (s) => s.party_name },
       {
         key: "period",
         header: "覆盖期间",
@@ -149,8 +151,9 @@ export function SettlementsPage() {
         sortValue: (s) => s.payable_fen - s.paid_fen,
         footer: () => <span className="tnum">{money(totals.unpaid)}</span>,
       },
-      { key: "method", header: "付款方式", cell: (s) => (s.main_method ? PAYMENT_METHOD[s.main_method] : "—") },
-      { key: "status", header: "付款状态", cell: (s) => <PaymentStatusBadge status={s.payment_status} />, sortValue: (s) => s.payment_status },
+      { key: "method", header: "付款方式", cell: (s) => (s.main_method ? methodLabel(s.main_method) : "—") },
+      { key: "route", header: "付款路径", cell: (s) => s.agency_method_code ? <span title={s.agency_no ?? "待归集"}>代收付 · {s.payee_name}</span> : "直付" },
+      { key: "status", header: "付款状态", cell: (s) => s.agency_method_code ? <ToneBadge tone={s.payment_status === "paid" ? "success" : "warning"}>{s.payment_status === "paid" ? "已代付" : s.agency_no ? "待汇款" : "待归集"}</ToneBadge> : <PaymentStatusBadge status={s.payment_status} />, sortValue: (s) => s.payment_status },
       {
         key: "signed",
         header: "签收",
@@ -175,6 +178,7 @@ export function SettlementsPage() {
         description={`共 ${rows.length} 张结算单 · ${capped ? "（部分和）" : ""}应付 ${money(totals.payable)} · 未付 ${money(totals.unpaid)}`}
         actions={
           <>
+            <AgencyDialog />
             <Button size="sm" variant="outline" onClick={() => setBatchOpen(true)}>
               <BanknoteIcon />
               批量付款

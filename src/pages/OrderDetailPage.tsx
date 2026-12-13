@@ -345,7 +345,7 @@ export function OrderDetailBody({
    *    照着磅单上的 `settled_at` + `payment_status` 仍然判"还欠钱"，不按结算单本体拦一下，
    *    就会留一颗点开只弹"已撤销，不能再收钱"的死按钮在屏幕上。
    */
-  const showPayButton = !!settlement && settlement.status !== "revoked" && awaitingPayment(order) && payLeftFen > 0;
+  const showPayButton = !!settlement && !settlement.agency_method_code && settlement.status !== "revoked" && awaitingPayment(order) && payLeftFen > 0;
   /**
    * 点「付款」：先过 `creditPayGate`（与磅房工作台第③刷命中挂账单、结算台账点开那张单
    * 登记付款同一份判定与话术），
@@ -385,7 +385,7 @@ export function OrderDetailBody({
    * 只交给站长**——改价会连带重算货款与结算单，比结算前重一档。一旦付过款（partial / paid）或进入
    * paid / archived / reversed 终态，钱已经动过，仍只能由站长红冲更正——否则"票上是这个价、账上是那个价"。
    */
-  const priceBlocked =
+  const priceBlocked = settlement?.agency_no ? "已归入代付单，请先处理该批次" :
     locked
       ? "作废/拒收的单不能再定价"
       : ["paid", "archived", "reversed"].includes(order.status) ||
@@ -849,7 +849,9 @@ export function OrderDetailBody({
                         >
                           {settlement.settle_no}
                         </QuickDetailLink>
-                        <PaymentStatusBadge status={settlement.payment_status} />
+                        {settlement.agency_method_code ?
+                          <ToneBadge tone="info">{settlement.payment_status === "paid" ? "已代付" : "代收付"} · {settlement.payee_name} · {settlement.agency_no ?? "待归集"}</ToneBadge>
+                          : <PaymentStatusBadge status={settlement.payment_status} />}
                         {/* 本单作废时结算单被同事务撤销（02 §F2.3）：这一行必须跟着改口，
                             否则磅员看见的还是"所属结算单 JS…／未付清"，钱到底还催不催没人说得清 */}
                         {settlement.status === "revoked" && <ToneBadge tone="danger">已撤销</ToneBadge>}
@@ -894,7 +896,7 @@ export function OrderDetailBody({
                 )}
               </CardContent>
               {showPaidStamp && (
-                <PaidStamp label={PAYMENT_STATUS.paid.label} paidFen={order.paid_amount_fen} paidAt={order.paid_at} />
+                <PaidStamp label={order.agency_payee_name ? "已代付" : PAYMENT_STATUS.paid.label} paidFen={order.paid_amount_fen} paidAt={order.paid_at} />
               )}
             </Card>
             </TabsContent>

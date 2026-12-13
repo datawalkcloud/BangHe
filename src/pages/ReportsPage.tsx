@@ -17,13 +17,13 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { DailyReport, LedgerRow, PartyRankRow, QualityReport, StaffLoadRow } from "@/mock/types";
 import type { Grade, Tone } from "@/lib/constants";
-import { PARTY_TYPE, PAYMENT_METHOD, ROLE, TONE_DOT, WEIGHT_SOURCE } from "@/lib/constants";
+import { PARTY_TYPE, ROLE, TONE_DOT, WEIGHT_SOURCE } from "@/lib/constants";
 import { money, orDash, percent, price as fmtPrice, priceNumber, ratioText, shiftDay, toYuanPerKg, todayISO, weight } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { exportCsvFile } from "@/lib/export-csv";
 import { RANGE_PRESETS, resolveRange } from "@/lib/date-range";
 import { useHotkey } from "@/hooks/useHotkey";
-import { useStation, useCustomFields, useCustomFieldValueRows, useStaffNames } from "@/hooks/useLookups";
+import { useStation, useCustomFields, useCustomFieldValueRows, useStaffNames, usePaymentMethodLabel } from "@/hooks/useLookups";
 import { formatCustomFieldBareValue, customFieldCsvHeader } from "@/lib/custom-fields";
 import { useSession } from "@/store/session";
 import { ReceiptPrintPreview } from "@/components/print/receipt/ReceiptPrintPreview";
@@ -223,6 +223,7 @@ function LedgerReport() {
   const exportGuard = useExportGuard();
   const { data: station } = useStation();
   const names = useStaffNames();
+  const methodLabel = usePaymentMethodLabel();
   const [ledgerPrint, setLedgerPrint] = useState(false);
   /**
    * 档案自定义字段（03 §9.31）：导出时按每张档案的已填值追加若干列。
@@ -304,7 +305,7 @@ function LedgerReport() {
         cell: (r) => <Num tone={r.credit_amount_fen > 0 ? "danger" : undefined}>{money(r.credit_amount_fen)}</Num>,
         footer: () => <Num tone={sum.credit > 0 ? "danger" : undefined}>{money(sum.credit)}</Num>,
       },
-      { key: "method", header: "付款方式", cell: (r) => <span className="text-xs">{r.payment_method ? PAYMENT_METHOD[r.payment_method] : "—"}</span> },
+      { key: "method", header: "付款方式", cell: (r) => <span className="text-xs">{r.payment_method ? methodLabel(r.payment_method) : "—"}</span> },
       { key: "src", header: "称重来源", cell: (r) => <WeightSourceBadge source={r.weight_source} /> },
       { key: "weigher", header: "磅员", cell: (r) => <span className="text-xs">{r.weigher_name}</span> },
       { key: "insp", header: "化验员", cell: (r) => <span className="text-xs">{r.inspector_name}</span> },
@@ -357,7 +358,7 @@ function LedgerReport() {
         (r.payable_amount_fen ?? 0) / 100,
         r.paid_amount_fen / 100,
         r.credit_amount_fen / 100,
-        r.payment_method ? PAYMENT_METHOD[r.payment_method] : "",
+        r.payment_method ? methodLabel(r.payment_method) : "",
         WEIGHT_SOURCE[r.weight_source].label,
         r.weigher_name,
         r.inspector_name,

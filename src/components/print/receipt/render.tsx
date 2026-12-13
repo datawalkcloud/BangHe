@@ -677,7 +677,8 @@ function sectionBody(
         ? <GridBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} editorSelection={a.editorSelection} onColWidths={a.onColWidths} />
         : null;
     case "sign":
-      return <SignBlock section={sec} layout={a.layout} />;
+      return <SignBlock section={a.scenario === "settlement_voucher" && a.ctx.settlement?.agency_method_code
+        ? { ...sec, signers: sec.signers?.map(s => s === "收款人签字" ? "售粮人确认代收付" : s) } : sec} layout={a.layout} />;
     case "qr":
       return <CodeBlock section={sec} ctx={a.ctx} scenario={a.scenario} layout={a.layout} paper={a.paper} contentMm={a.contentMm} />;
     case "text":

@@ -20,10 +20,9 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { BatchPayLine, Settlement } from "@/mock/types";
 import type { PaymentMethod } from "@/lib/constants";
-import { PAYMENT_METHOD } from "@/lib/constants";
 import { money, rmbUpper } from "@/lib/format";
 import { SETTLEMENT_SCAN_LIMIT } from "@/lib/reports-native";
-import { useStaffNames, useSetting, useStation } from "@/hooks/useLookups";
+import { useDirectMethodOptions, usePaymentMethodLabel, useStaffNames, useSetting, useStation } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { MoneyLine } from "@/components/business/NumField";
@@ -40,6 +39,7 @@ import { unpaidFen } from "@/lib/settle-gate";
 function groupByParty(rows: Settlement[]) {
   const map = new Map<number, { partyId: number; name: string; rows: Settlement[] }>();
   for (const s of rows) {
+    if (s.agency_method_code) continue;
     const g = map.get(s.party_id);
     if (g) g.rows.push(s);
     else map.set(s.party_id, { partyId: s.party_id, name: s.party_name, rows: [s] });
@@ -54,6 +54,8 @@ export function BatchPayDialog({ open, onClose }: { open: boolean; onClose: () =
   const autoPrintVoucher = useSetting("auto_print_settlement_voucher").raw !== "false";
   const queryClient = useQueryClient();
   const { print: printReceipt, preview: printFallback } = useSilentReceiptPrint();
+  const methodLabel = usePaymentMethodLabel();
+  const { options: channelOptions } = useDirectMethodOptions();
 
   // 第一步：定人。关键字显式提交（回车 / 按钮），不吃输入中态
   const [kw, setKw] = useState("");
@@ -98,7 +100,7 @@ export function BatchPayDialog({ open, onClose }: { open: boolean; onClose: () =
     mutationFn: () =>
       api.payBatch({ lines, method: method as PaymentMethod, operator_id: actorId(), trade_no: tradeNo.trim() || null }),
     onSuccess: (r) => {
-      toast.success(`汇总付款 ${r.batch_no}：已核销 ${r.settlements.length} 张，共 ${money(r.total_fen)}（${PAYMENT_METHOD[method as PaymentMethod]}）`);
+      toast.success(`汇总付款 ${r.batch_no}：已核销 ${r.settlements.length} 张，共 ${money(r.total_fen)}（${methodLabel(method)}）`);
       for (const key of [["settlements"], ["credits"], ["payments"], ["dashboard"], ["orders"]]) {
         void queryClient.invalidateQueries({ queryKey: key });
       }
@@ -225,9 +227,7 @@ export function BatchPayDialog({ open, onClose }: { open: boolean; onClose: () =
                 invalid={method === ""}
                 options={[
                   { value: "", label: "请选择" },
-                  ...(Object.keys(PAYMENT_METHOD) as PaymentMethod[])
-                    .filter((k) => k !== "credit_writeoff")
-                    .map((k) => ({ value: k, label: PAYMENT_METHOD[k] })),
+                  ...channelOptions.filter((o) => o.value !== "credit_writeoff"),
                 ]}
               />
             </Label>

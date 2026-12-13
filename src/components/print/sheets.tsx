@@ -174,7 +174,7 @@ export function WeighOrderSheet({
             <span className="font-bold">{rmbUpper(order.payable_amount_fen)}</span>
           </p>
           <p className="mt-1">
-            付款：{order.payment_status === "paid" ? "已付清" : order.payment_status === "partial" ? "部分付款" : "挂账未付"}
+            付款：{order.agency_payee_name ? (order.payment_status === "paid" ? "已代付" : "待代付") + " · " + order.agency_payee_name : order.payment_status === "paid" ? "已付清" : order.payment_status === "partial" ? "部分付款" : "挂账未付"}
             {order.payment_method ? ` · ${PAYMENT_METHOD[order.payment_method]}` : ""}
             {order.paid_amount_fen > 0 ? ` · 已付 ${money(order.paid_amount_fen)}` : ""}
           </p>
@@ -309,10 +309,10 @@ export function SettlementVoucherSheet({
     >
       <Cells
         items={[
-          { k: "收款人", v: settlement.payee_name },
+          { k: "收款人", v: settlement.agency_method_code ? settlement.payee_name + "（代付给" + settlement.party_name + "）" : settlement.payee_name },
           { k: "覆盖期间", v: `${settlement.period_from} 至 ${settlement.period_to}` },
           { k: "磅单数", v: `${settlement.order_count} 张` },
-          { k: "状态", v: settlement.payment_status === "paid" ? "已付清" : settlement.payment_status === "partial" ? "部分付款" : "未付款" },
+          { k: "状态", v: settlement.agency_method_code ? (settlement.payment_status === "paid" ? "已代付" : "待代付") : settlement.payment_status === "paid" ? "已付清" : settlement.payment_status === "partial" ? "部分付款" : "未付款" },
         ]}
       />
       <table className="mt-2 w-full border-collapse text-[11px]">
@@ -355,7 +355,7 @@ export function SettlementVoucherSheet({
             <span className="font-bold">{rmbUpper(settlement.payable_fen)}</span>
           </p>
           <p className="mt-1">
-            付款方式：{settlement.main_method ? PAYMENT_METHOD[settlement.main_method] : "挂账"}
+            付款方式：{settlement.agency_method_code ? "代收付 · " + settlement.payee_name : settlement.main_method ? PAYMENT_METHOD[settlement.main_method] : "挂账"}
           </p>
           <p className="mt-1">结算员：{names(settlement.settler_id)}　结算时间：{dateTime(settlement.settled_at)}</p>
         </div>
@@ -363,7 +363,7 @@ export function SettlementVoucherSheet({
       <table className="mt-3 w-full border-collapse text-[11px]">
         <tbody>
           <tr>
-            <td className="w-1/3 border border-black px-2 py-4">收款人签字：＿＿＿＿</td>
+            <td className="w-1/3 border border-black px-2 py-4">{settlement.agency_method_code ? "售粮人确认代收付" : "收款人签字"}：＿＿＿＿</td>
             <td className="w-1/3 border border-black px-2 py-4">出纳：＿＿＿＿</td>
             <td className="w-1/3 border border-black px-2 py-4">站长：＿＿＿＿</td>
           </tr>

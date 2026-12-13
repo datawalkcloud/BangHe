@@ -20,10 +20,10 @@ import { Link, useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeftIcon, PrinterIcon } from "lucide-react";
 import { api } from "@/lib/api";
-import { PAYMENT_METHOD, PAYMENT_STATUS } from "@/lib/constants";
+import { PAYMENT_STATUS } from "@/lib/constants";
 import { dateTime, money, orDash, priceNumber, rmbUpper, weight, varietyLabel } from "@/lib/format";
 import { unpaidFen } from "@/lib/settle-gate";
-import { useStaffNames, useStation } from "@/hooks/useLookups";
+import { usePaymentMethodLabel, useStaffNames, useStation } from "@/hooks/useLookups";
 import { useSession } from "@/store/session";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { OrderStatusBadge, PaymentStatusBadge, ToneBadge } from "@/components/business/badges";
@@ -55,6 +55,7 @@ export function SettlementDetailBody({
 }) {
   const headerCls = embedded ? "pr-11" : undefined;
   const names = useStaffNames();
+  const methodLabel = usePaymentMethodLabel();
   const can = useSession((s) => s.can);
   const { data: station } = useStation();
 
@@ -143,7 +144,7 @@ export function SettlementDetailBody({
     { key: "pay_no", header: "付款流水号", cell: (p) => <span className="tnum text-xs">{p.pay_no}</span> },
     { key: "at", header: "时间", cell: (p) => <span className="tnum text-xs">{dateTime(p.paid_at)}</span> },
     { key: "amount", header: "金额", align: "right", cell: (p) => <span className="tnum">{money(p.amount_fen)}</span>, sortValue: (p) => p.amount_fen },
-    { key: "method", header: "方式", cell: (p) => PAYMENT_METHOD[p.method] },
+    { key: "method", header: "方式", cell: (p) => methodLabel(p.method) },
     { key: "trade", header: "交易流水", cell: (p) => <span className="tnum text-xs">{orDash(p.trade_no)}</span> },
     { key: "voucher", header: "凭证号", cell: (p) => <span className="tnum text-xs">{orDash(p.voucher_no)}</span> },
     { key: "operator", header: "经手", cell: (p) => <span className="text-xs">{names(p.operator_id)}</span> },
@@ -165,7 +166,7 @@ export function SettlementDetailBody({
             {s.status === "revoked" && <ToneBadge tone="danger">已撤销</ToneBadge>}
           </span>
         }
-        description={`${s.payee_name} · 期间 ${s.period_from} ~ ${s.period_to} · ${s.order_count} 张磅单 · 结算人 ${names(s.settler_id)}`}
+        description={`${s.party_name} · 期间 ${s.period_from} ~ ${s.period_to} · ${s.order_count} 张磅单 · 结算人 ${names(s.settler_id)}`}
         actions={
           <>
             {headerExtra}
@@ -217,10 +218,11 @@ export function SettlementDetailBody({
                     items={[
                       { label: "结算单号", value: <span className="tnum">{s.settle_no}</span> },
                       { label: "业务日期", value: <span className="tnum">{s.business_date}</span> },
-                      { label: "售粮人", value: s.payee_name },
+                      { label: "售粮人", value: s.party_name },
+                       ...(s.agency_method_code ? [{ label: "代收主体", value: s.payee_name }, { label: "代收方式", value: methodLabel(s.agency_method_code) }, { label: "批次号", value: s.agency_no ?? "待归集" }] : []),
                       { label: "售粮人编号", value: <span className="tnum">#{s.party_id}</span> },
                       { label: "覆盖期间", value: <span className="tnum">{`${s.period_from} ~ ${s.period_to}`}</span> },
-                      { label: "主付款方式", value: s.main_method ? PAYMENT_METHOD[s.main_method] : "—" },
+                      { label: "主付款方式", value: s.main_method ? methodLabel(s.main_method) : "—" },
                       { label: "结算重量", value: <span className="tnum">{weight(s.total_settle_01kg)}</span> },
                       { label: "扣重合计", value: <span className="tnum">{weight(s.total_deduct_01kg)}</span> },
                       {

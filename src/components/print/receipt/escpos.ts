@@ -129,7 +129,8 @@ export function receiptLines(
     }
 
     if (sec.kind === "sign") {
-      const signers = sec.signers ?? [];
+      const signers = (sec.signers ?? []).map(s => template.scenario === "settlement_voucher" &&
+        ctx.settlement?.agency_method_code && s === "收款人签字" ? "售粮人确认代收付" : s);
       if (signers.length === 0) continue;
       if (sec.title) out.push({ kind: "text", text: sec.title, bold: true });
       for (const s of signers) out.push({ kind: "kv", label: s, value: "＿＿＿＿＿＿" });

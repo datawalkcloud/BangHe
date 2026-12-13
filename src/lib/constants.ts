@@ -215,7 +215,8 @@ export const PLATE_ALNUM = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789".split("");
 
 /* --------------------------------------------------------------- 售粮人类型 */
 
-export type PartyType = "farmer" | "large_grower" | "broker" | "cooperative" | "company";
+export type AgencyStatus = "pending" | "paid" | "cancelled" | "reversed";
+export type PartyType = "farmer" | "large_grower" | "broker" | "cooperative" | "company" | "village_collective";
 
 export const PARTY_TYPE: Record<PartyType, string> = {
   farmer: "农户",
@@ -223,6 +224,7 @@ export const PARTY_TYPE: Record<PartyType, string> = {
   broker: "经纪人",
   cooperative: "合作社",
   company: "企业",
+  village_collective: "村集体经济组织",
 };
 
 /**
@@ -265,15 +267,15 @@ export const ROLE: Record<Role, string> = {
 
 /* -------------------------------------------------------------------- 付款 */
 
-export type PaymentMethod =
-  | "cash"
-  | "bank"
-  | "wechat"
-  | "alipay"
-  | "transfer"
-  | "credit_writeoff";
+/**
+ * 付款方式码自 0047 起是开放外键（`payment_method_def`，见 §9.36），不再是固定联合类型。
+ * 这里保留 `PaymentMethod = string` 与下面的兜底映射：注册表整表还没到位（首帧、浏览器预览、
+ * 历史脏码）时用它显示内置渠道中文名；正常运行时应优先用 `usePaymentMethodLabel()` 取注册表名。
+ */
+export type PaymentMethod = string;
 
-export const PAYMENT_METHOD: Record<PaymentMethod, string> = {
+/** 内置 6 种渠道的兜底标签；真值以注册表为准，这里只防"取不到就显示空白" */
+export const PAYMENT_METHOD: Record<string, string> = {
   cash: "现金",
   bank: "银行转账",
   wechat: "微信",
@@ -281,6 +283,26 @@ export const PAYMENT_METHOD: Record<PaymentMethod, string> = {
   transfer: "社保卡/一卡通",
   credit_writeoff: "挂账核销",
 };
+
+/** 与 Rust `payment_methods::MethodDef` 对齐（snake_case 序列化，见 src-tauri/src/payment_methods.rs） */
+export type MethodKind = "direct" | "agency";
+export interface PaymentMethodDef {
+  id: number;
+  code: string;
+  name: string;
+  kind: MethodKind;
+  through_party_id: number | null;
+  through_party_name: string;
+  bank_account_name: string;
+  bank_name: string;
+  account: string; // 列表态脱敏（末四位）
+  tone: string | null;
+  is_system: number;
+  is_active: number;
+  sort: number;
+  remark: string | null;
+}
+export const METHOD_KIND: Record<MethodKind, string> = { direct: "直接付款", agency: "代收付" };
 
 export type PaymentStatus = "unpaid" | "partial" | "paid" | "not_required";
 

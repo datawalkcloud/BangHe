@@ -216,6 +216,7 @@ export function PartiesPage() {
         cell: (p) => (
           <span className="flex items-center gap-1.5">
             <span className="font-medium">{p.name}</span>
+            {p.default_agency_method_code && <ToneBadge tone="info">已设代收</ToneBadge>}
             {p.status === "disabled" && <ToneBadge tone="neutral">停用</ToneBadge>}
           </span>
         ),

@@ -51,7 +51,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { WeightField } from "@/components/business/NumField";
 import { PlateField } from "@/components/business/PlateField";
-import { useBankTree, useWarehouses, useVisibleCustomFields } from "@/hooks/useLookups";
+import { useAgencyMethodOptions, useBankTree, useWarehouses, useVisibleCustomFields } from "@/hooks/useLookups";
 
 /** 表单态用「元 / 十进制」的人话单位，提交时才换算回分值与 0.1 kg */
 export interface PartyForm {
@@ -63,6 +63,9 @@ export interface PartyForm {
   address: string;
   bank_name: string;
   bank_account: string;
+  bank_account_name: string;
+  /** 默认代收方式稳定码（注册表 kind='agency'）；空串＝直付本人 */
+  default_agency_method_code: string;
   /** 元，文本态，避免浮点中间值 */
   creditYuan: string;
   defaultWarehouseId: string;
@@ -129,6 +132,8 @@ export function emptyForm(): PartyForm {
     address: "",
     bank_name: "",
     bank_account: "",
+    bank_account_name: "",
+    default_agency_method_code: "",
     creditYuan: "",
     defaultWarehouseId: ALL,
     defaultVehicleNo: "",
@@ -153,6 +158,8 @@ export function formOf(p: Party): PartyForm {
     address: p.address,
     bank_name: p.bank_name ?? "",
     bank_account: p.bank_account ?? "",
+    bank_account_name: p.bank_account_name ?? "",
+    default_agency_method_code: p.default_agency_method_code ?? "",
     creditYuan: p.credit_limit_fen ? String(p.credit_limit_fen / 100) : "",
     defaultWarehouseId: p.default_warehouse_id == null ? ALL : String(p.default_warehouse_id),
     defaultVehicleNo: p.default_vehicle_no ?? "",
@@ -286,6 +293,9 @@ export function PartyFormDialog({
    * 站长自建的档案字段（03 §9.31），已按当前身份筛成「这一张表单该渲的那几根」。
    * 切身份不删已填的值（都留在 `form.custom` 里），只是这一屏不再出现那几格。
    */
+  const farmer = form.party_type === "farmer" || form.party_type === "large_grower";
+  // 默认代收方式候选：注册表里启用中的 agency 方式
+  const { options: agencyOptions } = useAgencyMethodOptions();
   const { fields: customFields } = useVisibleCustomFields(form.party_type);
   /** 框内「刷身份证」的放卡监听：开着就一直寻卡，读到卡或被关掉才停 */
   const [scanOpen, setScanOpen] = useState(false);
@@ -397,8 +407,10 @@ export function PartyFormDialog({
         id_card_no: form.id_card_no.trim().toUpperCase(),
         phone: form.phone.trim(),
         address: form.address.trim(),
-        bank_name: form.bank_name.trim() || null,
-        bank_account: form.bank_account.trim() || null,
+        bank_name: form.bank_name.trim(),
+        bank_account: form.bank_account.trim(),
+        bank_account_name: form.bank_account_name.trim(),
+        default_agency_method_code: farmer ? form.default_agency_method_code.trim() : "",
         credit_limit_fen: Math.round(yuan * 100),
         default_warehouse_id: form.defaultWarehouseId === ALL ? null : Number(form.defaultWarehouseId),
         default_vehicle_no: form.defaultVehicleNo.trim() || null,
@@ -452,6 +464,8 @@ export function PartyFormDialog({
       onOpenChange(false);
       void qc.invalidateQueries({ queryKey: ["parties"] });
       void qc.invalidateQueries({ queryKey: ["party", p.id] });
+      void qc.invalidateQueries({ queryKey: ["order"] });
+      void qc.invalidateQueries({ queryKey: ["open-orders"] });
       // 列表勾选的自定义字段列与收购台账的导出列都吃这份批量值缓存
       void qc.invalidateQueries({ queryKey: ["party-field-values"] });
       void qc.invalidateQueries({ queryKey: ["audits"] });
@@ -472,7 +486,7 @@ export function PartyFormDialog({
    * 自然人走 GB 11643 校验位；企业与合作社拿的是统一社会信用代码，
    * 校验规则不同（那是另一套模 31 校验），首版只校长度与字符集。
    */
-  const isOrg = form.party_type === "cooperative" || form.party_type === "company";
+  const isOrg = form.party_type === "cooperative" || form.party_type === "company" || form.party_type === "village_collective";
   const code = form.id_card_no.trim().toUpperCase();
   const idOk = code === "" ? false : isOrg ? /^[0-9A-Z]{18}$/.test(code) : validateIdCard(code);
   /** 提示用：按当前表单状态，保存后这张档案会不会是「已核验」 */
@@ -566,7 +580,7 @@ export function PartyFormDialog({
               aria-label="身份类型"
               value={form.party_type}
               onChange={(v) => patch({ party_type: v as PartyType })}
-              options={types.map((k) => ({ value: k, label: PARTY_TYPE[k] }))}
+              options={types.filter(k => k !== "village_collective" || runningInTauri()).map((k) => ({ value: k, label: PARTY_TYPE[k] }))}
             />
           </Label>
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -635,6 +649,18 @@ export function PartyFormDialog({
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground sm:col-span-2">
             住址（写入磅单与台账，迎检必填）
             <Input value={form.address} onChange={(e) => patch({ address: e.target.value })} className="text-sm" />
+          </Label>
+          {farmer && runningInTauri() && <>
+            <Label className="flex flex-col items-stretch gap-1 text-xs text-muted-foreground sm:col-span-2">
+              默认代收方式（选填，留空＝直接付给本人）
+              <Choose value={form.default_agency_method_code} onChange={v => patch({ default_agency_method_code: v })}
+                options={[{ value: "", label: agencyOptions.length ? "直接付款" : "尚无代收方式，请到「支付方式」新增" },
+                  ...agencyOptions.map(o => ({ value: o.value, label: `${o.label}（${o.payee}）` }))]} />
+            </Label>
+          </>}
+          <Label className="flex flex-col items-stretch gap-1 text-xs text-muted-foreground">
+            银行户名
+            <Input value={form.bank_account_name} placeholder={form.name || "默认使用档案名称"} onChange={e=>patch({bank_account_name:e.target.value})} />
           </Label>
           {/* 开户行（§9.33 两级级联）：先选总行、再选网点，落库仍是选中那一行的名字文本。
               字典没数据、或老档案手录的值认不中时，回落成原来的自由文本框，不挡保存。 */}

@@ -19,7 +19,7 @@ import type { OrderRow } from "@/mock/api";
 import { PARTY_TYPE } from "@/lib/constants";
 import { maskIdCard, money, orDash, shiftDay, todayISO, weight, varietyLabel } from "@/lib/format";
 import { tareMean01kg as tareMeanOf, tareOverTolerance } from "@/lib/tare-ref";
-import { useCustomFields, useSetting } from "@/hooks/useLookups";
+import { useCustomFields, usePaymentMethodLabel, useSetting } from "@/hooks/useLookups";
 import { customFieldDisplay } from "@/lib/custom-fields";
 import type { IdCardResult } from "@/store/device";
 import { backfillPartyPhotoFromCard } from "@/lib/party-photo";
@@ -77,6 +77,8 @@ export function PartyDetailBody({
     enabled: Number.isFinite(partyId),
   });
   const { data: credits = [] } = useQuery({ queryKey: ["credits"], queryFn: () => api.credits() });
+
+  const methodLabel = usePaymentMethodLabel();
 
   const myCredits = useMemo(
     () => credits.filter((c) => c.settlement.party_id === partyId),
@@ -324,6 +326,8 @@ export function PartyDetailBody({
                     { label: "联系电话", value: <span className="tnum">{orDash(detail.phone)}</span> },
                     { label: "默认车牌", value: <span className="tnum">{orDash(detail.default_vehicle_no)}</span> },
                     { label: "住址", value: orDash(detail.address), span: 2 },
+                    { label: "默认代收方式", value: detail.default_agency_method_code ? methodLabel(detail.default_agency_method_code) : "直接付款" },
+                    { label: "银行户名", value: detail.bank_account_name || detail.name },
                     { label: "开户行", value: orDash(detail.bank_name) },
                     { label: "银行账号", value: <span className="tnum">{orDash(detail.bank_account)}</span> },
                     { label: "默认仓房", value: detail.default_warehouse_id == null ? "未预设" : `#${detail.default_warehouse_id}` },

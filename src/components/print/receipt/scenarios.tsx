@@ -843,8 +843,8 @@ const WEIGH_SPEC: ScenarioSpec = {
       case "paid_amount": return money(o.paid_amount_fen, false);
       case "payable_upper": return settledOrPreview(o, qc, rmbUpper(o.payable_amount_fen), (p) => rmbUpper(p.payable_amount_fen));
       // 未结算的单印"无需付款"是错的（客户正是要来领钱）；它此刻的真实状态就是"待结算"
-      case "payment_status_label": return o.payable_amount_fen == null ? "待结算" : PAYMENT_STATUS[o.payment_status].label;
-      case "payment_method_label": return o.payment_method ? PAYMENT_METHOD[o.payment_method] : "—";
+      case "payment_status_label": return o.payable_amount_fen == null ? "待结算" : o.agency_payee_name ? (o.payment_status === "paid" ? "已代付" : "待代付") : PAYMENT_STATUS[o.payment_status].label;
+      case "payment_method_label": return o.agency_payee_name ? "代收付 · " + o.agency_payee_name : o.payment_method ? PAYMENT_METHOD[o.payment_method] : "—";
       case "price_override_reason": return o.price_override_reason ?? "—";
       case "business_date": return o.business_date;
       // 检质证号 = 这张磅单关联的质检报告号；没化验过印「—」（票面与窗口口径一致）
@@ -941,10 +941,10 @@ const SETTLE_SPEC: ScenarioSpec = {
     const s = ctx.settlement;
     if (!s) return "—";
     switch (key) {
-      case "payee_name": return s.payee_name;
+      case "payee_name": return s.agency_method_code ? s.payee_name + "（代付给" + s.party_name + "）" : s.payee_name;
       case "period": return `${s.period_from} 至 ${s.period_to}`;
       case "order_count": return `${s.order_count}`;
-      case "status_label": return s.payment_status === "paid" ? "已付清" : s.payment_status === "partial" ? "部分付款" : "未付款";
+      case "status_label": return s.agency_method_code ? (s.payment_status === "paid" ? "已代付" : "待代付") : s.payment_status === "paid" ? "已付清" : s.payment_status === "partial" ? "部分付款" : "未付款";
       // 结算凭证不再打码（02 §F1.4：磅房只认磅单码），号本体照旧由票头明文印一行。
       // 从前这里是 `settle_code`：把种类写进载荷第 2 位给窗口分"来结算的"与"来付尾款的"——
       // 那条扫码核销的路撤了，载荷里就没有种类可写，留着只会打出一串与磅单同形的废码
@@ -985,7 +985,7 @@ const PAY_SPEC: ScenarioSpec = {
     switch (key) {
       case "pay_no": return p.pay_no;
       case "paid_at": return dateTime(p.paid_at);
-      case "party_name": return p.party_name;
+      case "party_name": return p.batch_no?.startsWith("DF") ? p.payee_name : p.party_name;
       case "method_label": return PAYMENT_METHOD[p.method];
       case "trade_no": return p.trade_no ?? "—";
       case "voucher_no": return p.voucher_no ?? "—";

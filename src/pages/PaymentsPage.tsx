@@ -17,7 +17,7 @@ import { PAYMENT_METHOD, TONE_DOT } from "@/lib/constants";
 import { dateTime, money, orDash, shiftDay, todayISO } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { exportCsvFile } from "@/lib/export-csv";
-import { useSetting, useStaffNames, useStation } from "@/hooks/useLookups";
+import { usePaymentMethodLabel, useSetting, useStaffNames, useStation } from "@/hooks/useLookups";
 import { useSilentReceiptPrint } from "@/components/print/receipt/useSilentPrint";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useSession } from "@/store/session";
@@ -27,6 +27,7 @@ import { ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
 import { InlineField, bareControl } from "@/components/business/InlineField";
 import { QuickDetailLink } from "@/components/business/quickDetail";
+import { AgencyDialog } from "@/components/settlement/AgencyDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
@@ -41,6 +42,7 @@ export function PaymentsPage() {
   /** 库里存小时（72 = 3 天），页面与 analytics 的 due_date 都按天算，除一次就够 */
   const dueDays = useSetting("payment_due_warn_hours").num / 24;
   const allowCredit = useSetting("settlement_allow_part_pay").bool;
+  const methodLabel = usePaymentMethodLabel();
 
   const [from, setFrom] = useState(shiftDay(todayISO(), -13));
   const [to, setTo] = useState(todayISO());
@@ -80,7 +82,7 @@ export function PaymentsPage() {
         sortValue: (p) => p.amount_fen,
         footer: (list) => <span className="tnum">{money(list.reduce((n, x) => n + (x.reversed === 1 ? 0 : x.amount_fen), 0))}</span>,
       },
-      { key: "method", header: "方式", cell: (p) => PAYMENT_METHOD[p.method] },
+      { key: "method", header: "方式", cell: (p) => methodLabel(p.method) },
       {
         key: "ref",
         header: "关联单据",
@@ -97,6 +99,7 @@ export function PaymentsPage() {
             "—"
           ),
       },
+      { key: "batch", header: "汇总单号", cell: (p) => p.batch_no?.startsWith("DF") ? <span title={p.payee_name}>{p.batch_no}</span> : "—" },
       { key: "trade", header: "交易流水", cell: (p) => <span className="tnum text-xs">{orDash(p.trade_no)}</span> },
       { key: "voucher", header: "凭证号", cell: (p) => <span className="tnum text-xs">{orDash(p.voucher_no)}</span> },
       { key: "operator", header: "经手人", cell: (p) => <span className="text-xs">{names(p.operator_id)}</span> },
@@ -134,13 +137,13 @@ export function PaymentsPage() {
     }
     await exportCsvFile({
       filename: csvName(`付款流水_${from}_${to}`),
-      headers: ["付款流水号", "付款时间", "售粮人", "金额元", "方式", "结算单号", "磅单号", "交易流水", "凭证号", "经手人", "状态"],
+      headers: ["付款流水号", "付款时间", "售粮人", "收款人", "汇总单号", "金额元", "方式", "结算单号", "磅单号", "交易流水", "凭证号", "经手人", "状态"],
       rows: payments.map((p) => [
         p.pay_no,
         dateTime(p.paid_at),
-        p.party_name,
+        p.party_name, p.payee_name, p.batch_no ?? "",
         p.amount_fen / 100,
-        PAYMENT_METHOD[p.method],
+        methodLabel(p.method),
         p.settle_no ?? "",
         p.order_no ?? "",
         p.trade_no ?? "",
@@ -159,10 +162,11 @@ export function PaymentsPage() {
         title="付款与挂账"
         description={`${from} ~ ${to}：${payments.length} 笔 · 实付合计 ${money(totalFen)}${reversedFen ? `（不含已冲销 ${money(reversedFen)}）` : ""} · 未付清 ${credits.length} 张`}
         actions={
+          <><AgencyDialog />
           <Button size="sm" variant="outline" onClick={exportCsv} disabled={payments.length === 0 || !can("data.export")}>
             <DownloadIcon />
             导出（Ctrl+E）
-          </Button>
+          </Button></>
         }
       />
 
@@ -235,7 +239,7 @@ export function PaymentsPage() {
                         >
                           {c.settlement.settle_no}
                         </QuickDetailLink>
-                        <span className="text-xs text-muted-foreground">{c.settlement.payee_name}</span>
+                        <span className="text-xs text-muted-foreground">{c.settlement.party_name}{c.settlement.agency_method_code && " · " + c.settlement.payee_name + "代收付"}</span>
                         <span className="tnum">{money(c.unpaid_fen)}</span>
                         <span className="tnum text-xs text-muted-foreground">到期 {c.due_date}</span>
                         {c.overdue_days > 0 ? (
