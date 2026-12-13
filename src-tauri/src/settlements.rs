@@ -28,7 +28,7 @@ use tauri::AppHandle;
 
 use crate::auth::AuthProfile;
 use crate::orders::{
-    audit, load_settlement_by_id, map_order_row, map_party_row, next_no, read_only, setting_int, write_tx, METHODS, ORDER_SELECT, PARTY_SELECT, SETTLE_ROLES,
+    audit, load_settlement_by_id, map_order_row, map_party_row, method_channel_ok, next_no, read_only, setting_int, write_tx, ORDER_SELECT, PARTY_SELECT, SETTLE_ROLES,
 };
 use crate::orders::{Party, Settlement, WeighOrder};
 
@@ -49,6 +49,7 @@ fn yuan_text(fen: i64) -> String {
 pub struct PaymentRecord {
     pub id: i64,
     pub pay_no: String,
+    pub batch_no: Option<String>,
     pub settlement_id: Option<i64>,
     pub settle_no: Option<String>,
     pub order_id: Option<i64>,
@@ -120,7 +121,7 @@ pub fn settlement_detail(conn: &Connection, settle_no: &str) -> Result<Option<Se
                     COALESCE(s.party_id, o.party_id, 0), COALESCE(p.name, ''),
                     pr.amount_fen, pr.method, pr.trade_no,
                     COALESCE(pr.payee_name, s.payee_name, p.name, ''), pr.paid_at, pr.operator_id,
-                    pr.voucher_no, pr.reversed, pr.remark
+                    pr.voucher_no, pr.reversed, pr.remark, pr.batch_no
              FROM payment_record pr
              LEFT JOIN settlement s ON s.id = pr.settlement_id
              LEFT JOIN weigh_order o ON o.id = pr.order_id
@@ -147,6 +148,7 @@ pub fn settlement_detail(conn: &Connection, settle_no: &str) -> Result<Option<Se
                     voucher_no: r.get(14)?,
                     reversed: r.get(15)?,
                     remark: r.get(16)?,
+                    batch_no: r.get(17)?,
                 })
             })
             .and_then(|m| m.collect::<Result<Vec<_>, _>>())
@@ -232,7 +234,7 @@ pub struct RecordPaymentInput {
 /// 校验顺序与话术沿用 `record_payment` 原版：查无此单 → 已撤销 → 金额≤0 → 超额。
 /// 超额读的是**当下**的 `paid_fen`——批量付款靠这一点防重复付：同一批二次提交时
 /// 票已付清、尚欠归零，金额必然超出，整批被拒。返回 (结算单 id, 付款流水号)。
-fn apply_ticket_payment(
+pub(crate) fn apply_ticket_payment(
     conn: &Connection,
     actor: &AuthProfile,
     settle_no: &str,
@@ -257,6 +259,14 @@ fn apply_ticket_payment(
     };
     if status == "revoked" {
         return Err(format!("结算单 {settle_no} 已撤销，不能再登记付款"));
+    }
+    let (is_agency,agency):(bool,Option<String>) = conn.query_row(
+        "SELECT s.agency_method_code IS NOT NULL, a.agency_no FROM settlement s
+         LEFT JOIN agency_payment_item i ON i.settlement_id=s.id AND i.is_active=1
+         LEFT JOIN agency_payment a ON a.id=i.agency_payment_id AND a.status='pending'
+         WHERE s.id=?1",[id], |r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?;
+    if is_agency && (agency.is_none() || agency.as_deref()!=batch_no || amount_fen!=payable || paid!=0) {
+        return Err("代收结算单请从「代收批次」整批登记付款".into());
     }
     let unpaid = payable - paid;
     if amount_fen <= 0 {
@@ -339,7 +349,7 @@ pub fn record_payment(conn: &Connection, actor: &AuthProfile, input: RecordPayme
     if input.amount_fen <= 0 {
         return Err("本次付款金额必须大于 0".into());
     }
-    if !METHODS.contains(&input.method.as_str()) {
+    if !method_channel_ok(conn, &input.method)? {
         return Err(format!("未知付款方式「{}」", input.method));
     }
     let trade_no = input.trade_no.clone().unwrap_or_default().trim().to_string();
@@ -394,7 +404,7 @@ pub fn pay_batch(conn: &Connection, actor: &AuthProfile, input: BatchPayInput) -
     if input.lines.is_empty() {
         return Err("请至少勾选一张要付款的结算单".into());
     }
-    if !METHODS.contains(&input.method.as_str()) {
+    if !method_channel_ok(conn, &input.method)? {
         return Err(format!("未知付款方式「{}」", input.method));
     }
     let trade_no = input.trade_no.clone().unwrap_or_default().trim().to_string();

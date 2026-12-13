@@ -72,6 +72,32 @@ crate::db_enum! {
 }
 
 crate::db_enum! {
+    /// 代收方式的归属：direct=直接付给售粮方；agency=代收付到某主体（村集体/合作社/粮商等任意 party）
+    MethodKind {
+        Direct => "direct",
+        Agency => "agency",
+    }
+}
+crate::db_enum! {
+    /// 支付方式在报表/流水里的展示配色（取代 payments.rs::CHANNELS 硬编码）
+    MethodTone {
+        Success => "success",
+        Info => "info",
+        Warning => "warning",
+        Danger => "danger",
+        Neutral => "neutral",
+    }
+}
+crate::db_enum! {
+    AgencyStatus {
+        Pending => "pending",
+        Paid => "paid",
+        Cancelled => "cancelled",
+        Reversed => "reversed",
+    }
+}
+
+crate::db_enum! {
     /// 售粮人类型（§9.6）
     PartyType {
         Farmer => "farmer",
@@ -79,6 +105,7 @@ crate::db_enum! {
         Broker => "broker",
         Cooperative => "cooperative",
         Company => "company",
+        VillageCollective => "village_collective",
     }
 }
 
@@ -270,6 +297,8 @@ crate::db_enum! {
         PaymentReceipt => "payment_receipt",
         OutboundOrder => "outbound_order",
         OutboundVoucher => "outbound_voucher",
+        AgencyPayment => "agency_payment",
+        AgencyPaymentDetail => "agency_payment_detail",
         InternalFlow => "internal_flow",
         Ledger => "ledger",
         DailyReport => "daily_report",
@@ -393,6 +422,12 @@ pub struct EnumSpec {
 
 /// 枚举落点登记表。新增枚举不登记 = 不参与校验，`tests` 里的数量断言会拦住。
 pub const ENUM_SPECS: &[EnumSpec] = &[
+    EnumSpec { rust: "MethodKind", values: MethodKind::VALUES, table: Some("payment_method_def"), column: "kind", ts: None, ts_strict: false },
+    EnumSpec { rust: "MethodTone", values: MethodTone::VALUES, table: Some("payment_method_def"), column: "tone", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("payment_method_def"), column: "is_system", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("payment_method_def"), column: "is_active", ts: None, ts_strict: false },
+    EnumSpec { rust: "AgencyStatus", values: AgencyStatus::VALUES, table: Some("agency_payment"), column: "status", ts: Some("AgencyStatus"), ts_strict: true },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("agency_payment_item"), column: "is_active", ts: None, ts_strict: false },
     EnumSpec { rust: "OrderStatus", values: OrderStatus::VALUES, table: Some("weigh_order"), column: "status", ts: Some("OrderStatus"), ts_strict: true },
     EnumSpec { rust: "Role", values: Role::VALUES, table: Some("user_account"), column: "role", ts: Some("Role"), ts_strict: true },
     EnumSpec { rust: "PartyType", values: PartyType::VALUES, table: Some("party"), column: "party_type", ts: Some("PartyType"), ts_strict: true },
@@ -411,7 +446,7 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "WarehouseKind", values: WarehouseKind::VALUES, table: Some("warehouse"), column: "kind", ts: None, ts_strict: false },
     EnumSpec { rust: "ContactKind", values: ContactKind::VALUES, table: Some("party_contact"), column: "kind", ts: None, ts_strict: false },
     EnumSpec { rust: "AttachmentBizType", values: AttachmentBizType::VALUES, table: Some("attachment"), column: "biz_type", ts: None, ts_strict: false },
-    EnumSpec { rust: "PaymentMethod", values: PaymentMethod::VALUES, table: Some("payment_record"), column: "method", ts: Some("PaymentMethod"), ts_strict: true },
+    // payment_record.method 自 0047 起是开放外键（见 §9.18），不再是闭集 CHECK，故不登记枚举。
     EnumSpec { rust: "PrintDocType", values: PrintDocType::VALUES, table: Some("print_log"), column: "doc_type", ts: None, ts_strict: false },
     EnumSpec { rust: "PrintChannel", values: PrintChannel::VALUES, table: Some("print_log"), column: "channel", ts: Some("PrintChannel"), ts_strict: true },
     EnumSpec { rust: "PrintResult", values: PrintResult::VALUES, table: Some("print_log"), column: "result", ts: None, ts_strict: false },

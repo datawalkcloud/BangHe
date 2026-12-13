@@ -56,7 +56,7 @@ fn new_party(conn: &Connection, name: &str, idc: &str) -> i64 {
             phone: None,
             address: None,
             bank_name: None,
-            bank_account: None,
+            bank_account: None, bank_account_name: None, default_agency_method_code: None,
             credit_limit_fen: None,
             default_warehouse_id: None,
             default_vehicle_no: None,
@@ -905,7 +905,7 @@ fn party_id_card_fingerprint_merges_and_blocks_duplicates() {
     save_party(
         &conn,
         &actor(1, "station_master"),
-        PartySaveInput { id: Some(a), name: None, party_type: None, id_card_no: None, phone: Some("13800000000".into()), address: None, bank_name: None, bank_account: None, credit_limit_fen: None, default_warehouse_id: None, default_vehicle_no: None, last_tare_01kg: None, remark: None, id_card_verified: Some(1), status: None, custom_values: None, operator_id: None },
+        PartySaveInput { id: Some(a), name: None, party_type: None, id_card_no: None, phone: Some("13800000000".into()), address: None, bank_name: None, bank_account: None, bank_account_name: None, default_agency_method_code: None, credit_limit_fen: None, default_warehouse_id: None, default_vehicle_no: None, last_tare_01kg: None, remark: None, id_card_verified: Some(1), status: None, custom_values: None, operator_id: None },
     )
     .unwrap();
     let p = get_party(&conn, a).unwrap().unwrap();
@@ -1281,7 +1281,7 @@ fn party_delete_is_soft_and_refuses_referenced_archives() {
 fn empty_party_input() -> PartySaveInput {
     PartySaveInput {
         id: None, name: None, party_type: None, id_card_no: None, phone: None, address: None, bank_name: None,
-        bank_account: None, credit_limit_fen: None, default_warehouse_id: None, default_vehicle_no: None,
+        bank_account: None, bank_account_name: None, default_agency_method_code: None, credit_limit_fen: None, default_warehouse_id: None, default_vehicle_no: None,
         last_tare_01kg: None, remark: None, id_card_verified: None, status: None, custom_values: None, operator_id: None,
     }
 }
@@ -2326,7 +2326,7 @@ fn new_party_without_id_card(conn: &Connection, name: &str, phone: &str) -> i64 
             phone: Some(phone.into()),
             address: None,
             bank_name: None,
-            bank_account: None,
+            bank_account: None, bank_account_name: None, default_agency_method_code: None,
             credit_limit_fen: None,
             default_warehouse_id: None,
             default_vehicle_no: None,

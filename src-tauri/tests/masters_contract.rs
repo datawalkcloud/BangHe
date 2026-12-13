@@ -1027,7 +1027,7 @@ fn cf(field_id: i64, value: &str) -> CustomFieldValue {
 fn empty_party_save() -> PartySaveInput {
     PartySaveInput {
         id: None, name: None, party_type: None, id_card_no: None, phone: None, address: None, bank_name: None,
-        bank_account: None, credit_limit_fen: None, default_warehouse_id: None, default_vehicle_no: None,
+        bank_account: None, bank_account_name: None, default_agency_method_code: None, credit_limit_fen: None, default_warehouse_id: None, default_vehicle_no: None,
         last_tare_01kg: None, remark: None, id_card_verified: None, status: None, custom_values: None, operator_id: None,
     }
 }

@@ -529,7 +529,7 @@ fn doc_section9_table_set_matches_database() {
         declared, actual,
         "§9 声明的表与实际库不一致（左=文档 右=实际）。schema_migration 已由执行器建，不参与比对"
     );
-    assert_eq!(declared.len(), 33, "§9 应当是 33 张表");
+    assert_eq!(declared.len(), 36, "§9 应当是 36 张表");
 }
 
 /// 剥掉部分索引写法带来的 `WHERE ...` 尾巴：`UNIQUE WHERE NOT NULL` 描述的是
@@ -2288,5 +2288,31 @@ fn store_build_updater_channel_is_single_switch() {
     assert!(
         !re(r"(?m)^\s*-\s*Smoke\s*$").is_match(&yml) || yml.contains("vars.MSSTORE_SMOKE"),
         "release.yml 的冒烟开关必须走 vars.MSSTORE_SMOKE，别改回按身份变量是否配齐来门控上传"
+    );
+}
+
+#[test]
+fn migration_0047_keeps_farmer_references_and_print_history() {
+    let idx = MIGRATIONS
+        .iter()
+        .position(|m| m.name == "0047_agency_payment.sql")
+        .unwrap();
+    let mut c = in_memory_migrated("before", &MIGRATIONS[..idx]).unwrap();
+    c.execute_batch("INSERT INTO party(id,name,party_type,phone_enc,bank_account_enc,created_at,created_by)
+        VALUES(911,'老档案','farmer','12345678901','000123','2026-01-01',1);
+        INSERT INTO party_contact(party_id,kind,value_enc,created_at) VALUES(911,'bank','000123','2026-01-01');
+        INSERT INTO settlement(settle_no,station_id,party_id,business_date,period_from,period_to,order_count,
+        total_net_01kg,total_deduct_01kg,total_settle_01kg,total_goods_fen,payable_fen,paid_fen,payment_status,settled_at,settler_id)
+        VALUES('JS-old',1,911,'2026-01-01','2026-01-01','2026-01-01',1,100,0,100,100,100,0,'unpaid','2026-01-01',1);
+        INSERT INTO print_log(id,doc_type,doc_id,doc_no,paper,printer_name,channel,result,printed_at,operator_id)
+        VALUES(77,'settlement_voucher',1,'JS-old','A4','test','preview','success','2026-01-01',1);").unwrap();
+    migrate::apply_with(&mut c, "after", None, None, &MIGRATIONS[..=idx]).unwrap();
+    let count:i64=c.query_row("SELECT COUNT(*) FROM party p JOIN party_contact pc ON pc.party_id=p.id JOIN settlement s ON s.party_id=p.id
+        JOIN print_log l ON l.doc_no=s.settle_no WHERE p.id=911 AND pc.value_enc=p.bank_account_enc AND l.id=77
+        AND s.agency_method_code IS NULL AND p.default_agency_method_code IS NULL",[],|r|r.get(0)).unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(
+        c.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0)).unwrap(),
+        1
     );
 }

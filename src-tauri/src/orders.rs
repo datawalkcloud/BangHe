@@ -214,7 +214,7 @@ pub(crate) fn next_no(conn: &Connection, doc: &str) -> Result<String, String> {
 /// 它们也**保留字母前缀**（`YP` / `LY`）：这两枚号从来不上扫码枪——贴在样袋与留样瓶上给人
 /// 肉眼认，`YP`/`LY` 正是"这是样袋还是留样瓶"最快的字，去掉反而要在号旁边另印一栏说明。
 /// 上面那段"字母会被输入法吞掉"的账，只有会被扫的号才欠。
-fn next_no_daily(conn: &Connection, doc: &str) -> Result<String, String> {
+pub(crate) fn next_no_daily(conn: &Connection, doc: &str) -> Result<String, String> {
     let prefix = setting_str(conn, &format!("doc_no_prefix_{doc}"), doc);
     next_no_in_period(conn, doc, &Local::now().format("%Y%m%d").to_string(), &prefix)
 }
@@ -353,6 +353,8 @@ pub struct WeighOrder {
     pub status: String,
     pub party_id: i64,
     pub party_name: String,
+    /// 该磅单所属代收主体名（未结算取农户默认代收方式的主体，已结算取结算单收款人）。NULL=直付。
+    pub agency_payee_name: Option<String>,
     pub party_type: String,
     pub id_card_no: String,
     /// 收购品种：制单可空（06 §4.0 两刷一条流），结算与录化验前必填（0017）
@@ -497,6 +499,9 @@ pub struct Party {
     pub address: String,
     pub bank_name: Option<String>,
     pub bank_account: Option<String>,
+    /// 默认代收方式的稳定码（§9.x payment_method_def.code，kind='agency'）；NULL=无，直付本人。
+    pub default_agency_method_code: Option<String>,
+    pub bank_account_name: Option<String>,
     pub credit_limit_fen: i64,
     pub default_warehouse_id: Option<i64>,
     pub default_slot_id: Option<i64>,
@@ -602,6 +607,9 @@ pub struct Settlement {
     pub payment_status: String,
     pub main_method: Option<String>,
     pub payee_name: String,
+    /// 本单归属的代收方式稳定码（§9.x）；NULL=直付
+    pub agency_method_code: Option<String>,
+    pub agency_no: Option<String>,
     pub signed_by_party: i64,
     pub status: String,
     pub settled_at: String,
@@ -652,7 +660,12 @@ pub(crate) const ORDER_SELECT: &str = "SELECT o.id, o.order_no, o.business_date,
          o.registered_by, o.registered_at, o.gross_at, o.tare_at, o.qc_at, o.settled_at, o.paid_at, o.voided_at, o.void_reason,
          o.weigher_id, o.inspector_id, o.keeper_id, o.remark, o.created_at, o.updated_at,
          o.card_no,
-         v.category
+         v.category,
+          CASE WHEN o.settled_at IS NULL THEN
+             (SELECT vp.name FROM payment_method_def m JOIN party vp ON vp.id=m.through_party_id
+                WHERE m.code=p.default_agency_method_code AND m.kind='agency')
+          ELSE (SELECT s.payee_name FROM settlement_order so JOIN settlement s ON s.id=so.settlement_id
+                WHERE so.order_id=o.id AND s.agency_method_code IS NOT NULL AND s.status='normal') END
   FROM weigh_order o
   JOIN party p ON p.id = o.party_id
   LEFT JOIN grain_variety v ON v.id = o.variety_id
@@ -724,6 +737,7 @@ pub(crate) fn map_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WeighOrde
         // 末列追加：ORDER_SELECT 的新列一律排在最后，不重排上面这串下标
         card_no: r.get(60)?,
         variety_category: r.get(61)?,
+        agency_payee_name: r.get(62)?,
         records: None,
         photos: None,
         prints: None,
@@ -913,14 +927,15 @@ fn load_settlement_of(conn: &Connection, order_id: i64) -> Result<Option<Settlem
 }
 
 pub(crate) fn load_settlement_by_id(conn: &Connection, id: i64) -> Result<Option<Settlement>, String> {
-    type SettleHead = (i64, String, i64, String, String, String, String, i64, i64, i64, i64, i64, i64, i64, i64, i64, String, Option<String>, String, i64, String, String, i64, Option<String>);
+    type SettleHead = (i64, String, i64, String, String, String, String, i64, i64, i64, i64, i64, i64, i64, i64, i64, String, Option<String>, String, i64, String, String, i64, Option<String>, Option<String>, Option<String>);
     let head: Option<SettleHead> = conn
         .query_row(
             "SELECT s.id, s.settle_no, s.party_id, p.name, s.business_date, s.period_from, s.period_to,
                     s.order_count, s.total_net_01kg, s.total_deduct_01kg, s.total_settle_01kg,
                     s.total_goods_fen, s.total_deduction_fen, s.total_advance_fen,
                     s.payable_fen, s.paid_fen, s.payment_status, s.main_method,
-                    COALESCE(s.payee_name, p.name), s.signed_by_party, s.status, s.settled_at, s.settler_id, s.remark
+                    COALESCE(s.payee_name, p.name), s.signed_by_party, s.status, s.settled_at, s.settler_id, s.remark, s.agency_method_code,
+                    (SELECT a.agency_no FROM agency_payment_item i JOIN agency_payment a ON a.id=i.agency_payment_id WHERE i.settlement_id=s.id AND i.is_active=1)
              FROM settlement s JOIN party p ON p.id = s.party_id WHERE s.id = ?1",
             params![id],
             |r| {
@@ -929,7 +944,7 @@ pub(crate) fn load_settlement_by_id(conn: &Connection, id: i64) -> Result<Option
                     r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?,
                     r.get(11)?, r.get(12)?, r.get(13)?,
                     r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?,
-                    r.get(18)?, r.get(19)?, r.get(20)?, r.get(21)?, r.get(22)?, r.get(23)?,
+                    r.get(18)?, r.get(19)?, r.get(20)?, r.get(21)?, r.get(22)?, r.get(23)?, r.get(24)?, r.get(25)?,
                 ))
             },
         )
@@ -977,6 +992,8 @@ pub(crate) fn load_settlement_by_id(conn: &Connection, id: i64) -> Result<Option
         payment_status: head.16,
         main_method: head.17,
         payee_name: head.18,
+        agency_method_code: head.24,
+        agency_no: head.25,
         signed_by_party: head.19,
         status: head.20,
         settled_at: head.21,
@@ -1202,8 +1219,8 @@ pub(crate) const PARTY_SELECT: &str = "SELECT id, COALESCE(code, ''), name, part
          COALESCE(CAST(phone_enc AS TEXT), ''), COALESCE(address, ''),
          bank_name, CAST(bank_account_enc AS TEXT), credit_limit_fen,
          default_warehouse_id, NULL, default_vehicle_no, last_tare_01kg, remark, status, created_at,
-         photo_attachment_id
-  FROM party";
+         photo_attachment_id, default_agency_method_code, bank_account_name
+   FROM party";
 
 pub(crate) fn map_party_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Party> {
     Ok(Party {
@@ -1226,6 +1243,8 @@ pub(crate) fn map_party_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Party> {
         status: r.get(16)?,
         created_at: r.get(17)?,
         photo_attachment_id: r.get(18)?,
+        default_agency_method_code: r.get(19)?,
+        bank_account_name: r.get(20)?,
         custom_fields: Vec::new(),
     })
 }
@@ -1366,6 +1385,10 @@ pub struct PartySaveInput {
     pub address: Option<String>,
     pub bank_name: Option<String>,
     pub bank_account: Option<String>,
+    /// 默认代收方式稳定码；Some("")=清除，Some(code)=设为该 agency 方式，None=不动
+    #[serde(default)]
+    pub default_agency_method_code: Option<String>,
+    pub bank_account_name: Option<String>,
     #[serde(default)]
     pub credit_limit_fen: Option<i64>,
     pub default_warehouse_id: Option<i64>,
@@ -1387,7 +1410,15 @@ pub struct PartySaveInput {
     pub operator_id: Option<i64>,
 }
 
-const PARTY_TYPES: &[&str] = &["farmer", "large_grower", "broker", "cooperative", "company"];
+/// 该主体是否仍被代收引用：被某条启用的代收方式绑定，或挂在未付结算单上。停用/删除/换身份前拦下。
+fn check_agency_links(conn:&Connection,id:i64)->Result<(),String>{
+    let used:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM payment_method_def WHERE through_party_id=?1 AND is_active=1)
+        OR EXISTS(SELECT 1 FROM settlement s JOIN payment_method_def m ON m.code=s.agency_method_code WHERE m.through_party_id=?1 AND s.status='normal' AND s.payment_status<>'paid')",[id],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if used {return Err("该主体仍被代收方式或未付结算单引用，不能停用、删除或更换身份".into());}
+    Ok(())
+}
+
+const PARTY_TYPES: &[&str] = &["farmer", "large_grower", "broker", "cooperative", "company", "village_collective"];
 
 fn id_card_fp(no: &str) -> Option<String> {
     let no = no.trim();
@@ -1436,6 +1467,21 @@ fn phone_holder(conn: &Connection, phone: &str, except_id: Option<i64>) -> Resul
 
 pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput) -> Result<Party, String> {
     let ptype = input.party_type.clone();
+    if let Some(code) = &input.default_agency_method_code {
+        let code = code.trim();
+        if !code.is_empty() {
+            // 空串＝清除默认代收；非空必须是启用中的 agency 方式（直付方式不能当默认代收）
+            let ok: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM payment_method_def WHERE code=?1 AND kind='agency' AND is_active=1)",
+                [code], |r| r.get::<_, bool>(0)).map_err(|e| e.to_string())?;
+            if !ok {
+                return Err("请选择启用中的代收方式".into());
+            }
+        }
+    }
+    if let Some(id) = input.id {
+        check_agency_links(conn, id)?;
+    }
     if let Some(t) = &ptype {
         if !PARTY_TYPES.contains(&t.as_str()) {
             return Err(format!("售粮人类型「{t}」不在值域内"));
@@ -1503,6 +1549,13 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
             }
             if let Some(v) = input.address.as_deref() {
                 push!("address", v.trim().to_string())
+            }
+            if let Some(code) = input.default_agency_method_code.as_ref() {
+                let code = code.trim();
+                push!("default_agency_method_code", if code.is_empty() { None } else { Some(code.to_string()) });
+            }
+            if let Some(holder) = &input.bank_account_name {
+                push!("bank_account_name", holder.trim().to_string());
             }
             if let Some(v) = input.bank_name.as_deref() {
                 push!("bank_name", if v.trim().is_empty() { None } else { Some(v.trim().to_string()) })
@@ -1583,8 +1636,8 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
                 "INSERT INTO party (name, party_type, id_card_no_enc, id_card_no_fp, id_card_verified,
                         phone_enc, address, bank_name, bank_account_enc, credit_limit_fen,
                         default_warehouse_id, default_vehicle_no, last_tare_01kg, remark,
-                        status, created_at, created_by)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'active', ?15, ?16)",
+                        status, created_at, created_by, default_agency_method_code, bank_account_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 'active', ?15, ?16, ?17, ?18)",
                 // 只填电话的档案：证号列存 NULL，别落一个空串——那会让「没证号」与「证号是空」
                 // 在库里长得一样，检索与反查都分不清；没证号也谈不上核验，标记一律 0。
                 params![
@@ -1596,6 +1649,8 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
                     input.bank_name, input.bank_account, input.credit_limit_fen.unwrap_or(0),
                     input.default_warehouse_id, input.default_vehicle_no, input.last_tare_01kg, input.remark,
                     now_iso(), actor.id,
+                    input.default_agency_method_code.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    input.bank_account_name,
                 ],
             )
             .map_err(|e| format!("建档失败：{e}"))?;
@@ -1728,6 +1783,7 @@ pub fn delete_party(conn: &Connection, actor: &AuthProfile, input: PartyDeleteIn
         conn.query_row(sql, params![party.id], |r| r.get(0))
             .map_err(|e| format!("检查档案引用失败：{e}"))
     };
+    check_agency_links(conn,party.id)?;
     let in_order = refs("SELECT COUNT(*) FROM weigh_order WHERE party_id = ?1")?;
     let in_outbound = refs("SELECT COUNT(*) FROM outbound_order WHERE party_id = ?1")?;
     let in_settle = refs("SELECT COUNT(*) FROM settlement WHERE party_id = ?1")?;
@@ -2823,7 +2879,15 @@ pub struct SettleInput {
     pub grade: Option<String>,
 }
 
-pub(crate) const METHODS: &[&str] = &["cash", "bank", "wechat", "alipay", "transfer", "credit_writeoff"];
+/// 付款方式值域校验：跟着注册表 `payment_method_def` 走（不再是硬编码枚举）。
+/// 结算当场付款要求该码存在且启用；代收方式（kind='agency'）不参与当场付款，
+/// 由「整批登记」那条路走，故这里只放行 direct 渠道。
+pub(crate) fn method_channel_ok(conn: &Connection, code: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM payment_method_def WHERE code=?1 AND is_active=1 AND kind='direct')",
+        params![code], |r| r.get::<_, bool>(0),
+    ).map_err(|e| format!("校验付款方式失败：{e}"))
+}
 
 /// 03 §3.1 规则 3 的唯一同构：0.1kg × 分/吨 ÷ 10000 = 分，四舍五入只在最终金额处发生。
 fn amount_fen(settle_01kg: i64, price_fen_per_ton: i64) -> i64 {
@@ -2835,7 +2899,7 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
     // 值域跟着 `pay_now` 卡：挂账那一支根本没掏钱，前端传上来的就是空串（那个下拉是禁用的），
     // 而这一列在挂账时写的是 NULL——拿一个不会落库的空串把整单挡回去，是把界面的"没选"
     // 当成了数据的"填错"。真掏钱那一刻的空串仍然照旧拒绝（前端也另有一道同样的闸）。
-    if input.pay_now && !METHODS.contains(&input.payment_method.as_str()) {
+    if input.pay_now && !method_channel_ok(conn, &input.payment_method)? {
         return Err(format!("付款方式「{}」不在值域内", input.payment_method));
     }
     if input.price_fen_per_ton <= 0 {
@@ -2939,6 +3003,15 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
 
     // 当场实付：不带 `paid_amount_fen` 的老 payload ＝按应付全额付清，行为一字不变；
     // 填小了即部分付款，差额留在结算单上进挂账台账。零元单（扣款把货款抵完）没钱可付，当场即清。
+    // 代收：农户档案挂的默认代收方式（kind='agency'），解析出代收主体 id+名。挂账/当场结清互斥。
+    let agency: Option<(String, i64, String)> = conn.query_row(
+        "SELECT m.code, vp.id, vp.name FROM party p
+         JOIN payment_method_def m ON m.code = p.default_agency_method_code
+         JOIN party vp ON vp.id = m.through_party_id
+         WHERE p.id=?1 AND m.kind='agency' AND m.is_active=1",
+        [party_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    ).optional().map_err(|e|e.to_string())?;
+    if agency.is_some() && input.pay_now { return Err("代收结算不能当场付款，请从代付批次整批登记付款".into()); }
     let paid = if !input.pay_now || payable == 0 {
         0
     } else {
@@ -2959,7 +3032,9 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
     };
     // 三档口径与 `settlements::record_payment` 完全一致：没勾当场＝unpaid，勾了没付够＝partial，付够＝paid。
     // 部分付款时磅单 `paid_at` 仍留 NULL——那一列记的是"钱付清的时刻"，没付清就不许落时间。
-    let pay_status = if !input.pay_now {
+    let pay_status = if agency.is_some() && payable == 0 {
+        "paid"
+    } else if !input.pay_now {
         "unpaid"
     } else if paid >= payable {
         "paid"
@@ -3007,18 +3082,18 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
         "INSERT INTO settlement (settle_no, station_id, party_id, business_date, period_from, period_to,
                 order_count, total_net_01kg, total_deduct_01kg, total_settle_01kg, total_goods_fen,
                 total_deduction_fen, total_advance_fen, payable_fen, paid_fen, payment_status, main_method,
-                payee_name, signed_by_party, status, settled_at, settler_id, remark, created_at, created_by)
+                payee_name, signed_by_party, status, settled_at, settler_id, remark, created_at, created_by, agency_method_code)
          VALUES (?1, (SELECT id FROM station WHERE is_active = 1 ORDER BY id LIMIT 1), ?2, ?3, ?3, ?3,
-                1, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?13, ?14, 'normal', ?15, ?16, '工作台当场结算', ?15, ?16)",
+                1, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?13, ?14, 'normal', ?15, ?16, '工作台结算', ?15, ?16, ?17)",
         params![
             settle_no, party_id, business_date,
             net, deduct, settle_weight, goods, input.deduction_fee_fen,
             payable, paid,
             pay_status,
             if input.pay_now { Some(input.payment_method.as_str()) } else { None },
-            party_name,
+            agency.as_ref().map(|v| &v.2).unwrap_or(&party_name),
             if input.party_signed.unwrap_or(false) { 1 } else { 0 },
-            now, actor.id,
+            now, actor.id, agency.as_ref().map(|v| v.0.clone()),
         ],
     )
     .map_err(|e| format!("生成结算单失败：{e}"))?;
@@ -3260,6 +3335,8 @@ pub fn log_print(conn: &Connection, actor: &AuthProfile, input: PrintLogInput) -
         "settlement_voucher" => conn
             .query_row("SELECT id FROM settlement WHERE settle_no = ?1", params![input.doc_no], |r| r.get(0))
             .unwrap_or(0),
+        "agency_payment" | "agency_payment_detail" => conn
+            .query_row("SELECT id FROM agency_payment WHERE agency_no=?1",params![input.doc_no], |r|r.get(0)).map_err(|e|e.to_string())?,
         "payment_receipt" => conn
             .query_row("SELECT id FROM payment_record WHERE pay_no = ?1", params![input.doc_no], |r| r.get(0))
             .unwrap_or(0),
@@ -3268,12 +3345,15 @@ pub fn log_print(conn: &Connection, actor: &AuthProfile, input: PrintLogInput) -
             .unwrap_or(0),
         _ => 0, // ledger / daily_report / internal_flow：无单级主键，doc_no 即快照
     };
+    let reprint = input.is_reprint || (input.doc_type.starts_with("agency_payment") && conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM print_log WHERE doc_type=?1 AND doc_id=?2 AND result='success')",
+        params![input.doc_type,doc_id],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?);
     conn.execute(
         "INSERT INTO print_log (doc_type, doc_id, doc_no, copies, paper, printer_name, channel, is_reprint, result, printed_at, operator_id)
          VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, 'success', ?8, ?9)",
         params![
             input.doc_type, doc_id, input.doc_no, input.paper, input.printer_name, input.channel,
-            if input.is_reprint { 1 } else { 0 },
+            if reprint { 1 } else { 0 },
             now_iso(), actor.id,
         ],
     )
@@ -3595,6 +3675,7 @@ pub fn void_order(conn: &Connection, actor: &AuthProfile, input: VoidOrderInput)
         .optional()
         .map_err(|e| format!("读取磅单失败：{e}"))?;
     let Some(order) = order else { return Ok(None) };
+    crate::agency::ensure_unlocked(conn,order.id)?;
     // 名下那张结算单先读出来：作废要把它一起撤，读晚了状态已经被改成 voided 就找不回口径了。
     let linked: Option<(i64, String, i64, i64, String)> = conn
         .query_row(
@@ -4008,6 +4089,7 @@ pub fn set_price(conn: &Connection, actor: &AuthProfile, input: PriceAdjustInput
     // （写命令外层有事务兜底，但把校验放在写库之前，直接调用 `set_price` 的路径也不会留下脏数据）。
     // 结算重量与扣款不变，只按新单价重算货款，应付 = 货款 − 扣款（与 `settle` 同一式）。未付款⇒已付恒 0。
     let reprice = if post_settle_editable {
+        crate::agency::ensure_unlocked(conn,order.id)?;
         let settle_weight = order
             .settlement_weight_01kg
             .ok_or_else(|| "本单缺少结算重量，无法重算货款".to_string())?;

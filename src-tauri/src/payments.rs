@@ -45,18 +45,8 @@ pub use crate::settlements::PaymentRecord;
 /// 两页用同一把尺子，前端才不用为付款流水再记一个数。
 const MAX_PAYMENT_ROWS: i64 = 2000;
 
-/// 渠道码 →（中文渠道名，固定配色）。
-/// 第二列**逐字抄** `src/lib/constants.ts` 的 `PAYMENT_METHOD`（两边不一致就是新的口径坑），
-/// 第三列只允许 `Tone` 的五个合法值之一：现金是"当场收钱"（success）、银行/微信/一卡通是
-/// 常规电汇（info）、支付宝是第三方渠道要盯一眼（warning）、挂账核销不是现金流入（neutral）。
-const CHANNELS: [(&str, &str, &str); 6] = [
-    ("cash", "现金", "success"),
-    ("bank", "银行转账", "info"),
-    ("wechat", "微信", "info"),
-    ("alipay", "支付宝", "warning"),
-    ("transfer", "社保卡/一卡通", "info"),
-    ("credit_writeoff", "挂账核销", "neutral"),
-];
+/// 渠道码 → 中文名/配色 自 0047 起改由注册表 `payment_method_def` 提供（见 method_dist 的 JOIN），
+/// 不再在本文件硬编码 `CHANNELS`，自定义方式也能正确显示。
 
 /// 流水表本体只挂外键，单号与收款人都得 JOIN 出来（与 `settlements::settlement_detail` 同句）。
 /// 挂结算单的取 `settlement.party_id`，只挂磅单的（§9.18 允许不合并直接付款）回退
@@ -66,7 +56,7 @@ const PAYMENT_SELECT: &str = "SELECT pr.id, pr.pay_no, pr.settlement_id, s.settl
        COALESCE(s.party_id, o.party_id, 0), COALESCE(p.name, ''),
        pr.amount_fen, pr.method, pr.trade_no,
        COALESCE(pr.payee_name, s.payee_name, p.name, ''), pr.paid_at, pr.operator_id,
-       pr.voucher_no, pr.reversed, pr.remark
+       pr.voucher_no, pr.reversed, pr.remark, pr.batch_no
 FROM payment_record pr
 LEFT JOIN settlement s ON s.id = pr.settlement_id
 LEFT JOIN weigh_order o ON o.id = pr.order_id
@@ -91,16 +81,17 @@ fn map_payment_row(r: &Row<'_>) -> rusqlite::Result<PaymentRecord> {
         voucher_no: r.get(14)?,
         reversed: r.get(15)?,
         remark: r.get(16)?,
+        batch_no: r.get(17)?,
     })
 }
 
-/// 一片渠道分布（与 mock.paymentMethodDist 的 `{ label, fen, tone }` 逐字同形）。
-/// `tone` 用 `&'static str` 而不是 String：取值被 `CHANNELS` 关死，写不出 `Tone` 之外的配色。
+/// 一片渠道分布（与 mock.paymentMethodDist 的 `{ label, fen, tone }` 同形）。
+/// `label`/`tone` 取自注册表 `payment_method_def`（自定义方式也能显示），表外脏码回退原码+neutral。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MethodSlice {
     pub label: String,
     pub fen: i64,
-    pub tone: &'static str,
+    pub tone: String,
 }
 
 // --------------------------------------------------------------------- 纯库操作
@@ -166,19 +157,16 @@ pub fn method_dist(conn: &Connection, from: &str, to: &str) -> Result<Vec<Method
     let (mut conds, args) = date_conds(from, to)?;
     conds.insert(0, "pr.reversed = 0".to_string());
     let sql = format!(
-        "SELECT pr.method, SUM(pr.amount_fen) FROM payment_record pr WHERE {} GROUP BY pr.method ORDER BY SUM(pr.amount_fen) DESC, pr.method ASC",
+        "SELECT COALESCE(m.name, pr.method), SUM(pr.amount_fen), COALESCE(m.tone, 'neutral')
+         FROM payment_record pr LEFT JOIN payment_method_def m ON m.code = pr.method
+         WHERE {} GROUP BY pr.method ORDER BY SUM(pr.amount_fen) DESC, pr.method ASC",
         conds.join(" AND ")
     );
-    let rows: Vec<(String, i64)> = open_and_collect(conn, &sql, &args, |r| Ok((r.get(0)?, r.get(1)?)), "读取付款方式分布")?;
+    let rows: Vec<(String, i64, String)> =
+        open_and_collect(conn, &sql, &args, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)), "读取付款方式分布")?;
     Ok(rows
         .into_iter()
-        .map(|(method, fen)| {
-            // 表外的渠道码（CHECK 挡住正常写入，只防历史脏数据）：叫法照 mock 回退原码，配色回退 neutral
-            match CHANNELS.iter().find(|(code, _, _)| *code == method.as_str()) {
-                Some((_, label, tone)) => MethodSlice { label: (*label).to_string(), fen, tone: *tone },
-                None => MethodSlice { label: method, fen, tone: "neutral" },
-            }
-        })
+        .map(|(label, fen, tone)| MethodSlice { label, fen, tone })
         .collect())
 }
 

@@ -51,7 +51,7 @@ fn new_party(conn: &Connection, name: &str, idc: &str) -> i64 {
             phone: None,
             address: None,
             bank_name: None,
-            bank_account: None,
+            bank_account: None, bank_account_name: None, default_agency_method_code: None,
             credit_limit_fen: None,
             default_warehouse_id: None,
             default_vehicle_no: None,
@@ -492,4 +492,101 @@ fn pay_batch_rejects_stale_resubmit_overpay_and_dup_lines() {
     // 非现金缺流水号在入口就拦，不碰库
     let e = batch(&conn, vec![(&t1, 1)], "wechat", None).unwrap_err();
     assert!(e.contains("流水号"), "{e}");
+}
+
+#[test]
+fn village_batch_trace_and_rollback() {
+    use banghe_lib::agency::{change, create, detail, list};
+    use banghe_lib::payment_methods::save as save_method;
+    let c = db();
+    ensure_users(&c);
+    let cash = actor(4, "cashier");
+    // 代收主体（村集体档案）
+    let village=save_party(&c,&actor(1,"station_master"),serde_json::from_value(serde_json::json!({
+        "name":"三桥村","party_type":"village_collective","bank_name":"银行","bank_account":"0098765432","phone":"13800000099"
+    })).unwrap()).unwrap().id;
+    // 一条「代收」支付方式，绑定该村集体，带收款账户
+    let method = save_method(&c,&actor(1,"station_master"),serde_json::from_value(serde_json::json!({
+        "code":"xinqiao_agency","name":"三桥村代收","kind":"agency","through_party_id":village,"bank_name":"银行","account":"0098765432"
+    })).unwrap()).unwrap().code;
+    let a = new_party(&c, "甲", "341204199301272012");
+    let b = new_party(&c, "乙", "341204199301272013");
+    for pid in [a, b] {
+        let p=save_party(&c,&actor(1,"station_master"),serde_json::from_value(serde_json::json!({
+            "id":pid,"party_type":"farmer","default_agency_method_code":"xinqiao_agency","bank_name":"支行","bank_account":"00012345678912345678"
+        })).unwrap()).unwrap();
+        assert_eq!(p.default_agency_method_code.as_deref(), Some("xinqiao_agency"));
+    }
+    let no = settle_credit(&c, a, wheat(&c));
+    settle_credit(&c, b, wheat(&c));
+    settle_credit(&c, a, wheat(&c));
+    let pool = list(&c).unwrap();
+    let lines: Vec<_> = pool
+        .candidates
+        .iter()
+        .map(|x| (x.item.settlement_id, x.item.amount_fen))
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert!(pay(&c, &no, 1, "cash", None).is_err());
+    assert!(create(&c, &cash, "别的代收方式".to_string(), lines.clone()).is_err());
+    let first = create(&c, &cash, method.clone(), lines.clone()).unwrap();
+    assert!(create(&c, &cash, method.clone(), lines.clone()).is_err());
+    assert!(list(&c).unwrap().candidates.is_empty());
+    change(&c, &cash, first.head.id, "cancel", "重新归集").unwrap();
+    let batch = create(&c, &cash, method.clone(), lines.clone()).unwrap();
+    let id = batch.head.id;
+    assert_eq!(batch.head.total_fen, 7200000);
+    let order_no = settlement_detail(&c, &no).unwrap().unwrap().orders[0].order_no.clone();
+    let input = serde_json::from_value(serde_json::json!({"order_no":order_no,"reason":"已入代付批次的票据"})).unwrap();
+    assert!(banghe_lib::orders::void_order(&c, &cash, input)
+        .unwrap_err()
+        .contains("代收付批次"));
+    let price = serde_json::from_value(serde_json::json!({"order_no":order_no,"price_fen_per_ton":260000})).unwrap();
+    assert!(banghe_lib::orders::set_price(&c, &actor(1, "station_master"), price)
+        .unwrap_err()
+        .contains("代收付批次"));
+    assert!(batch.head.agency_no.starts_with("DF"));
+    assert!(batch.items[0].account.starts_with("****"));
+    c.execute(
+        "UPDATE party SET bank_account_enc='changed', default_agency_method_code=NULL WHERE id=?1",
+        [a],
+    )
+    .unwrap();
+    assert_eq!(detail(&c, id, true).unwrap().items[0].account, "00012345678912345678");
+    c.execute("UPDATE settlement SET status='revoked' WHERE id=?1", [lines[2].0])
+        .unwrap();
+    {
+        let tx = c.unchecked_transaction().unwrap();
+        assert!(change(&tx, &cash, id, "pay", "BANK-123").is_err());
+    }
+    assert_eq!(
+        c.query_row("SELECT COUNT(*) FROM payment_record", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    c.execute("UPDATE settlement SET status='normal' WHERE id=?1", [lines[2].0])
+        .unwrap();
+    let d = change(&c, &cash, id, "pay", "BANK-123").unwrap();
+    assert_eq!(d.head.status, "paid");
+    assert!(change(&c, &cash, id, "pay", "BANK-123").is_err());
+    let s = settlement_detail(&c, &no).unwrap().unwrap().settlement;
+    assert_eq!(s.agency_no.as_deref(), Some(batch.head.agency_no.as_str()));
+    assert_eq!(s.payment_status, "paid");
+    assert_eq!(
+        c.query_row(
+            "SELECT SUM(amount_fen) FROM payment_record WHERE batch_no=?1 AND reversed=0",
+            [&batch.head.agency_no],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        7200000
+    );
+    change(&c, &cash, id, "reverse", "全额退回").unwrap();
+    assert_eq!(list(&c).unwrap().candidates.len(), 3);
+    assert_eq!(
+        c.query_row("SELECT COUNT(*) FROM payment_record WHERE reversed=0", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }

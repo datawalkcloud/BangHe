@@ -61,7 +61,7 @@ fn party(conn: &Connection, name: &str, idc: &str, phone: Option<&str>) -> i64 {
             phone: phone.map(str::to_string),
             address: None,
             bank_name: None,
-            bank_account: None,
+            bank_account: None, bank_account_name: None, default_agency_method_code: None,
             credit_limit_fen: None,
             default_warehouse_id: None,
             default_vehicle_no: None,

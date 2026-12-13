@@ -58,7 +58,7 @@ fn new_party(conn: &Connection, name: &str, idc: &str) -> i64 {
             phone: None,
             address: None,
             bank_name: None,
-            bank_account: None,
+            bank_account: None, bank_account_name: None, default_agency_method_code: None,
             credit_limit_fen: None,
             default_warehouse_id: None,
             default_vehicle_no: None,
@@ -245,7 +245,7 @@ fn list_reads_back_what_the_write_paths_produced() {
     // serde_json 的键按字典序出，所以比的是字段名集合（顺序对 TS 消费方无意义）
     let mut want = vec![
         "id", "pay_no", "settlement_id", "settle_no", "order_id", "order_no", "party_id", "party_name", "amount_fen", "method", "trade_no", "payee_name",
-        "paid_at", "operator_id", "voucher_no", "reversed", "remark",
+        "paid_at", "operator_id", "voucher_no", "reversed", "remark", "batch_no",
     ];
     want.sort();
     assert_eq!(keys, want, "字段名与 src/mock/types.ts 的 PaymentRecord 逐字一致");
@@ -341,14 +341,14 @@ fn dist_tone_follows_channel_not_rank_and_is_repeatable() {
     let wide = method_dist(&conn, "2024-11-01", "2024-11-30").unwrap();
     assert_eq!(wide, narrow, "上限换月但数据没变 ⇒ 结果一字不差");
     assert_eq!(narrow.len(), 3);
-    let tone_of = |label: &str| narrow.iter().find(|d| d.label == label).map(|d| d.tone);
+    let tone_of = |label: &str| narrow.iter().find(|d| d.label == label).map(|d| d.tone.as_str());
     assert_eq!(tone_of("支付宝"), Some("warning"));
     assert_eq!(tone_of("现金"), Some("success"));
     assert_eq!(tone_of("挂账核销"), Some("neutral"));
     assert_eq!(narrow.iter().map(|d| d.fen).collect::<Vec<_>>(), vec![90_000, 20_000, 10_000], "金额倒序");
     assert_eq!(method_dist(&conn, "", "2024-11-30").unwrap(), narrow, "同一份数据两次调用一致");
     for d in &narrow {
-        assert!(matches!(d.tone, "neutral" | "info" | "success" | "warning" | "danger"), "Tone 取值非法：{}", d.tone);
+        assert!(matches!(d.tone.as_str(), "neutral" | "info" | "success" | "warning" | "danger"), "Tone 取值非法：{}", d.tone);
     }
     assert_eq!(narrow.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(), vec!["支付宝", "挂账核销", "现金"]);
 }

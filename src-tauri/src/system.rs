@@ -261,7 +261,7 @@ fn audit_row(
     .map_err(|e| format!("{action} 的审计写入失败：{e}"))
 }
 
-fn try_audit(
+pub(crate) fn try_audit(
     conn: &Connection,
     actor: &AuthProfile,
     action: &str,

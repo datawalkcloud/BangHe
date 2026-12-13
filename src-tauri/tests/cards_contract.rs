@@ -33,7 +33,7 @@ fn new_party(conn: &Connection, name: &str, idc: &str) -> i64 {
         &actor(1, "station_master"),
         PartySaveInput {
             id: None, name: Some(name.into()), party_type: Some("farmer".into()), id_card_no: Some(idc.into()),
-            phone: None, address: None, bank_name: None, bank_account: None, credit_limit_fen: None,
+            phone: None, address: None, bank_name: None, bank_account: None, bank_account_name: None, default_agency_method_code: None, credit_limit_fen: None,
             default_warehouse_id: None, default_vehicle_no: None, last_tare_01kg: None, remark: None,
             id_card_verified: None, status: None, custom_values: None, operator_id: None,
         },

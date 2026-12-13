@@ -83,7 +83,8 @@ const SETTLE_HEAD_SQL: &str = "SELECT s.id, s.settle_no, s.party_id, p.name, s.b
        s.order_count, s.total_net_01kg, s.total_deduct_01kg, s.total_settle_01kg,
        s.total_goods_fen, s.total_deduction_fen, s.total_advance_fen,
        s.payable_fen, s.paid_fen, s.payment_status, s.main_method,
-       COALESCE(s.payee_name, p.name), s.signed_by_party, s.status, s.settled_at, s.settler_id, s.remark
+        COALESCE(s.payee_name, p.name), s.signed_by_party, s.status, s.settled_at, s.settler_id, s.remark, s.agency_method_code,
+       (SELECT a.agency_no FROM agency_payment_item i JOIN agency_payment a ON a.id=i.agency_payment_id WHERE i.settlement_id=s.id AND i.is_active=1)
 FROM settlement s JOIN party p ON p.id = s.party_id";
 
 fn pool_of(app: &AppHandle) -> Result<Pool, String> {
@@ -231,6 +232,8 @@ pub struct Settlement {
     pub payment_status: String,
     pub main_method: Option<String>,
     pub payee_name: String,
+    pub agency_method_code: Option<String>,
+    pub agency_no: Option<String>,
     pub signed_by_party: i64,
     /// normal | revoked
     pub status: String,
@@ -482,6 +485,8 @@ pub fn list_settlements(conn: &Connection, f: &SettlementFilters) -> Result<Vec<
                 payment_status: r.get(16)?,
                 main_method: r.get(17)?,
                 payee_name: r.get(18)?,
+                agency_method_code: r.get(24)?,
+                agency_no: r.get(25)?,
                 signed_by_party: r.get(19)?,
                 status: r.get(20)?,
                 settled_at: r.get(21)?,
