@@ -529,7 +529,7 @@ fn doc_section9_table_set_matches_database() {
         declared, actual,
         "§9 声明的表与实际库不一致（左=文档 右=实际）。schema_migration 已由执行器建，不参与比对"
     );
-    assert_eq!(declared.len(), 36, "§9 应当是 36 张表");
+    assert_eq!(declared.len(), 34, "§9 应当是 34 张表");
 }
 
 /// 剥掉部分索引写法带来的 `WHERE ...` 尾巴：`UNIQUE WHERE NOT NULL` 描述的是
@@ -2289,6 +2289,30 @@ fn store_build_updater_channel_is_single_switch() {
         !re(r"(?m)^\s*-\s*Smoke\s*$").is_match(&yml) || yml.contains("vars.MSSTORE_SMOKE"),
         "release.yml 的冒烟开关必须走 vars.MSSTORE_SMOKE，别改回按身份变量是否配齐来门控上传"
     );
+}
+
+#[test]
+fn migration_0048_preserves_method_links() {
+    let idx = MIGRATIONS.iter().position(|m| m.name == "0048_agency_party_account.sql").unwrap();
+    let mut c = in_memory_migrated("before", &MIGRATIONS[..idx]).unwrap();
+    c.execute_batch(
+        "INSERT INTO party (id,name,party_type,phone_enc,bank_account_enc,created_at,created_by)
+             VALUES (911,'村集体','village_collective','13800000911',CAST('00911' AS BLOB),'2026-01-01',1),
+                    (912,'演示农户','farmer','13800000912',NULL,'2026-01-01',1);
+         INSERT INTO payment_method_def (id,code,name,kind,through_party_id,bank_name,bank_account_enc,created_by)
+             VALUES (901,'agency_01','村代收','agency',911,'演示农商行',CAST('00901' AS BLOB),1);
+         UPDATE party SET default_agency_method_code='agency_01' WHERE id=912;",
+    ).unwrap();
+    migrate::apply_with(&mut c, "after", None, None, &MIGRATIONS[..=idx]).unwrap();
+    let accounts: (String, String) = c.query_row(
+        "SELECT CAST(p.bank_account_enc AS TEXT), CAST(d.legacy_bank_account_enc AS TEXT)
+           FROM party f JOIN payment_method_def d ON f.default_agency_method_code=d.code
+           JOIN party p ON p.id=d.through_party_id WHERE f.id=912 AND d.id=901",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!(accounts, ("00911".to_owned(), "00901".to_owned()));
+    let violations: i64 = c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(violations, 0);
 }
 
 #[test]

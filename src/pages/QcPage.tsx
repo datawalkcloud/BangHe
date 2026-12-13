@@ -198,7 +198,7 @@ export function QcPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="化验台账"
+        title="化验作业"
         description={`质检单 ${reports.length} 张（当前筛选 ${filtered.length}）· 拒收 ${rejectCount} · 待检 ${queue.length} 车`}
         actions={
           <>

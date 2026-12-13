@@ -139,7 +139,7 @@ export function creditPayGate(bill: Settlement | null, mayPay: boolean): SettleG
   }
   if (bill.agency_method_code) {
     return { tone: "info", title: bill.payment_status === "paid" ? `本单已由${bill.payee_name}代付` : "本单走代收付",
-      body: `${bill.payee_name} · ${bill.agency_no ?? "待归集"}，请在「代收付批次」查看。` };
+      body: `${bill.payee_name} 代收，请在「付款挂账」按支付方式筛选后登记付款。` };
   }
   if (unpaidFen(bill) <= 0) {
     return {

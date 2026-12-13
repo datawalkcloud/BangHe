@@ -3,15 +3,18 @@
  *
  * 为什么单独成文件：同一件事如今有两个现场入口——「结算台账」里点开结算单详情的右栏卡片，
  * 与磅房工作台扫票面码 / 第③刷命中"钱算过、没付完"时弹出的补付框。两处收的都是
- * `api.recordPayment`，但**校验与出票必须只有一份**：金额不得超出未付余额、非现金必带
- * 交易流水号、每登记一笔都追加一条流水（绝不覆盖已付数）、且每次成功都出一张结算凭证
- * 给客户当收款依据。分两处写迟早一边收得进去、一边收不进去，而差的那一笔只能靠红冲收拾。
+ * 同一个表单。全额未付时可选择直接付款（含选某个代收方式付款——登记即支付成功，
+ * 记流水、转 paid，不再先挂"待代付"）；直付统一调用 `api.recordPayment`：金额不得
+ * 超出未付余额、非现金必带交易流水号（代收方式无外部流水号，豁免）、每登记一笔都
+ * 追加一条流水（绝不覆盖已付数）、且每次成功都出一张结算凭证给客户当收款依据。
+ * 分两处写迟早一边收得进去、一边收不进去，而差的那一笔只能靠红冲收拾。
  *
  * 前端的校验只是让人少跑一步；库里 `settlements.rs::record_payment` 同样拦超额、
  * 拦已撤销，命令层回的是中文短句，吐司原样上屏。
  *
  * **付款方式刻意不预选**（与 `SettleForm` 同一条道理）：默认停在「现金」上等于替出纳认了
  * 一笔付款渠道，十单有九单照默认走，月底「付款方式分布」就全是现金、那个统计再没人敢信。
+ * 已经归入代收方式的单例外：付款方式已经钉在该代收码上，界面不再给选、只能补齐金额与流水号。
  */
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -21,7 +24,7 @@ import { api } from "@/lib/api";
 import type { PaymentMethod } from "@/lib/constants";
 import { money, rmbUpper } from "@/lib/format";
 import { unpaidFen } from "@/lib/settle-gate";
-import { useDirectMethodOptions, usePaymentMethodLabel, useStaffNames, useStation, useSetting } from "@/hooks/useLookups";
+import { useSettlementMethods, usePaymentMethodLabel, useStaffNames, useStation, useSetting } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { Button } from "@/components/ui/button";
@@ -41,27 +44,36 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
   const settleNo = settlement.settle_no;
   const left = unpaidFen(settlement);
   const methodLabel = usePaymentMethodLabel();
-  const { options: channelOptions } = useDirectMethodOptions();
+  /** 已归入代收方式：付款方式钉死在该代收码上，这里不再让人重选渠道 */
+  const assignedAgency = settlement.agency_method_code ?? "";
+  const channelOptions = useSettlementMethods(
+    !assignedAgency && settlement.payment_status === "unpaid" && settlement.paid_fen === 0 && left > 0,
+  );
 
   const [amountYuan, setAmountYuan] = useState("");
   /** 空串＝还没选，与 `SettleForm` 同一条口径（见文件头） */
   const [method, setMethod] = useState<PaymentMethod | "">("");
+  const selected = assignedAgency ? undefined : channelOptions.find((o) => o.value === method);
+  /** 选了个代收方式＝「转入」动作（不记流水）；否则＝登记付款 */
+  const agencyPayee = selected?.payee;
+  const isAssign = !!agencyPayee;
+  const payMethod = assignedAgency || method;
   const [tradeNo, setTradeNo] = useState("");
   /** 直连打印失败时 hook 给出的兜底预览框，没发起过出票就是 null，不占 DOM */
   const { print: printReceipt, preview: printFallback } = useSilentReceiptPrint();
 
   const amountFen = Math.round((Number(amountYuan) || 0) * 100);
   // 校验错误按字段归位：红框 + 紧贴控件的红字，不在表单下方聚合清单
-  const amountErr =
-    amountYuan.trim() === ""
-      ? "请填写本次付款金额"
-      : !Number.isFinite(amountFen) || amountFen <= 0
-        ? "金额必须是大于 0 的数字"
-        : amountFen > left
-          ? `超出未付余额 ${money(left)}`
-          : "";
-  const tradeErr = method !== "" && method !== "cash" && tradeNo.trim() === "" ? "非现金付款请填写交易流水号" : "";
-  const blocked = !!(amountErr || tradeErr) || method === "";
+  const amountErr = amountYuan.trim() === ""
+    ? "请填写本次付款金额"
+    : !Number.isFinite(amountFen) || amountFen <= 0
+      ? "金额必须是大于 0 的数字"
+      : amountFen > left
+        ? `超出未付余额 ${money(left)}`
+        : "";
+  // 代收方式没有外部交易流水号可填（钱记到代收主体的应付台账），不要求流水号
+  const tradeErr = !isAssign && payMethod && payMethod !== "cash" && tradeNo.trim() === "" ? "非现金付款请填写交易流水号" : "";
+  const blocked = (!assignedAgency && !selected) || !!(amountErr || tradeErr);
 
   /**
    * 登记成功后自动出结算凭证（票面用返回值，不用手上这份缓存）：`payment_add` 回的是
@@ -88,11 +100,12 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
   };
 
   const pay = useMutation({
+    // 代收方式同样走登记付款：记一条流水、状态直接转已付——不再先挂"待代付"等核销
     mutationFn: () =>
       api.recordPayment({
         settle_no: settleNo,
         amount_fen: amountFen,
-        method: method as PaymentMethod,
+        method: payMethod as PaymentMethod,
         operator_id: actorId(),
         trade_no: tradeNo.trim() || null,
       }),
@@ -101,11 +114,21 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
         toast.error("登记失败：未找到该结算单");
         return;
       }
-      toast.success(`已登记付款 ${money(amountFen)}（${methodLabel(method)}）`);
+      toast.success(`已登记付款 ${money(amountFen)}（${methodLabel(payMethod)}）`);
       setAmountYuan("");
       setTradeNo("");
       setMethod("");
-      for (const key of [["settlement", settleNo], ["settlements"], ["payments"], ["credits"], ["dashboard"], ["orders"]]) {
+      for (const key of [
+        ["settlement", settleNo],
+        ["settlement-of-order"],
+        ["order"],
+        ["settlements"],
+        ["payments"],
+        ["credits"],
+        ["dashboard"],
+        ["orders"],
+        ["audits"],
+      ]) {
         void queryClient.invalidateQueries({ queryKey: key });
       }
       printVoucher(s);
@@ -115,69 +138,168 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
     onError: (e) => toast.error(e instanceof Error && e.message ? e.message : "登记失败，请重试"),
   });
 
-  if (settlement.agency_method_code) {
-    return <p className="text-sm">本单由{settlement.payee_name}代收付，请在「结算台账 → 代收付批次」办理。{settlement.agency_no}</p>;
+  if (assignedAgency) {
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="text-sm">
+          本单由 <b>{settlement.payee_name}</b> 代收（{methodLabel(assignedAgency)}），登记付款即核销给该代收主体。
+        </p>
+        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+          <span>本次金额（元）</span>
+          <KeypadInput
+            aria-label="本次付款金额"
+            aria-invalid={amountErr ? true : undefined}
+            value={amountYuan}
+            onChangeValue={setAmountYuan}
+            keys={digitKeys({ decimalPoint: true })}
+            columns={6}
+            maxLength={12}
+            toggleLabel="数字"
+            inputMode="decimal"
+            autoComplete="off"
+            placeholder={String(left / 100)}
+            inputClassName="tnum text-base"
+          />
+          {!!amountErr && <span className="text-destructive">{amountErr}</span>}
+          <Button
+            type="button"
+            variant="outline"
+            className="h-8 self-stretch text-sm"
+            onClick={() => setAmountYuan(String(left / 100))}
+          >
+            全额付清 {money(left)}
+          </Button>
+          <span className="text-[11px]">
+            尚欠 <span className="tnum">{money(left)}</span>（{rmbUpper(left)}）。
+          </span>
+        </div>
+        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+          <span>交易流水号 / 凭证号</span>
+          <KeypadInput
+            aria-label="交易流水号"
+            aria-invalid={tradeErr ? true : undefined}
+            value={tradeNo}
+            onChangeValue={setTradeNo}
+            keys={alnumKeys()}
+            columns={9}
+            maxLength={32}
+            toggleLabel="键盘"
+            autoComplete="off"
+            placeholder="现金可不填"
+            inputClassName="tnum text-sm"
+          />
+          {!!tradeErr && <span className="text-destructive">{tradeErr}</span>}
+        </div>
+        <Button size="sm" disabled={blocked || pay.isPending} onClick={() => pay.mutate()}>
+          <BanknoteIcon />
+          {pay.isPending ? "提交中…" : "确认付款"}
+        </Button>
+        {printFallback}
+      </div>
+    );
   }
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-        <span>本次金额（元）</span>
-        <KeypadInput
-          aria-label="本次付款金额"
-          aria-invalid={amountErr ? true : undefined}
-          value={amountYuan}
-          onChangeValue={setAmountYuan}
-          keys={digitKeys({ decimalPoint: true })}
-          columns={6}
-          maxLength={12}
-          toggleLabel="数字"
-          inputMode="decimal"
-          autoComplete="off"
-          placeholder={String(left / 100)}
-          inputClassName="tnum text-base"
-        />
-        {!!amountErr && <span className="text-destructive">{amountErr}</span>}
-        <Button type="button" variant="outline" className="h-8 self-stretch text-sm" onClick={() => setAmountYuan(String(left / 100))}>
-          全额付清 {money(left)}
-        </Button>
-        <span className="text-[11px]">尚欠 <span className="tnum">{money(left)}</span>（{rmbUpper(left)}），改小即为分次付款。</span>
-      </div>
       <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
         付款方式
         <Choose
           aria-label="付款方式"
           value={method}
-          onChange={(v) => setMethod(v as PaymentMethod)}
-          invalid={method === ""}
-          options={[
-            // 未选就是一枚真选项（空串），不是"没渲染出来的值"：原生 select 找不到匹配项时
-            // 会自顾自显示第一项，那就又变成了"默认现金"
-            { value: "", label: "请选择" },
-            ...channelOptions.filter((o) => o.value !== "credit_writeoff"),
-          ]}
+          disabled={pay.isPending}
+          onChange={setMethod}
+          options={[{ value: "", label: "请选择" }, ...channelOptions]}
         />
       </Label>
-      {method === "" && <p className="-mt-2 text-xs text-destructive">请选择付款方式</p>}
-      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-        <span>交易流水号 / 凭证号</span>
-        <KeypadInput
-          aria-label="交易流水号"
-          aria-invalid={tradeErr ? true : undefined}
-          value={tradeNo}
-          onChangeValue={setTradeNo}
-          keys={alnumKeys()}
-          columns={9}
-          maxLength={32}
-          toggleLabel="键盘"
-          autoComplete="off"
-          placeholder="现金可不填"
-          inputClassName="tnum text-sm"
-        />
-        {!!tradeErr && <span className="text-destructive">{tradeErr}</span>}
-      </div>
+      {agencyPayee ? (
+        <div className="flex flex-col gap-3">
+          <div className="rounded-md bg-primary/10 p-3 text-sm">
+            <b>
+              {agencyPayee}代收 · 尚欠 {money(left)}
+            </b>
+            <p className="mt-1 text-xs">
+              按该代收方式登记付款（可全额也可改小分次付），登记后即记为支付成功并打结算凭证，不再走"待代付→核销"两步。
+            </p>
+          </div>
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>本次金额（元）</span>
+            <KeypadInput
+              aria-label="本次付款金额"
+              aria-invalid={amountErr ? true : undefined}
+              value={amountYuan}
+              onChangeValue={setAmountYuan}
+              keys={digitKeys({ decimalPoint: true })}
+              columns={6}
+              maxLength={12}
+              toggleLabel="数字"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder={String(left / 100)}
+              inputClassName="tnum text-base"
+            />
+            {!!amountErr && <span className="text-destructive">{amountErr}</span>}
+            <Button
+              type="button"
+              variant="outline"
+              className="h-8 self-stretch text-sm"
+              onClick={() => setAmountYuan(String(left / 100))}
+            >
+              全额付清 {money(left)}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>本次金额（元）</span>
+            <KeypadInput
+              aria-label="本次付款金额"
+              aria-invalid={amountErr ? true : undefined}
+              value={amountYuan}
+              onChangeValue={setAmountYuan}
+              keys={digitKeys({ decimalPoint: true })}
+              columns={6}
+              maxLength={12}
+              toggleLabel="数字"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder={String(left / 100)}
+              inputClassName="tnum text-base"
+            />
+            {!!amountErr && <span className="text-destructive">{amountErr}</span>}
+            <Button
+              type="button"
+              variant="outline"
+              className="h-8 self-stretch text-sm"
+              onClick={() => setAmountYuan(String(left / 100))}
+            >
+              全额付清 {money(left)}
+            </Button>
+            <span className="text-[11px]">
+              尚欠 <span className="tnum">{money(left)}</span>（{rmbUpper(left)}），改小即为分次付款。
+            </span>
+          </div>
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>交易流水号 / 凭证号</span>
+            <KeypadInput
+              aria-label="交易流水号"
+              aria-invalid={tradeErr ? true : undefined}
+              value={tradeNo}
+              onChangeValue={setTradeNo}
+              keys={alnumKeys()}
+              columns={9}
+              maxLength={32}
+              toggleLabel="键盘"
+              autoComplete="off"
+              placeholder="现金可不填"
+              inputClassName="tnum text-sm"
+            />
+            {!!tradeErr && <span className="text-destructive">{tradeErr}</span>}
+          </div>
+        </>
+      )}
       <Button size="sm" disabled={blocked || pay.isPending} onClick={() => pay.mutate()}>
         <BanknoteIcon />
-        {pay.isPending ? "登记中…" : "确认付款"}
+        {pay.isPending ? "提交中…" : "确认付款"}
       </Button>
       <p className="text-xs text-muted-foreground">
         {autoPrintVoucher

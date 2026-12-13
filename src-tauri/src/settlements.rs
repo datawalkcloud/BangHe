@@ -28,7 +28,7 @@ use tauri::AppHandle;
 
 use crate::auth::AuthProfile;
 use crate::orders::{
-    audit, load_settlement_by_id, map_order_row, map_party_row, method_channel_ok, next_no, read_only, setting_int, write_tx, ORDER_SELECT, PARTY_SELECT, SETTLE_ROLES,
+    audit, load_settlement_by_id, map_order_row, map_party_row, next_no, read_only, setting_int, write_tx, ORDER_SELECT, PARTY_SELECT, SETTLE_ROLES,
 };
 use crate::orders::{Party, Settlement, WeighOrder};
 
@@ -260,14 +260,6 @@ pub(crate) fn apply_ticket_payment(
     if status == "revoked" {
         return Err(format!("结算单 {settle_no} 已撤销，不能再登记付款"));
     }
-    let (is_agency,agency):(bool,Option<String>) = conn.query_row(
-        "SELECT s.agency_method_code IS NOT NULL, a.agency_no FROM settlement s
-         LEFT JOIN agency_payment_item i ON i.settlement_id=s.id AND i.is_active=1
-         LEFT JOIN agency_payment a ON a.id=i.agency_payment_id AND a.status='pending'
-         WHERE s.id=?1",[id], |r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|e.to_string())?;
-    if is_agency && (agency.is_none() || agency.as_deref()!=batch_no || amount_fen!=payable || paid!=0) {
-        return Err("代收结算单请从「代收批次」整批登记付款".into());
-    }
     let unpaid = payable - paid;
     if amount_fen <= 0 {
         return Err(format!("结算单 {settle_no} 的本次付款金额必须大于 0"));
@@ -349,17 +341,40 @@ pub fn record_payment(conn: &Connection, actor: &AuthProfile, input: RecordPayme
     if input.amount_fen <= 0 {
         return Err("本次付款金额必须大于 0".into());
     }
-    if !method_channel_ok(conn, &input.method)? {
+    // direct（当场直付）与 agency（代收方式付款，登记即支付成功）都放行；
+    // 其余 kind 一律不认。代收付款没有外部交易流水号可填，豁免流水号校验。
+    let kind = crate::orders::payment_method_kind(conn, &input.method)?;
+    if !matches!(kind.as_deref(), Some("direct") | Some("agency")) {
         return Err(format!("未知付款方式「{}」", input.method));
     }
+    let is_agency = kind.as_deref() == Some("agency");
     let trade_no = input.trade_no.clone().unwrap_or_default().trim().to_string();
-    if input.method != "cash" && trade_no.is_empty() {
+    if !is_agency && input.method != "cash" && trade_no.is_empty() {
         return Err("非现金付款请填交易流水号，便于对账".into());
     }
 
     let now = now_iso();
     let (id, _pay_no) = apply_ticket_payment(conn, actor, &input.settle_no, input.amount_fen, &input.method, Some(&trade_no), None, &now)?;
     load_settlement_by_id(conn, id)
+}
+
+/// 将整张未付结算单归到某个代收方式（付款挂账里按支付方式可筛出）。只指定收款单位，不生成付款流水。
+pub fn assign_agency(
+    conn: &Connection, actor: &AuthProfile, no: &str, method: &str, expected_fen: i64,
+) -> Result<Settlement, String> {
+    let payee = crate::orders::agency_payee(conn, method)?;
+    let id: i64 = conn.query_row(
+        "UPDATE settlement SET agency_method_code=?2, payee_name=?3, payee_account_enc=NULL, updated_at=?4
+         WHERE settle_no=?1 AND status='normal' AND payment_status='unpaid'
+           AND paid_fen=0 AND payable_fen=?5 AND payable_fen>0 AND agency_method_code IS NULL
+           AND NOT EXISTS(SELECT 1 FROM payment_record r WHERE r.settlement_id=settlement.id AND r.reversed=0)
+         RETURNING id",
+        params![no, method, payee, now_iso(), expected_fen], |r| r.get(0),
+    ).optional().map_err(|e| format!("指定代收方式失败：{e}"))?
+        .ok_or("只能将全额未付且尚未归集的结算单转为代收付，请刷新确认金额和状态")?;
+    crate::system::try_audit(conn, actor, "settlement.assign_agency", "settlement", no,
+        &format!("转入代收付待归集清单：{payee}（{method}）"))?;
+    load_settlement_by_id(conn, id)?.ok_or_else(|| "结算单不存在".into())
 }
 
 // ---------------------------------------------------------------- 批量付款
@@ -391,9 +406,8 @@ pub struct BatchPayResult {
     pub settlements: Vec<Settlement>,
 }
 
-/// 「同一个人」的硬边界：整批必须是同一个 party_id。
-/// 关键字搜票会跨人（姓名 LIKE 是模糊的），这张闸让"混着两个人的票开一张付款单"
-/// 在命令层就开不出去，而不是指望前端界面别选错。
+/// 「同一个人」的历史闸口：过去 pay_batch 要求整批同一 party_id，2026-12-13 起前端
+/// 跨人勾选会弹确认后放行，这里只留查单用的反查。
 fn party_of(conn: &Connection, settle_no: &str) -> Result<Option<i64>, String> {
     conn.query_row("SELECT party_id FROM settlement WHERE settle_no = ?1", params![settle_no], |r| r.get(0))
         .optional()
@@ -404,11 +418,14 @@ pub fn pay_batch(conn: &Connection, actor: &AuthProfile, input: BatchPayInput) -
     if input.lines.is_empty() {
         return Err("请至少勾选一张要付款的结算单".into());
     }
-    if !method_channel_ok(conn, &input.method)? {
+    // direct 与 agency（选代收方式付款 = 直接支付成功）都放行；代收付款没有
+    // 外部交易流水号可填，与 record_payment 同一条豁免。
+    let kind = crate::orders::payment_method_kind(conn, &input.method)?;
+    if !matches!(kind.as_deref(), Some("direct") | Some("agency")) {
         return Err(format!("未知付款方式「{}」", input.method));
     }
     let trade_no = input.trade_no.clone().unwrap_or_default().trim().to_string();
-    if input.method != "cash" && trade_no.is_empty() {
+    if kind.as_deref() != Some("agency") && input.method != "cash" && trade_no.is_empty() {
         return Err("非现金付款请填交易流水号，便于对账".into());
     }
     // 同号提交两行视为笔误，直接拦——与其在分摊处算出怪数，不如让人重选
@@ -419,15 +436,11 @@ pub fn pay_batch(conn: &Connection, actor: &AuthProfile, input: BatchPayInput) -
         }
     }
 
-    // 定人：以第一张票的售粮人为准，其余票必须同一人
-    let party_id = party_of(conn, &input.lines[0].settle_no)?.ok_or_else(|| {
-        format!("结算单 {} 查无此单，请刷新后重新勾选", input.lines[0].settle_no)
-    })?;
+    // 逐票校验存在性。跨人不再硬拦：前端勾选跨人时会弹确认提示，确认后就合并进
+    // 同一张汇总付款单（每位售粮人在流水里仍按各自的票分摊，audit 与流水可对回人）。
     for line in &input.lines {
-        match party_of(conn, &line.settle_no)? {
-            Some(pid) if pid == party_id => {}
-            Some(_) => return Err(format!("结算单 {} 不是售粮人的票，批量付款只能付同一个人的票据", line.settle_no)),
-            None => return Err(format!("结算单 {} 查无此单，请刷新后重新勾选", line.settle_no)),
+        if party_of(conn, &line.settle_no)?.is_none() {
+            return Err(format!("结算单 {} 查无此单，请刷新后重新勾选", line.settle_no));
         }
     }
 
@@ -473,6 +486,11 @@ pub async fn settlement_pending(app: AppHandle) -> Result<Vec<PendingGroup>, Str
 #[tauri::command]
 pub async fn settlement_credits(app: AppHandle) -> Result<Vec<CreditRow>, String> {
     read_only(&app, credits, "挂账台账读取").await
+}
+
+#[tauri::command]
+pub async fn settlement_assign_agency(app: AppHandle, no: String, method: String, expected_fen: i64) -> Result<Settlement, String> {
+    write_tx(&app, move |c, actor| assign_agency(c, actor, &no, &method, expected_fen), SETTLE_ROLES, "指定代收方式").await
 }
 
 #[tauri::command]

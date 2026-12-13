@@ -464,6 +464,7 @@ export function PartyFormDialog({
       onOpenChange(false);
       void qc.invalidateQueries({ queryKey: ["parties"] });
       void qc.invalidateQueries({ queryKey: ["party", p.id] });
+      if (initial.id && initial.name !== p.name) void qc.invalidateQueries({ queryKey: ["payment-methods"] });
       void qc.invalidateQueries({ queryKey: ["order"] });
       void qc.invalidateQueries({ queryKey: ["open-orders"] });
       // 列表勾选的自定义字段列与收购台账的导出列都吃这份批量值缓存
@@ -655,7 +656,7 @@ export function PartyFormDialog({
               默认代收方式（选填，留空＝直接付给本人）
               <Choose value={form.default_agency_method_code} onChange={v => patch({ default_agency_method_code: v })}
                 options={[{ value: "", label: agencyOptions.length ? "直接付款" : "尚无代收方式，请到「支付方式」新增" },
-                  ...agencyOptions.map(o => ({ value: o.value, label: `${o.label}（${o.payee}）` }))]} />
+                  ...agencyOptions.map(o => ({ value: o.value, label: o.label === o.payee ? o.label : `${o.label}（${o.payee}）` }))]} />
             </Label>
           </>}
           <Label className="flex flex-col items-stretch gap-1 text-xs text-muted-foreground">

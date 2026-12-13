@@ -176,7 +176,7 @@ export function StockPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="库存账"
+        title="库存台账"
         description={
           tab === "balance"
             ? balanceQ.isPending

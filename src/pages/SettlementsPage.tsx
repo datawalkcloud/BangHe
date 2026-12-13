@@ -8,27 +8,30 @@
  * 就地弹结算框算钱），台账只负责查、对、以及把挂账的揪出来。顶部把「待结算池」单独列出，因为
  * to_settle 状态的磅单如果当天不清，第二天就变成"粮已经进仓、钱还没算"的悬空数，是站长最该看见的东西。
  */
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ScanLineIcon, WalletIcon, BanknoteIcon } from "lucide-react";
+import { BanknoteIcon, ScanLineIcon, WalletIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import { SETTLEMENT_SCAN_LIMIT } from "@/lib/reports-native";
 import type { Settlement } from "@/mock/types";
 import { PAYMENT_STATUS } from "@/lib/constants";
 import { dateTime, money, rmbUpper, weight } from "@/lib/format";
 import { searchKeyword } from "@/lib/ticket-code";
-import { usePaymentMethodLabel, useSetting, useStaffNames } from "@/hooks/useLookups";
+import { unpaidFen } from "@/lib/settle-gate";
+import { usePaymentMethodLabel, useSettlementMethods, useSetting, useStaffNames } from "@/hooks/useLookups";
 import { ALL, Choose } from "@/components/business/Choose";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { PaymentStatusBadge, ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
 import { InlineField, bareControl } from "@/components/business/InlineField";
-import { detailColumn } from "@/components/business/quickDetail";
-import { AgencyDialog } from "@/components/settlement/AgencyDialog";
+import { useQuickDetail } from "@/components/business/quickDetail";
 import { BatchPayDialog } from "@/components/settlement/BatchPayDialog";
+import { PayForm } from "@/components/settlement/PayForm";
 import { StatCard, StatCardGrid } from "@/components/business/StatCard";
 import { Button } from "@/components/ui/button";
+import { DateRangePicker } from "@/components/ui/date-range-picker";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 
 /** 结算单的付款状态不含 not_required，所以这里不用 PaymentStatus 全集 */
@@ -38,12 +41,25 @@ export function SettlementsPage() {
   const navigate = useNavigate();
   const names = useStaffNames();
   const methodLabel = usePaymentMethodLabel();
+  /** 筛选候选：启用中的结算可用方式（直付 + 代收付，剔除核销），与 PayForm/BatchPayDialog 同源 */
+  const methodOptions = useSettlementMethods(true);
   const allowCredit = useSetting("settlement_allow_part_pay").bool;
 
   const [status, setStatus] = useState<SettlePayStatus | "all">("all");
   const [kw, setKw] = useState("");
   const [applied, setApplied] = useState("");
+  /** 业务日期边界（ YYYY-MM-DD，空 = 不限）——与后端 date_from / date_to 同口径，改动即查 */
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  /** 付款方式（code）：匹配结算单的实际归集口径 agency_method_code ?? main_method */
+  const [method, setMethod] = useState("");
   const [batchOpen, setBatchOpen] = useState(false);
+  /** 从台账勾选带进批量付款弹窗的预选（同一售粮人 + 票号集合） */
+  const [batchPreset, setBatchPreset] = useState<{ partyId: number; settleNos: Set<string> } | null>(null);
+  /** 跨人勾选的模态确认框：票数与售粮人数，确认后照样进批量付款弹窗 */
+  const [crossConfirm, setCrossConfirm] = useState<{ tickets: number; parties: number } | null>(null);
+  /** 行内单笔付款弹窗：装的是列表行上的结算单缓存，PayForm 登记后自行刷新缓存 */
+  const [payOne, setPayOne] = useState<Settlement | null>(null);
 
   /**
    * 提交关键字：本版的结算凭证已经不打码了（02 §F1.4：磅房只认磅单码，且码就是单号本体），
@@ -59,8 +75,27 @@ export function SettlementsPage() {
   const { data: rows = [], isPending } = useQuery({
     queryKey: ["settlements", status, applied],
     queryFn: () =>
-      api.listSettlements({ paymentStatus: status === "all" ? undefined : status, keyword: applied, limit: SETTLEMENT_SCAN_LIMIT }),
+      api.listSettlements({
+        paymentStatus: status === "all" ? undefined : status,
+        keyword: applied,
+        limit: SETTLEMENT_SCAN_LIMIT,
+      }),
   });
+  // 结算时间边界按 settled_at（登记那一刻）过滤，前端补一刀：台账页说「结算日期」指的是
+  // 什么时候结的账，不是过磅的 business_date——11 月过磅、12 月补结的单按业务日期筛会
+  // "看得见挂账却筛不出来"（实测 12-07~12-13 走 business_date 为 0 条，走 settled_at 才对）。
+  // 列表已在取回上限内全量，客户端过滤不丢行。
+  const visibleRows = useMemo(
+    () =>
+      rows.filter((s) => {
+        if (method && (s.agency_method_code ?? s.main_method) !== method) return false;
+        const d = s.settled_at.slice(0, 10);
+        if (dateFrom && d < dateFrom) return false;
+        if (dateTo && d > dateTo) return false;
+        return true;
+      }),
+    [rows, method, dateFrom, dateTo],
+  );
   const { data: pool = [] } = useQuery({
     queryKey: ["pending-settlements"],
     queryFn: () => api.pendingSettlements(),
@@ -69,9 +104,9 @@ export function SettlementsPage() {
   const { data: credits = [] } = useQuery({ queryKey: ["credits"], queryFn: () => api.credits() });
 
   const totals = useMemo(() => {
-    // 列表合计走服务端同源数据：这里 rows 已是筛选后的全集（mock 一次返回不分页）
+    // 列表合计走服务端同源数据：rows 已是筛选后的全集（mock 一次返回不分页）
     const statable = (s: Settlement) => s.status === "normal";
-    const list = rows.filter(statable);
+    const list = visibleRows.filter(statable);
     return {
       payable: list.reduce((n, s) => n + s.payable_fen, 0),
       paid: list.reduce((n, s) => n + s.paid_fen, 0),
@@ -79,10 +114,35 @@ export function SettlementsPage() {
       settle_01kg: list.reduce((n, s) => n + s.total_settle_01kg, 0),
       orders: list.reduce((n, s) => n + s.order_count, 0),
     };
-  }, [rows]);
+  }, [visibleRows]);
 
   // 撞上服务端取回上限 = 库里还有没读回来的结算单，上面的金额只能算部分和（同 /system/shift 的 capped 口径）
   const capped = rows.length >= SETTLEMENT_SCAN_LIMIT;
+
+  // ---- 勾选汇总付款 -------------------------------------------------------------
+  /** 这张票可勾进批量付款：未撤销、未结清、还没归入代收付——代付票在「付款挂账」核销，payBatch 也拒收。
+   *  必须 useCallback 钉死引用：它同时喂 DataTable 的 enableRowSelection 与 columns/pickedRows 的依赖，
+   *  每次渲染换新函数会让表格选项整包失效，勾一下就全表重算——那正是勾选发卡的来源。 */
+  const canPay = useCallback((s: Settlement) => s.status === "normal" && !s.agency_method_code && unpaidFen(s) > 0, []);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** 勾选集合∩可付票：不可付的票即使被表头全选带上，也不进本次付款 */
+  const pickedRows = useMemo(() => visibleRows.filter((s) => selected.has(s.settle_no) && canPay(s)), [visibleRows, selected, canPay]);
+  const pickedTotal = useMemo(() => pickedRows.reduce((n, s) => n + unpaidFen(s), 0), [pickedRows]);
+
+  function openBatchFromSelection() {
+    if (pickedRows.length === 0) return;
+    const parties = new Set(pickedRows.map((s) => s.party_id));
+    const start = () => {
+      setBatchPreset({ partyId: pickedRows[0].party_id, settleNos: new Set(pickedRows.map((s) => s.settle_no)) });
+      setBatchOpen(true);
+    };
+    if (parties.size > 1) {
+      // 跨人不再硬拦，但用模态框让人看清再确认：合并进同一张汇总付款单是财务上看得见的动作
+      setCrossConfirm({ tickets: pickedRows.length, parties: parties.size });
+      return;
+    }
+    start();
+  }
 
   const overdue = credits.filter((c) => c.overdue_days > 0);
   const poolOrders = pool.reduce((n, g) => n + g.rows.length, 0);
@@ -151,9 +211,9 @@ export function SettlementsPage() {
         sortValue: (s) => s.payable_fen - s.paid_fen,
         footer: () => <span className="tnum">{money(totals.unpaid)}</span>,
       },
-      { key: "method", header: "付款方式", cell: (s) => (s.main_method ? methodLabel(s.main_method) : "—") },
-      { key: "route", header: "付款路径", cell: (s) => s.agency_method_code ? <span title={s.agency_no ?? "待归集"}>代收付 · {s.payee_name}</span> : "直付" },
-      { key: "status", header: "付款状态", cell: (s) => s.agency_method_code ? <ToneBadge tone={s.payment_status === "paid" ? "success" : "warning"}>{s.payment_status === "paid" ? "已代付" : s.agency_no ? "待汇款" : "待归集"}</ToneBadge> : <PaymentStatusBadge status={s.payment_status} />, sortValue: (s) => s.payment_status },
+      { key: "method", header: "付款方式", cell: (s) => methodLabel(s.agency_method_code ?? s.main_method) },
+      { key: "route", header: "付款路径", cell: (s) => s.agency_method_code ? <span>代收付 · {s.payee_name}</span> : "直付" },
+      { key: "status", header: "付款状态", cell: (s) => s.agency_method_code ? <ToneBadge tone={s.payment_status === "paid" ? "success" : "warning"}>{s.payment_status === "paid" ? "已代付" : "待代付"}</ToneBadge> : <PaymentStatusBadge status={s.payment_status} />, sortValue: (s) => s.payment_status },
       {
         key: "signed",
         header: "签收",
@@ -166,20 +226,57 @@ export function SettlementsPage() {
       },
       { key: "settler", header: "结算人", cell: (s) => <span className="text-xs">{names(s.settler_id)}</span> },
       { key: "at", header: "结算时间", cell: (s) => <span className="tnum text-xs">{dateTime(s.settled_at)}</span>, sortValue: (s) => s.settled_at },
-      detailColumn("settlement", (s) => s.settle_no),
+      {
+        // 操作列固定钉在右缘：付款 + 详情。可付的票就地登记付款（PayForm 与详情页/工作台补付框共用一份校验与出票口径）；
+        // 已付清 / 已撤销 / 代收付的票不给付款入口——代付票的核销在「付款挂账」按支付方式做。详情永远给。
+        key: "__actions",
+        header: "操作",
+        align: "right",
+        pinRight: true,
+        cell: (s) => (
+          <div className="flex items-center justify-end gap-1">
+            {canPay(s) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="text-xs"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPayOne(s);
+                }}
+              >
+                <BanknoteIcon />
+                付款
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="text-xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                useQuickDetail.getState().open("settlement", s.settle_no);
+              }}
+            >
+              详情
+            </Button>
+          </div>
+        ),
+      },
     ],
-    [names, totals],
+    [names, totals, methodLabel, canPay],
   );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="结算台账"
-        description={`共 ${rows.length} 张结算单 · ${capped ? "（部分和）" : ""}应付 ${money(totals.payable)} · 未付 ${money(totals.unpaid)}`}
+        title="结算中心"
+        description={`共 ${visibleRows.length} 张结算单 · ${capped ? "（部分和）" : ""}应付 ${money(totals.payable)} · 未付 ${money(totals.unpaid)}`}
         actions={
           <>
-            <AgencyDialog />
-            <Button size="sm" variant="outline" onClick={() => setBatchOpen(true)}>
+            <Button size="sm" variant="outline" onClick={() => { setBatchPreset(null); setBatchOpen(true); }}>
               <BanknoteIcon />
               批量付款
             </Button>
@@ -252,6 +349,25 @@ export function SettlementsPage() {
                 ]}
               />
             </InlineField>
+            <InlineField label="付款方式" className="w-44">
+              <Choose
+                aria-label="付款方式"
+                className={bareControl}
+                value={method}
+                onChange={setMethod}
+                options={[{ value: "", label: "全部" }, ...methodOptions.map((o) => ({ value: o.value, label: o.label }))]}
+              />
+            </InlineField>
+            <InlineField label="结算时间" className="w-80">
+              <DateRangePicker
+                value={{ from: dateFrom, to: dateTo }}
+                onChange={(f, t) => {
+                  setDateFrom(f);
+                  setDateTo(t);
+                }}
+                className={bareControl}
+              />
+            </InlineField>
             <InlineField label="关键字" className="min-w-[18rem] flex-1">
               <Input
                 value={kw}
@@ -273,19 +389,37 @@ export function SettlementsPage() {
                 setKw("");
                 setApplied("");
                 setStatus("all");
+                setDateFrom("");
+                setDateTo("");
+                setMethod("");
+                setSelected(new Set());
               }}
             >
               重置
+            </Button>
+            <span className="ml-auto" />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={pickedRows.length === 0}
+              onClick={openBatchFromSelection}
+              title={pickedRows.length > 0 ? `对 ${pickedRows[0].party_name} 汇总付款 ${money(pickedTotal)}` : "先勾选未付清、未撤销、非代收付的票"}
+            >
+              <BanknoteIcon />
+              勾选付款{pickedRows.length > 0 ? `（${pickedRows.length} 张 · ${money(pickedTotal)}）` : ""}
             </Button>
           </div>
 
           <DataTable
             columns={columns}
-            rows={rows}
+            rows={visibleRows}
             rowKey={(s) => s.settle_no}
             loading={isPending}
             rowHref={(s) => `/settlements/${s.settle_no}`}
             rowClassName={(s) => (s.status === "revoked" ? "text-muted-foreground line-through decoration-1" : undefined)}
+            selected={selected}
+            onSelectedChange={setSelected}
+            isRowSelectable={canPay}
             empty={
               <EmptyState
                 title="没有符合条件的结算单"
@@ -300,6 +434,7 @@ export function SettlementsPage() {
               ) : (
                 <span className="text-xs text-muted-foreground">
                   合计行是当前筛选结果的全集之和，不是本页 50 条之和；已撤销的单仍会列出。
+                  勾选同一位售粮人的未付票可就地汇总付款（已付清 / 已撤销 / 代收付的票不可勾）。
                 </span>
               )
             }
@@ -307,8 +442,49 @@ export function SettlementsPage() {
         </div>
       </div>
 
-      {/* 批量付款：先定人再列票，整批事务核销（详见 BatchPayDialog 头注） */}
-      <BatchPayDialog open={batchOpen} onClose={() => setBatchOpen(false)} />
+      {/* 跨人勾选的模态确认：合并进同一张汇总付款单是看得见的财务动作，看清再放行 */}
+      <Dialog open={!!crossConfirm} onOpenChange={(v) => !v && setCrossConfirm(null)}>
+        <DialogContent className="max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-semibold">跨人汇总付款确认</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm">
+            勾选的 {crossConfirm?.tickets ?? 0} 张票跨了 {crossConfirm?.parties ?? 0} 位售粮人，确认后将合并进同一张汇总付款单核销。
+          </p>
+          <p className="text-xs text-muted-foreground">付款流水仍逐票归属各自的售粮人；如需分开开单，请按人分批勾选。</p>
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setCrossConfirm(null)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                const rows = pickedRows;
+                setCrossConfirm(null);
+                if (rows.length === 0) return;
+                setBatchPreset({ partyId: rows[0].party_id, settleNos: new Set(rows.map((s) => s.settle_no)) });
+                setBatchOpen(true);
+              }}
+            >
+              仍要汇总付款
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 批量付款：先定人再列票，整批事务核销（详见 BatchPayDialog 头注）；
+          勾选付款经 preset 带入人与票，弹窗内仍可改勾 */}
+      <BatchPayDialog open={batchOpen} onClose={() => setBatchOpen(false)} preset={batchPreset} />
+
+      {/* 行内单笔付款：同一份 PayForm（与详情页右栏、工作台补付框共用），登记成功即关 */}
+      <Dialog open={!!payOne} onOpenChange={(v) => !v && setPayOne(null)}>
+        <DialogContent className="max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-semibold">登记付款 {payOne?.settle_no ?? ""}</DialogTitle>
+          </DialogHeader>
+          {payOne && <PayForm settlement={payOne} onPaid={() => setPayOne(null)} />}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

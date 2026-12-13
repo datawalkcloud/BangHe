@@ -8,10 +8,6 @@ export interface PaymentMethodSaveInput {
   name?: string;
   kind?: MethodKind;
   through_party_id?: number | null;
-  bank_account_name?: string;
-  bank_name?: string;
-  /** 明文账号；空＝不改（更新）／新增 agency 时必填 */
-  account?: string;
   tone?: string;
   sort?: number;
   remark?: string;

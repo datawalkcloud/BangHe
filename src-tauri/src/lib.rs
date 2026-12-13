@@ -25,7 +25,6 @@ pub mod reports;
 pub mod scale;
 pub mod search;
 pub mod serial;
-pub mod agency;
 pub mod payment_methods;
 pub mod settlements;
 pub mod stock;
@@ -250,13 +249,8 @@ pub fn run() {
             settlements::settlement_pending,
             settlements::settlement_credits,
             settlements::payment_add,
+            settlements::settlement_assign_agency,
             settlements::payment_batch_add,
-            agency::agency_list,
-            agency::agency_receipt,
-            agency::agency_save_xlsx,
-            agency::agency_create,
-            agency::agency_change,
-            agency::agency_detail,
             payment_methods::payment_method_list,
             payment_methods::payment_method_save,
             payment_methods::payment_method_set_active,

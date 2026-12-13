@@ -215,7 +215,6 @@ export const PLATE_ALNUM = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789".split("");
 
 /* --------------------------------------------------------------- 售粮人类型 */
 
-export type AgencyStatus = "pending" | "paid" | "cancelled" | "reversed";
 export type PartyType = "farmer" | "large_grower" | "broker" | "cooperative" | "company" | "village_collective";
 
 export const PARTY_TYPE: Record<PartyType, string> = {
@@ -293,9 +292,6 @@ export interface PaymentMethodDef {
   kind: MethodKind;
   through_party_id: number | null;
   through_party_name: string;
-  bank_account_name: string;
-  bank_name: string;
-  account: string; // 列表态脱敏（末四位）
   tone: string | null;
   is_system: number;
   is_active: number;

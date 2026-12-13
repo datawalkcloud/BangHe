@@ -82,6 +82,10 @@ fn ensure_users(conn: &Connection) {
 /// 走完 制单 → 毛重 → 皮重 → 结算（pay_now=false 留挂账），返回结算单号。
 /// 净重固定 100000（0.1kg = 10 t），单价 240000 分/吨 ⇒ 应付 2 400 000 分。
 fn settle_credit(conn: &Connection, party: i64, variety: i64) -> String {
+    settle_unpaid(conn, party, variety, "cash")
+}
+
+fn settle_unpaid(conn: &Connection, party: i64, variety: i64, method: &str) -> String {
     conn.execute(
         "INSERT INTO price_list (variety_id, grade, price_fen_per_ton, effective_from, effective_to, basis, made_by, created_at, created_by)
          VALUES (?1, '一等', 240000, '2026-01-01', '9999-12-31', '测试定价', 1, '2026-01-01T00:00:00.000+08:00', 1)",
@@ -142,7 +146,7 @@ fn settle_credit(conn: &Connection, party: i64, variety: i64) -> String {
             deduction_fee_fen: 0,
             pay_now: false,
             paid_amount_fen: None,
-            payment_method: "cash".into(),
+            payment_method: method.into(),
             settler_id: None,
             price_list_id: Some(price),
             price_override_reason: None,
@@ -449,7 +453,8 @@ fn pay_batch_pays_one_partys_tickets_under_one_batch_no() {
 }
 
 #[test]
-fn pay_batch_rejects_cross_party_and_rolls_back_everything() {
+fn pay_batch_merges_cross_party_tickets_under_one_batch_no() {
+    // 2026-12-13 起跨人不再拦：前端弹确认后合并进同一张汇总付款单，流水仍逐票可对人
     let conn = db();
     ensure_users(&conn);
     let xm = wheat(&conn);
@@ -458,11 +463,54 @@ fn pay_batch_rejects_cross_party_and_rolls_back_everything() {
     let t1 = settle_credit(&conn, a, xm);
     let t2 = settle_credit(&conn, b, xm);
 
-    let e = batch(&conn, vec![(&t1, 2_400_000), (&t2, 2_400_000)], "cash", None).unwrap_err();
-    assert!(e.contains("同一个人"), "{e}");
-    assert_eq!(pay_rows(&conn), 0, "整批回滚，一条流水都不留");
-    let unpaid: i64 = conn.query_row("SELECT SUM(payable_fen - paid_fen) FROM settlement", [], |r| r.get(0)).unwrap();
-    assert_eq!(unpaid, 4_800_000, "两张票分文未动");
+    let r = batch(&conn, vec![(&t1, 2_400_000), (&t2, 2_400_000)], "cash", None).unwrap();
+    assert_eq!(r.total_fen, 4_800_000);
+    assert!(r.settlements.iter().all(|s| s.payment_status == "paid"), "两票都付清");
+    let (rows, distinct): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COUNT(DISTINCT batch_no) FROM payment_record",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rows, 2, "一票一条流水");
+    assert_eq!(distinct, 1, "跨人合并仍共用一个汇总单号");
+    // 逐票流水归属各自的售粮人：结算单号唯一确定一张票，票上带 party_id
+    for (pid, no) in [(a, t1.as_str()), (b, t2.as_str())] {
+        let owner: i64 = conn
+            .query_row(
+                "SELECT s.party_id FROM payment_record r JOIN settlement s ON s.id = r.settlement_id WHERE s.settle_no = ?1",
+                params![no],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(owner, pid, "流水归属与票的售粮人一致");
+    }
+}
+
+#[test]
+fn pay_batch_accepts_agency_method_without_trade_no() {
+    // 选代收方式批量付款 = 直接支付成功：agency 渠道放行，且不要求交易流水号
+    let conn = db();
+    ensure_users(&conn);
+    let xm = wheat(&conn);
+    let a = new_party(&conn, "吴一", "341204199301272028");
+    let t = settle_credit(&conn, a, xm);
+    let payee = new_party(&conn, "村集体A", "341204199301272029");
+    conn.execute(
+        "INSERT INTO payment_method_def (code, name, kind, through_party_id, is_active, sort, created_at, created_by)
+         VALUES ('TVILLAGE1', '村集体A代收', 'agency', ?1, 1, 0, datetime('now'), 1)",
+        params![payee],
+    )
+    .unwrap();
+
+    let r = batch(&conn, vec![(&t, 2_400_000)], "TVILLAGE1", None).expect("代收方式批量付款应放行且免流水号");
+    assert_eq!(r.total_fen, 2_400_000);
+    assert!(r.settlements.iter().all(|s| s.payment_status == "paid"), "登记即支付成功");
+    let method: String = conn
+        .query_row("SELECT method FROM payment_record LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(method, "TVILLAGE1");
 }
 
 #[test]
@@ -495,98 +543,68 @@ fn pay_batch_rejects_stale_resubmit_overpay_and_dup_lines() {
 }
 
 #[test]
-fn village_batch_trace_and_rollback() {
-    use banghe_lib::agency::{change, create, detail, list};
-    use banghe_lib::payment_methods::save as save_method;
+fn payment_method_quick_creation() {
     let c = db();
     ensure_users(&c);
-    let cash = actor(4, "cashier");
-    // 代收主体（村集体档案）
-    let village=save_party(&c,&actor(1,"station_master"),serde_json::from_value(serde_json::json!({
-        "name":"三桥村","party_type":"village_collective","bank_name":"银行","bank_account":"0098765432","phone":"13800000099"
-    })).unwrap()).unwrap().id;
-    // 一条「代收」支付方式，绑定该村集体，带收款账户
-    let method = save_method(&c,&actor(1,"station_master"),serde_json::from_value(serde_json::json!({
-        "code":"xinqiao_agency","name":"三桥村代收","kind":"agency","through_party_id":village,"bank_name":"银行","account":"0098765432"
-    })).unwrap()).unwrap().code;
-    let a = new_party(&c, "甲", "341204199301272012");
-    let b = new_party(&c, "乙", "341204199301272013");
-    for pid in [a, b] {
-        let p=save_party(&c,&actor(1,"station_master"),serde_json::from_value(serde_json::json!({
-            "id":pid,"party_type":"farmer","default_agency_method_code":"xinqiao_agency","bank_name":"支行","bank_account":"00012345678912345678"
+    let actor = actor(1, "station_master");
+    let save = |json: serde_json::Value| {
+        match banghe_lib::payment_methods::save(&c, &actor, serde_json::from_value(json).unwrap()) {
+            Ok(m) => m,
+            Err(e) => panic!("save 失败: {e}"),
+        }
+    };
+
+    let direct = save(serde_json::json!({ "name": "柜台转账" }));
+    assert!(!direct.code.is_empty() && direct.through_party_id.is_none());
+
+    let village = |name: &str, phone: &str| {
+        let party = save_party(&c, &actor, serde_json::from_value(serde_json::json!({
+            "party_type": "village_collective", "name": name, "phone": phone,
         })).unwrap()).unwrap();
-        assert_eq!(p.default_agency_method_code.as_deref(), Some("xinqiao_agency"));
-    }
+        save(serde_json::json!({ "name": name, "kind": "agency", "through_party_id": party.id }))
+    };
+    let qing = village("青村", "13800001111");
+    let liu = village("柳村", "13800002222");
+    assert_ne!(qing.code, liu.code);
+    assert_ne!(qing.through_party_id, liu.through_party_id);
+    assert_eq!(qing.through_party_name, "青村");
+    let edited = save(serde_json::json!({ "id": qing.id, "name": "青村合作社" }));
+    assert_eq!(edited.code, qing.code);
+    assert_eq!(edited.through_party_id, qing.through_party_id);
+
+    use banghe_lib::settlements::assign_agency;
+    let cash = self::actor(4, "cashier");
+    let a = new_party(&c, "张一", "341204199301272012");
     let no = settle_credit(&c, a, wheat(&c));
-    settle_credit(&c, b, wheat(&c));
-    settle_credit(&c, a, wheat(&c));
-    let pool = list(&c).unwrap();
-    let lines: Vec<_> = pool
-        .candidates
-        .iter()
-        .map(|x| (x.item.settlement_id, x.item.amount_fen))
-        .collect();
-    assert_eq!(lines.len(), 3);
-    assert!(pay(&c, &no, 1, "cash", None).is_err());
-    assert!(create(&c, &cash, "别的代收方式".to_string(), lines.clone()).is_err());
-    let first = create(&c, &cash, method.clone(), lines.clone()).unwrap();
-    assert!(create(&c, &cash, method.clone(), lines.clone()).is_err());
-    assert!(list(&c).unwrap().candidates.is_empty());
-    change(&c, &cash, first.head.id, "cancel", "重新归集").unwrap();
-    let batch = create(&c, &cash, method.clone(), lines.clone()).unwrap();
-    let id = batch.head.id;
-    assert_eq!(batch.head.total_fen, 7200000);
-    let order_no = settlement_detail(&c, &no).unwrap().unwrap().orders[0].order_no.clone();
-    let input = serde_json::from_value(serde_json::json!({"order_no":order_no,"reason":"已入代付批次的票据"})).unwrap();
-    assert!(banghe_lib::orders::void_order(&c, &cash, input)
-        .unwrap_err()
-        .contains("代收付批次"));
-    let price = serde_json::from_value(serde_json::json!({"order_no":order_no,"price_fen_per_ton":260000})).unwrap();
-    assert!(banghe_lib::orders::set_price(&c, &actor(1, "station_master"), price)
-        .unwrap_err()
-        .contains("代收付批次"));
-    assert!(batch.head.agency_no.starts_with("DF"));
-    assert!(batch.items[0].account.starts_with("****"));
-    c.execute(
-        "UPDATE party SET bank_account_enc='changed', default_agency_method_code=NULL WHERE id=?1",
-        [a],
-    )
-    .unwrap();
-    assert_eq!(detail(&c, id, true).unwrap().items[0].account, "00012345678912345678");
-    c.execute("UPDATE settlement SET status='revoked' WHERE id=?1", [lines[2].0])
-        .unwrap();
-    {
-        let tx = c.unchecked_transaction().unwrap();
-        assert!(change(&tx, &cash, id, "pay", "BANK-123").is_err());
-    }
-    assert_eq!(
-        c.query_row("SELECT COUNT(*) FROM payment_record", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    c.execute("UPDATE settlement SET status='normal' WHERE id=?1", [lines[2].0])
-        .unwrap();
-    let d = change(&c, &cash, id, "pay", "BANK-123").unwrap();
-    assert_eq!(d.head.status, "paid");
-    assert!(change(&c, &cash, id, "pay", "BANK-123").is_err());
-    let s = settlement_detail(&c, &no).unwrap().unwrap().settlement;
-    assert_eq!(s.agency_no.as_deref(), Some(batch.head.agency_no.as_str()));
-    assert_eq!(s.payment_status, "paid");
-    assert_eq!(
-        c.query_row(
-            "SELECT SUM(amount_fen) FROM payment_record WHERE batch_no=?1 AND reversed=0",
-            [&batch.head.agency_no],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        7200000
-    );
-    change(&c, &cash, id, "reverse", "全额退回").unwrap();
-    assert_eq!(list(&c).unwrap().candidates.len(), 3);
-    assert_eq!(
-        c.query_row("SELECT COUNT(*) FROM payment_record WHERE reversed=0", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
+    let method = qing.code;
+    // 前置校验：金额不匹配 / 非村集体代收方式 均应失败
+    assert!(assign_agency(&c, &cash, &no, &method, 2_400_000 + 1).is_err());
+    assert!(assign_agency(&c, &cash, &no, "cash", 2_400_000).is_err());
+
+    // 正确归集：0 实付、状态 unpaid、代收方式回填
+    let s = assign_agency(&c, &cash, &no, &method, 2_400_000)
+        .expect("归集应成功");
+    assert_eq!(s.paid_fen, 0);
+    assert_eq!(s.payment_status, "unpaid");
+    assert_eq!(s.agency_method_code.as_deref(), Some(method.as_str()));
+
+    // 已归集单：不能重复归集（批次取消后不再有"必须整批付"的闸）
+    assert!(assign_agency(&c, &cash, &no, &method, 2_400_000).is_err());
+
+    // 另一个新单先部分付款 1 分，之后不能再归集
+    let no2 = settle_credit(&c, a, wheat(&c));
+    assert!(pay(&c, &no2, 1, "cash", None).unwrap().is_some());
+    assert!(assign_agency(&c, &cash, &no2, &method, 2_400_000).is_err());
+    assert_eq!(s.payee_name, "青村");
+    assert!(settlement_detail(&c, &no).unwrap().unwrap().payments.is_empty());
+    let third = settle_unpaid(&c, a, wheat(&c), &liu.code);
+    let detail = settlement_detail(&c, &third).unwrap().unwrap();
+    assert_eq!(detail.settlement.agency_method_code, Some(liu.code));
+    assert_eq!(detail.settlement.paid_fen, 0);
+    assert!(detail.payments.is_empty());
+    // 批次取消：归入代收方式的结算单可像普通单一样逐单登记付款核销
+    assert!(pay(&c, &third, 2_400_000, "cash", None).unwrap().is_some());
+    let after = settlement_detail(&c, &third).unwrap().unwrap().settlement;
+    assert_eq!(after.payment_status, "paid");
+    assert_eq!(after.paid_fen, 2_400_000);
 }

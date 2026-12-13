@@ -17,20 +17,21 @@ import { PAYMENT_METHOD, TONE_DOT } from "@/lib/constants";
 import { dateTime, money, orDash, shiftDay, todayISO } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { exportCsvFile } from "@/lib/export-csv";
-import { usePaymentMethodLabel, useSetting, useStaffNames, useStation } from "@/hooks/useLookups";
+import { usePaymentMethodLabel, usePaymentMethods, useSetting, useStaffNames, useStation } from "@/hooks/useLookups";
 import { useSilentReceiptPrint } from "@/components/print/receipt/useSilentPrint";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useSession } from "@/store/session";
+import { ALL, Choose } from "@/components/business/Choose";
 import { BarList, StatCard, StatCardGrid } from "@/components/business/StatCard";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
 import { InlineField, bareControl } from "@/components/business/InlineField";
 import { QuickDetailLink } from "@/components/business/quickDetail";
-import { AgencyDialog } from "@/components/settlement/AgencyDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
+import { Input } from "@/components/ui/input";
 import { cn } from "cn";
 
 export function PaymentsPage() {
@@ -43,27 +44,60 @@ export function PaymentsPage() {
   const dueDays = useSetting("payment_due_warn_hours").num / 24;
   const allowCredit = useSetting("settlement_allow_part_pay").bool;
   const methodLabel = usePaymentMethodLabel();
+  const { data: methods = [] } = usePaymentMethods();
 
   const [from, setFrom] = useState(shiftDay(todayISO(), -13));
   const [to, setTo] = useState(todayISO());
+  /** 支付方式筛选：空串=全部。代收场景下用来把某个村集体名下的待付票一次性筛出来 */
+  const [methodFilter, setMethodFilter] = useState("");
 
   const { data: payments = [], isPending } = useQuery({
     queryKey: ["payments", from, to],
     queryFn: () => api.listPayments(from, to),
   });
   const { data: credits = [] } = useQuery({ queryKey: ["credits"], queryFn: () => api.credits() });
-  /** 待结算池张数只为把"没有挂账"这句说准：没结算的磅单不算挂账，但确实是压着的活 */
-  const { data: pendingPool = [] } = useQuery({ queryKey: ["pending-settlements"], queryFn: () => api.pendingSettlements() });
-  const pendingOrders = pendingPool.reduce((n, g) => n + g.rows.length, 0);
   const { data: dist = [] } = useQuery({
     queryKey: ["payment-method-dist", from, to],
     queryFn: () => api.paymentMethodDist(from, to),
   });
 
-  const totalFen = useMemo(() => payments.filter((p) => p.reversed === 0).reduce((n, p) => n + p.amount_fen, 0), [payments]);
-  const reversedFen = useMemo(() => payments.filter((p) => p.reversed === 1).reduce((n, p) => n + p.amount_fen, 0), [payments]);
-  const creditTotal = credits.reduce((n, c) => n + c.unpaid_fen, 0);
-  const overdueRows = credits.filter((c) => c.overdue_days > 0);
+  /** 关键字与付款状态：作用于下方流水表与挂账台账（client-side，期间内流水已在手上） */
+  const [kw, setKw] = useState("");
+  const [payState, setPayState] = useState<"" | "valid" | "reversed">("");
+
+  /** 流水按 `payment_record.method` 命中，挂账按 `settlement.agency_method_code` 命中 */
+  const kwLower = kw.trim().toLowerCase();
+  const hitKw = (text: string | null | undefined) => !!kwLower && (text ?? "").toLowerCase().includes(kwLower);
+  const shownPayments = useMemo(() => {
+    let list = methodFilter ? payments.filter((p) => p.method === methodFilter) : payments;
+    if (payState) list = list.filter((p) => (payState === "reversed" ? p.reversed === 1 : p.reversed === 0));
+    if (kwLower) {
+      list = list.filter((p) =>
+        [p.pay_no, p.party_name, p.payee_name, p.settle_no, p.order_no, p.trade_no, p.voucher_no, p.batch_no].some(hitKw),
+      );
+    }
+    return list;
+  }, [payments, methodFilter, payState, kwLower]);
+  const shownCredits = useMemo(() => {
+    let list = methodFilter ? credits.filter((c) => c.settlement.agency_method_code === methodFilter) : credits;
+    if (kwLower) list = list.filter((c) => [c.settlement.settle_no, c.settlement.party_name, c.settlement.payee_name].some(hitKw));
+    return list;
+  }, [credits, methodFilter, kwLower]);  /** 筛选项：启用中的 direct + agency 方式；agency 加个"（代收付）"后缀避免与同名 direct 混淆 */
+  const methodOptions = useMemo(
+    () => [
+      { value: ALL, label: "全部" },
+      ...methods
+        .filter((m) => m.is_active === 1)
+        .sort((a, b) => a.sort - b.sort)
+        .map((m) => ({ value: m.code, label: m.kind === "agency" ? `${m.name}（代收付）` : m.name })),
+    ],
+    [methods],
+  );
+
+  const totalFen = useMemo(() => shownPayments.filter((p) => p.reversed === 0).reduce((n, p) => n + p.amount_fen, 0), [shownPayments]);
+  const reversedFen = useMemo(() => shownPayments.filter((p) => p.reversed === 1).reduce((n, p) => n + p.amount_fen, 0), [shownPayments]);
+  const creditTotal = shownCredits.reduce((n, c) => n + c.unpaid_fen, 0);
+  const overdueRows = shownCredits.filter((c) => c.overdue_days > 0);
 
   const columns = useMemo<Column<PaymentRecord>[]>(
     () => [
@@ -99,7 +133,7 @@ export function PaymentsPage() {
             "—"
           ),
       },
-      { key: "batch", header: "汇总单号", cell: (p) => p.batch_no?.startsWith("DF") ? <span title={p.payee_name}>{p.batch_no}</span> : "—" },
+      { key: "batch", header: "汇总单号", cell: (p) => <span className="tnum text-xs">{orDash(p.batch_no)}</span> },
       { key: "trade", header: "交易流水", cell: (p) => <span className="tnum text-xs">{orDash(p.trade_no)}</span> },
       { key: "voucher", header: "凭证号", cell: (p) => <span className="tnum text-xs">{orDash(p.voucher_no)}</span> },
       { key: "operator", header: "经手人", cell: (p) => <span className="text-xs">{names(p.operator_id)}</span> },
@@ -127,18 +161,18 @@ export function PaymentsPage() {
         ),
       },
     ],
-    [names, station, printReceipt],
+    [names, station, printReceipt, methodLabel],
   );
 
   async function exportCsv() {
-    if (payments.length === 0) {
-      toast.error("当前期间没有付款流水");
+    if (shownPayments.length === 0) {
+      toast.error(methodFilter ? "该支付方式在当前期间没有付款流水" : "当前期间没有付款流水");
       return;
     }
     await exportCsvFile({
-      filename: csvName(`付款流水_${from}_${to}`),
+      filename: csvName(`付款流水_${methodFilter ? methodLabel(methodFilter) + "_" : ""}${from}_${to}`),
       headers: ["付款流水号", "付款时间", "售粮人", "收款人", "汇总单号", "金额元", "方式", "结算单号", "磅单号", "交易流水", "凭证号", "经手人", "状态"],
-      rows: payments.map((p) => [
+      rows: shownPayments.map((p) => [
         p.pay_no,
         dateTime(p.paid_at),
         p.party_name, p.payee_name, p.batch_no ?? "",
@@ -159,14 +193,13 @@ export function PaymentsPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="付款与挂账"
-        description={`${from} ~ ${to}：${payments.length} 笔 · 实付合计 ${money(totalFen)}${reversedFen ? `（不含已冲销 ${money(reversedFen)}）` : ""} · 未付清 ${credits.length} 张`}
+        title="付款挂账"
+        description={`${from} ~ ${to}：${shownPayments.length} 笔 · 实付合计 ${money(totalFen)}${reversedFen ? `（不含已冲销 ${money(reversedFen)}）` : ""} · 未付清 ${shownCredits.length} 张`}
         actions={
-          <><AgencyDialog />
-          <Button size="sm" variant="outline" onClick={exportCsv} disabled={payments.length === 0 || !can("data.export")}>
+          <Button size="sm" variant="outline" onClick={exportCsv} disabled={shownPayments.length === 0 || !can("data.export")}>
             <DownloadIcon />
             导出（Ctrl+E）
-          </Button></>
+          </Button>
         }
       />
 
@@ -195,65 +228,22 @@ export function PaymentsPage() {
             />
           </StatCardGrid>
 
-          <div className="grid items-start gap-4 xl:grid-cols-2">
-            <Card size="sm">
-              <CardHeader>
-                <CardTitle className="text-sm">付款方式分布</CardTitle>
-                <CardAction><span className="text-xs text-muted-foreground">按期间内有效流水统计</span></CardAction>
-              </CardHeader>
-              <CardContent>
-                {dist.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">该期间没有付款记录。</p>
-                ) : (
-                  <BarList
-                    items={dist.map((d) => ({ label: d.label, value: d.fen, colorClass: TONE_DOT[d.tone] }))}
-                    formatter={(v) => money(v)}
-                  />
-                )}
-              </CardContent>
-            </Card>
-
-            <Card size="sm">
-              <CardHeader>
-                <CardTitle className="text-sm">挂账台账</CardTitle>
-                <CardAction><span className="text-right text-xs text-muted-foreground">只列已结算未付清的单，按逾期天数倒序</span></CardAction>
-              </CardHeader>
-              <CardContent className="max-h-72 overflow-y-auto">
-                {credits.length === 0 ? (
-                  <EmptyState
-                    title="没有未付清的结算单"
-                    description={
-                      pendingOrders > 0
-                        ? `另有 ${pendingOrders} 张磅单还没结算，在「结算台账」的待结算池里。`
-                        : "待结算池也是空的。"
-                    }
-                  />
-                ) : (
-                  <ul className="flex flex-col gap-2">
-                    {credits.map((c) => (
-                      <li key={c.settlement.settle_no} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                        <QuickDetailLink
-                          type="settlement"
-                          id={c.settlement.settle_no}
-                          className="tnum font-medium text-primary"
-                        >
-                          {c.settlement.settle_no}
-                        </QuickDetailLink>
-                        <span className="text-xs text-muted-foreground">{c.settlement.party_name}{c.settlement.agency_method_code && " · " + c.settlement.payee_name + "代收付"}</span>
-                        <span className="tnum">{money(c.unpaid_fen)}</span>
-                        <span className="tnum text-xs text-muted-foreground">到期 {c.due_date}</span>
-                        {c.overdue_days > 0 ? (
-                          <ToneBadge tone="danger">逾期 {c.overdue_days} 天</ToneBadge>
-                        ) : (
-                          <ToneBadge tone="neutral">在期</ToneBadge>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+          <Card size="sm">
+            <CardHeader>
+              <CardTitle className="text-sm">付款方式分布</CardTitle>
+              <CardAction><span className="text-xs text-muted-foreground">按期间内有效流水统计</span></CardAction>
+            </CardHeader>
+            <CardContent>
+              {dist.length === 0 ? (
+                <p className="text-sm text-muted-foreground">该期间没有付款记录。</p>
+              ) : (
+                <BarList
+                  items={dist.map((d) => ({ label: d.label, value: d.fen, colorClass: TONE_DOT[d.tone] }))}
+                  formatter={(v) => money(v)}
+                />
+              )}
+            </CardContent>
+          </Card>
 
           {!allowCredit && creditTotal > 0 && (
             <CallOut tone="danger" title="已关闭挂账，但仍有未付清的结算单">
@@ -265,23 +255,53 @@ export function PaymentsPage() {
             <InlineField label="统计期间" className="w-80">
               <DateRangePicker value={{ from, to }} onChange={(f, t) => { setFrom(f); setTo(t); }} className={bareControl} />
             </InlineField>
+            <InlineField label="支付方式" className="w-56">
+              <Choose
+                aria-label="支付方式"
+                className={bareControl}
+                value={methodFilter === "" ? ALL : methodFilter}
+                onChange={(v) => setMethodFilter(v === ALL ? "" : v)}
+                options={methodOptions}
+              />
+            </InlineField>
+            <InlineField label="付款状态" className="w-36">
+              <Choose
+                aria-label="付款状态"
+                className={bareControl}
+                value={payState === "" ? ALL : payState}
+                onChange={(v) => setPayState(v === ALL ? "" : (v as typeof payState))}
+                options={[
+                  { value: ALL, label: "全部" },
+                  { value: "valid", label: "有效" },
+                  { value: "reversed", label: "已冲销" },
+                ]}
+              />
+            </InlineField>
+            <InlineField label="关键字" className="min-w-[18rem] flex-1">
+              <Input
+                value={kw}
+                onChange={(e) => setKw(e.target.value)}
+                placeholder="单号 / 售粮人 / 收款人 / 流水号，即时过滤"
+                className={bareControl}
+              />
+            </InlineField>
           </div>
 
           <DataTable
             columns={columns}
-            rows={payments}
+            rows={shownPayments}
             rowKey={(p) => p.pay_no}
             loading={isPending}
             rowClassName={(p) => (p.reversed === 1 ? "text-muted-foreground" : undefined)}
             empty={
               <EmptyState
-                title="该期间没有付款流水"
-                description="换一段日期试试；在结算单详情里登记的付款会出现在这里。"
+                title={methodFilter ? "该支付方式在当前期间没有付款流水" : "该期间没有付款流水"}
+                description="换一段日期或清空支付方式试试；在结算单详情里登记的付款会出现在这里。"
               />
             }
             toolbar={
               <span className="text-xs text-muted-foreground">
-                合计行只加有效流水，已冲销的不计入。
+                合计行只加有效流水，已冲销的不计入。{methodFilter ? "已按该支付方式筛选。" : ""}
               </span>
             }
           />

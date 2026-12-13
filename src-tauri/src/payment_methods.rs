@@ -1,6 +1,6 @@
 //! 支付方式注册表（payment_method_def）的管理命令。
 //! 内置 6 种 is_system=1：不可改名/改类型/删除；用户可新增自定义方式，
-//! 其中 kind='agency' 即一条「代收付」方式（绑一个代收主体 + 收款账户），可增多条。
+//! 其中 kind='agency' 即一条「代收付」方式（只绑收款单位，建批时读取档案账户），可增多条。
 use crate::{
     auth::AuthProfile,
     db::migrate::now_iso,
@@ -22,10 +22,6 @@ pub struct MethodDef {
     pub kind: String,
     pub through_party_id: Option<i64>,
     pub through_party_name: String,
-    pub bank_account_name: String,
-    pub bank_name: String,
-    /// 收款账号，列表态一律脱敏（末四位）
-    pub account: String,
     pub tone: Option<String>,
     pub is_system: i64,
     pub is_active: i64,
@@ -46,29 +42,11 @@ pub struct MethodSaveInput {
     #[serde(default)]
     pub through_party_id: Option<i64>,
     #[serde(default)]
-    pub bank_account_name: Option<String>,
-    #[serde(default)]
-    pub bank_name: Option<String>,
-    /// 明文账号；空串＝不改（更新时）／未填（新增 agency 时报错）
-    #[serde(default)]
-    pub account: Option<String>,
-    #[serde(default)]
     pub tone: Option<String>,
     #[serde(default)]
     pub sort: Option<i64>,
     #[serde(default)]
     pub remark: Option<String>,
-}
-
-fn mask(s: &str) -> String {
-    let n = s.chars().count();
-    if n == 0 {
-        return String::new();
-    }
-    if n <= 4 {
-        return "****".into();
-    }
-    format!("**** {}", s.chars().skip(n - 4).collect::<String>())
 }
 
 fn map_row(r: &Row<'_>) -> rusqlite::Result<MethodDef> {
@@ -79,20 +57,16 @@ fn map_row(r: &Row<'_>) -> rusqlite::Result<MethodDef> {
         kind: r.get(3)?,
         through_party_id: r.get(4)?,
         through_party_name: r.get(5)?,
-        bank_account_name: r.get(6)?,
-        bank_name: r.get(7)?,
-        account: mask(&r.get::<_, Option<String>>(8)?.unwrap_or_default()),
-        tone: r.get(9)?,
-        is_system: r.get(10)?,
-        is_active: r.get(11)?,
-        sort: r.get(12)?,
-        remark: r.get(13)?,
+        tone: r.get(6)?,
+        is_system: r.get(7)?,
+        is_active: r.get(8)?,
+        sort: r.get(9)?,
+        remark: r.get(10)?,
     })
 }
 
 const COLS: &str = "SELECT m.id,m.code,m.name,m.kind,m.through_party_id,
-    COALESCE(vp.name,''),COALESCE(m.bank_account_name,''),COALESCE(m.bank_name,''),
-    CAST(m.bank_account_enc AS TEXT),m.tone,m.is_system,m.is_active,m.sort,m.remark
+    COALESCE(vp.name,''),m.tone,m.is_system,m.is_active,m.sort,m.remark
     FROM payment_method_def m LEFT JOIN party vp ON vp.id=m.through_party_id";
 
 fn get_one(c: &Connection, id: i64) -> Result<MethodDef, String> {
@@ -110,6 +84,13 @@ pub fn list(c: &Connection) -> Result<Vec<MethodDef>, String> {
     rows.collect::<Result<Vec<_>, _>>().map_err(db)
 }
 
+fn require_active_party(c: &Connection, pid: i64) -> Result<(), String> {
+    c.query_row(
+        "SELECT 1 FROM party WHERE id=?1 AND status='active' AND deleted_at IS NULL",
+        [pid], |_| Ok(()),
+    ).optional().map_err(db)?.ok_or_else(|| "请选择启用中的收款单位".into())
+}
+
 fn valid_code(code: &str) -> bool {
     let b = code.as_bytes();
     !b.is_empty()
@@ -120,6 +101,19 @@ pub fn save(c: &Connection, actor: &AuthProfile, input: MethodSaveInput) -> Resu
     let kind = input.kind.clone().unwrap_or_else(|| "direct".into());
     if !matches!(kind.as_str(), "direct" | "agency") {
         return Err("方式类型只能是直付或代收".into());
+    }
+    if let Some(name) = input.name.as_deref().map(str::trim) {
+        if name.is_empty() {
+            return Err("请填写支付方式名称".into());
+        }
+        // 同名会让结算下拉和按方式统计无法区分。旧数据未改名时仍可维护。
+        if c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM payment_method_def WHERE name=?1 COLLATE NOCASE
+             AND id<>coalesce(?2,-1) AND NOT EXISTS(SELECT 1 FROM payment_method_def WHERE id=?2 AND name=?1))",
+            params![name, input.id], |r| r.get::<_, bool>(0)
+        ).map_err(db)? {
+            return Err("已有同名支付方式，请换一个名称".into());
+        }
     }
     match input.id {
         Some(id) => {
@@ -141,8 +135,8 @@ pub fn save(c: &Connection, actor: &AuthProfile, input: MethodSaveInput) -> Resu
             if let Some(n) = input.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 push!("name", n.to_string())
             }
-            if let Some(k) = input.kind.clone() {
-                push!("kind", k)
+            if input.kind.as_ref().is_some_and(|k| k != &cur.kind) {
+                return Err("已建立的支付方式不能更改类型".into());
             }
             if let Some(t) = input.tone.clone() {
                 push!("tone", if t.is_empty() { None::<String> } else { Some(t) })
@@ -153,29 +147,17 @@ pub fn save(c: &Connection, actor: &AuthProfile, input: MethodSaveInput) -> Resu
             if let Some(rm) = input.remark.as_deref() {
                 push!("remark", if rm.trim().is_empty() { None } else { Some(rm.trim().to_string()) })
             }
-            // agency 相关：代收主体 + 银行资料
-            let eff_kind = input.kind.clone().unwrap_or_else(|| cur.kind.clone());
-            if eff_kind == "agency" {
-                let party_id = input.through_party_id.unwrap_or(cur.through_party_id.unwrap_or(0));
-                if party_id == 0
-                    || !c.query_row("SELECT EXISTS(SELECT 1 FROM party WHERE id=?1 AND status='active' AND deleted_at IS NULL)", [party_id], |r| r.get::<_, bool>(0)).map_err(db)?
-                {
-                    return Err("请选择一个有效的代收主体（启用中的档案）".into());
+            if let Some(pid) = input.through_party_id {
+                if cur.kind != "agency" {
+                    return Err("直付方式不能指定代收主体".into());
                 }
-                push!("through_party_id", party_id);
-                if let Some(bn) = input.bank_name.as_deref() {
-                    push!("bank_name", bn.trim().to_string())
-                }
-                if let Some(ban) = input.bank_account_name.as_deref() {
-                    push!("bank_account_name", ban.trim().to_string())
-                }
-                if let Some(acct) = input.account.as_deref().map(str::trim) {
-                    if !acct.is_empty() {
-                        push!("bank_account_enc", acct.as_bytes().to_vec())
+                if Some(pid) != cur.through_party_id {
+                    if referenced(c, &cur.code)? {
+                        return Err("已有档案或单据使用此方式，请为其他单位新增支付方式".into());
                     }
+                    require_active_party(c, pid)?;
+                    push!("through_party_id", pid);
                 }
-            } else if input.through_party_id.is_some() {
-                return Err("直付方式不能指定代收主体".into());
             }
             if !sets.is_empty() {
                 push!("updated_at", now_iso());
@@ -187,7 +169,11 @@ pub fn save(c: &Connection, actor: &AuthProfile, input: MethodSaveInput) -> Resu
             get_one(c, id)
         }
         None => {
-            let code = input.code.clone().unwrap_or_default().trim().to_ascii_lowercase();
+            // 界面不要求用户编写内部标识。显式传码的旧调用仍然有效。
+            let code = match input.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => s.to_ascii_lowercase(),
+                None => c.query_row("SELECT 'custom_' || lower(hex(randomblob(8)))", [], |r| r.get(0)).map_err(db)?,
+            };
             if !valid_code(&code) {
                 return Err("编码只能用英文小写、数字与下划线".into());
             }
@@ -201,35 +187,21 @@ pub fn save(c: &Connection, actor: &AuthProfile, input: MethodSaveInput) -> Resu
             if dup {
                 return Err(format!("编码「{code}」已存在"));
             }
-            let mut through_party_id: Option<i64> = None;
-            let mut bank_name: Option<String> = None;
-            let mut bank_account_name: Option<String> = None;
-            let mut acct: Option<Vec<u8>> = None;
-            if kind == "agency" {
-                let pid = input.through_party_id.unwrap_or(0);
-                if pid == 0
-                    || !c.query_row("SELECT EXISTS(SELECT 1 FROM party WHERE id=?1 AND status='active' AND deleted_at IS NULL)", [pid], |r| r.get::<_, bool>(0)).map_err(db)?
-                {
-                    return Err("代收方式必须选择一个有效的代收主体".into());
-                }
-                let bn = input.bank_name.clone().unwrap_or_default().trim().to_string();
-                let acc = input.account.clone().unwrap_or_default().trim().to_string();
-                if bn.is_empty() || acc.is_empty() {
-                    return Err("代收方式必须填写开户银行与收款账号".into());
-                }
-                through_party_id = Some(pid);
-                bank_name = Some(bn);
-                bank_account_name = Some(input.bank_account_name.clone().unwrap_or_default().trim().to_string());
-                acct = Some(acc.into_bytes());
-            }
+            let through_party_id = if kind == "agency" {
+                let pid = input.through_party_id.ok_or("请选择收款单位")?;
+                require_active_party(c, pid)?;
+                Some(pid)
+            } else {
+                None
+            };
             let sort = input.sort.unwrap_or_else(|| {
                 c.query_row("SELECT COALESCE(MAX(sort),0)+10 FROM payment_method_def", [], |r| r.get(0)).unwrap_or(0)
             });
             let tone = input.tone.clone().filter(|t| !t.is_empty());
             c.execute(
-                "INSERT INTO payment_method_def (code,name,kind,through_party_id,bank_account_name,bank_name,bank_account_enc,tone,is_system,is_active,sort,remark,created_at,created_by)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,1,?9,?10,?11,?12)",
-                params![code, name, kind, through_party_id, bank_account_name, bank_name, acct, tone, sort,
+                "INSERT INTO payment_method_def (code,name,kind,through_party_id,tone,is_system,is_active,sort,remark,created_at,created_by)
+                 VALUES (?1,?2,?3,?4,?5,0,1,?6,?7,?8,?9)",
+                params![code, name, kind, through_party_id, tone, sort,
                         input.remark.as_deref().map(str::trim).filter(|s| !s.is_empty()), now_iso(), actor.id],
             )
             .map_err(db)?;
@@ -247,20 +219,22 @@ pub fn set_active(c: &Connection, actor: &AuthProfile, id: i64, active: bool) ->
     get_one(c, id)
 }
 
+fn referenced(c: &Connection, code: &str) -> Result<bool, String> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM payment_record WHERE method=?1)
+         OR EXISTS(SELECT 1 FROM settlement WHERE main_method=?1 OR agency_method_code=?1)
+         OR EXISTS(SELECT 1 FROM weigh_order WHERE payment_method=?1)
+         OR EXISTS(SELECT 1 FROM party WHERE default_agency_method_code=?1)",
+        [code], |r| r.get::<_, bool>(0)).map_err(db)
+}
+
 /// 被任何单据/档案引用过的方式只能停用、不能删除（引用完整性 + 审计留痕）。
 pub fn remove(c: &Connection, actor: &AuthProfile, id: i64) -> Result<String, String> {
     let cur = get_one(c, id)?;
     if cur.is_system == 1 {
         return Err("内置支付方式不能删除，可以停用".into());
     }
-    let referenced: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM payment_record WHERE method=?1)
-         OR EXISTS(SELECT 1 FROM settlement WHERE main_method=?1 OR agency_method_code=?1)
-         OR EXISTS(SELECT 1 FROM weigh_order WHERE payment_method=?1)
-         OR EXISTS(SELECT 1 FROM party WHERE default_agency_method_code=?1)
-         OR EXISTS(SELECT 1 FROM agency_payment WHERE method_code=?1)",
-        [&cur.code], |r| r.get::<_, bool>(0)).map_err(db)?;
-    if referenced {
+    if referenced(c, &cur.code)? {
         return Err("该支付方式已被单据或档案引用，不能删除，请改为停用".into());
     }
     c.execute("DELETE FROM payment_method_def WHERE id=?1", [id]).map_err(db)?;

@@ -178,6 +178,7 @@ export function DataTable<T extends RowData>({
   rowClassName,
   selected,
   onSelectedChange,
+  isRowSelectable,
 }: {
   columns: Column<T>[]
   rows: T[]
@@ -193,6 +194,8 @@ export function DataTable<T extends RowData>({
   /** 勾选列：两者一起给才启用（05 §3 磅单列表「批量打印」需要）；rowKey 必须是稳定单号 */
   selected?: Set<string>
   onSelectedChange?: (next: Set<string>) => void
+  /** 可选：逐行决定可不可勾（不可勾的行复选框置灰，表头全选也会跳过它们） */
+  isRowSelectable?: (row: T) => boolean
 }) {
   const selectable = selected != null && onSelectedChange != null
 
@@ -251,13 +254,20 @@ export function DataTable<T extends RowData>({
             onCheckedChange={(v) => table.toggleAllRowsSelected(v === true)}
           />
         ),
-        cell: ({ row }) => (
-          <Checkbox
-            aria-label={`选择 ${row.id}`}
-            checked={row.getIsSelected()}
-            onCheckedChange={(v) => row.toggleSelected(v === true)}
-          />
-        ),
+        cell: ({ row }) => {
+          // 禁用判定直接问调用方，不绕表格内部的 getCanSelect——语义一致且不依赖 table-core 的行勾选特性
+          const rowDisabled = isRowSelectable ? !isRowSelectable(row.original) : false
+          return (
+            <Checkbox
+              aria-label={`选择 ${row.id}`}
+              aria-disabled={rowDisabled || undefined}
+              disabled={rowDisabled}
+              checked={row.getIsSelected()}
+              onCheckedChange={(v) => row.toggleSelected(v === true)}
+              className={cn(rowDisabled && "opacity-30")}
+            />
+          )
+        },
       })
     }
 
@@ -333,6 +343,12 @@ export function DataTable<T extends RowData>({
     // 首点即降序，且不会翻回「未排序」——保持旧表的排序节奏
     sortDescFirst: true,
     enableSortingRemoval: false,
+    // 逐行勾选闸门：不给就是全表可勾（旧调用方行为不变）
+    // 逐行勾选闸门：不给就是全表可勾（旧调用方行为不变）。
+    // table-core v9 的 Row 泛型带 features 头类型，这里只需要 .original，窄签名 + 断言避开噪声
+    ...(isRowSelectable
+      ? ({ enableRowSelection: (row: { original: T }) => isRowSelectable(row.original) } as never)
+      : {}),
   })
 
   const total = table.getRowCount()

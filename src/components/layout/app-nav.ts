@@ -49,40 +49,47 @@ function item(
 
 export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
   {
-    label: "作业",
+    label: "概览",
     items: [
       item("首页看板", "/", LayoutDashboardIcon, "今日收购概览与告警"),
+    ],
+  },
+  {
+    label: "作业",
+    items: [
       item("磅房作业", "/workstation", ScaleIcon, "读卡 · 过磅 · 化验 · 打印 · 结算"),
-      item("磅单中心", "/orders", ClipboardListIcon, "全部过磅单查询与打印"),
+      item("化验作业", "/qc", FlaskConicalIcon, "待检队列与质检单"),
+      item("流转卡片", "/cards", CreditCardIcon, "卡池登记、注销、空闲预警"),
       item("出库单据", "/outbound", PackageOpenIcon, "销售出库与登记出库、扣库存"),
     ],
   },
   {
-    label: "往来",
+    label: "往来结算",
     items: [
       item("农户单位", "/parties", UsersIcon, "售粮人档案与履历"),
-      item("化验作业", "/qc", FlaskConicalIcon, "待检队列与质检单"),
       item("结算中心", "/settlements", WalletIcon, "合并结算与结算单"),
       item("付款挂账", "/payments", CreditCardIcon, "付款登记、挂账超期"),
+      item("支付方式", "/payment-methods", CreditCardIcon, "内置渠道与自定义代收方式"),
     ],
   },
   {
-    label: "管理",
+    label: "台账",
+    items: [
+      item("磅单中心", "/orders", ClipboardListIcon, "全部过磅单查询与打印"),
+      item("库存台账", "/stock", BoxesIcon, "仓房 × 品种结存与出入库流水"),
+      item("台账报表", "/reports/ledger", BarChart3Icon, "监管台账与统计分析"),
+    ],
+  },
+  {
+    label: "系统",
     items: [
       item("基础档案", "/masters/varieties", BookOpenIcon, "品种、仓房、价目、参数"),
-      item("支付方式", "/payment-methods", CreditCardIcon, "内置渠道与自定义代收方式"),
-      item("台账报表", "/reports/ledger", BarChart3Icon, "监管台账与统计分析"),
       item("设备中心", "/devices", PlugZapIcon, "地磅、读卡、抓拍、打印"),
       item("系统设置", "/system/audit", Settings2Icon, "权限、留痕、备份、基础设置、打印模板"),
-      item("流转卡片", "/cards", CreditCardIcon, "卡池登记、注销、空闲预警"),
-      item("库存台账", "/stock", BoxesIcon, "仓房 × 品种结存与出入库流水"),
+      // 二次开发提示：AGPL 允许移除本入口，但分发须遵守协议；若要保留，请把联系方式
+      // （src/lib/support.ts）换成你自己的。完整前提见 SupportPage 文件头说明。
+      item("技术支持", "/support", LifeBuoyIcon, "微信 · QQ 联系方式与远程协助"),
     ],
-  },
-  {
-    label: "服务",
-    // 二次开发提示：AGPL 允许移除本入口，但分发须遵守协议；若要保留，请把联系方式
-    // （src/lib/support.ts）换成你自己的。完整前提见 SupportPage 文件头说明。
-    items: [item("技术支持", "/support", LifeBuoyIcon, "微信 · QQ 联系方式与远程协助")],
   },
 ];
 

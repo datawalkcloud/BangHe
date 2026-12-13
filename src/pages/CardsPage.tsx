@@ -140,7 +140,7 @@ export function CardsPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="流转卡卡池"
+        title="流转卡片"
         description="批量登记贴签、注销丢失或磨损的卡；工作台刷到没登记的卡会自动入库。"
         actions={
           <>

@@ -39,7 +39,6 @@ import { ledgerApi } from "@/lib/ledger-native";
 import { prefsApi } from "@/lib/prefs-native";
 import { qcApi } from "@/lib/qc-native";
 import { devicesApi } from "@/lib/devices-native";
-import { agencyApi } from "@/lib/agency-native";
 import { paymentMethodsApi } from "@/lib/payment-methods-native";
 import { paymentsApi } from "@/lib/payments-native";
 import { searchApi } from "@/lib/search-native";
@@ -47,7 +46,7 @@ import { cardsApi } from "@/lib/cards-native";
 import { outboundApi } from "@/lib/outbound-native";
 import { windowApi } from "@/lib/window-native";
 
-export const api = { ...mockApi, ...mastersApi, ...dashboardApi, ...ordersApi, ...ordersCenterApi, ...reportsApi, ...systemApi, ...settlementsApi, ...ledgerApi, ...prefsApi, ...windowApi, ...qcApi, ...devicesApi, ...paymentsApi, ...agencyApi, ...paymentMethodsApi, ...searchApi, ...cardsApi, ...outboundApi };
+export const api = { ...mockApi, ...mastersApi, ...dashboardApi, ...ordersApi, ...ordersCenterApi, ...reportsApi, ...systemApi, ...settlementsApi, ...ledgerApi, ...prefsApi, ...windowApi, ...qcApi, ...devicesApi, ...paymentsApi, ...paymentMethodsApi, ...searchApi, ...cardsApi, ...outboundApi };
 
 export type Api = typeof api;
 export type { OrderRow, PartyDetail } from "@/mock/api";

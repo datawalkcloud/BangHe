@@ -58,6 +58,48 @@ fn read_card_in_64bit_process() {
         println!("[身份证] 未检测到卡（把身份证贴紧感应区后重跑）");
     }
 
+    // —— 照片解码专项：带照读卡，验证 SavePhoto.dll / Dewlt.dll 这层能否落出非空 photo.bmp ——
+    // 与 idcard.rs 的 read_card_once 同一条 SDK 调用（read_id_card_with_photo），落盘到临时目录后查大小。
+    let photo_dir = std::env::temp_dir().join("banghe_idcard_photo_probe");
+    let _ = std::fs::remove_dir_all(&photo_dir);
+    let _ = std::fs::create_dir_all(&photo_dir);
+    println!(
+        "[照片] SavePhoto.dll 同目录存在 = {}",
+        dll.parent().map(|d| d.join("SavePhoto.dll").exists()).unwrap_or(false)
+    );
+    let mut got_photo = false;
+    for i in 0..6 {
+        if session.authenticate().unwrap_or(false) {
+            match session.read_id_card_with_photo(&photo_dir.display().to_string()) {
+                Ok(id) => {
+                    let bmp = photo_dir.join("photo.bmp");
+                    match std::fs::metadata(&bmp) {
+                        Ok(m) if m.len() > 0 => println!(
+                            "[照片] 解码成功 ✓ photo.bmp = {} 字节（photo_path={:?}）",
+                            m.len(),
+                            id.photo_path
+                        ),
+                        Ok(_) => println!(
+                            "[照片] ⚠ photo.bmp 落盘但为空(0字节) → SavePhoto 解码失败（photo_path={:?}）",
+                            id.photo_path
+                        ),
+                        Err(e) => println!(
+                            "[照片] ⚠ 没有 photo.bmp 文件 → SavePhoto 未落盘: {e}（photo_path={:?}）",
+                            id.photo_path
+                        ),
+                    }
+                    got_photo = true;
+                    break;
+                }
+                Err(e) => println!("  [{i}] 带照读卡返回错误: {e}"),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    if !got_photo {
+        println!("[照片] 未读到卡（把身份证贴紧感应区后重跑）");
+    }
+
     // IC 卡：寻卡 + 卡号 + 读扇区0块0（含厂商 UID）。
     match session.ic_find() {
         Ok(Some(card)) => {

@@ -92,28 +92,31 @@ export function usePaymentMethods() {
 
 /** code → 显示名（注册表为准，取不到回退内置兜底，再取不到回原码） */
 export function usePaymentMethodLabel(): (code: string | null | undefined) => string {
-  const { data = [] } = usePaymentMethods();
-  return (code) => {
-    if (!code) return "—";
-    return data.find((m) => m.code === code)?.name ?? PAYMENT_METHOD[code] ?? code;
-  };
+  const { data } = usePaymentMethods();
+  return useMemo(() => {
+    const labels = new Map(data?.map(m => [m.code, m.name]));
+    return (code: string | null | undefined) => code ? labels.get(code) ?? PAYMENT_METHOD[code] ?? code : "—";
+  }, [data]);
 }
 
-/** 付款渠道下拉候选：启用中的 direct 方式（不含代收，代收走批次整批登记） */
-export function useDirectMethodOptions() {
-  const { data = [], ...rest } = usePaymentMethods();
-  const options = useMemo(
-    () =>
-      data
-        .filter((m) => m.kind === "direct" && m.is_active === 1)
-        .sort((a, b) => a.sort - b.sort)
-        .map((m) => ({ value: m.code, label: m.name })),
-    [data],
-  );
-  return { options, ...rest };
+/**
+ * 结算付款方式的唯一候选源：直付 + 代收方式（allowAgency 控制），剔除核销码。
+ * PayForm / SettleForm / BatchPayDialog 都从这里取——别再各写一份渠道清单，
+ * 那正是"批量付款里选不到村集体代付"这类半截口径的来源。
+ */
+export function useSettlementMethods(allowAgency: boolean) {
+  const { data } = usePaymentMethods();
+  return useMemo(() => (data ?? [])
+    .filter(m => m.is_active === 1 && m.code !== "credit_writeoff" && (m.kind === "direct" || allowAgency))
+    .sort((a, b) => a.sort - b.sort)
+    .map(m => ({
+      value: m.code,
+      label: m.kind === "agency" ? `${m.name}（代收付）` : m.name,
+      payee: m.kind === "agency" ? m.through_party_name : null,
+    })), [data, allowAgency]);
 }
 
-/** 代收方式候选：启用中的 agency 方式（农户默认代收、结算归批、代付批次共用） */
+/** 代收方式候选：启用中的 agency 方式（农户默认代收、结算归集、付款挂账筛选共用） */
 export function useAgencyMethodOptions() {
   const { data = [], ...rest } = usePaymentMethods();
   const options = useMemo(

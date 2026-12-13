@@ -1065,7 +1065,7 @@ export function WorkstationPage() {
     <div className={focusMode ? "fixed inset-0 z-40 flex flex-col bg-background" : "flex min-h-0 flex-1 flex-col"}>
       {!focusMode && (
         <PageHeader
-          title="磅房工作台"
+          title="磅房作业"
           actionsBelow
           description={
             outboundMode ? (
@@ -1387,7 +1387,8 @@ export function WorkstationPage() {
         onPaid={(paid, detail) => {
           // 余额清零与还挂着，是这一框唯一需要人改动作的结论；金额与单号归屏幕
           announce(
-            unpaidFen(paid) <= 0 ? "款已收讫，这张单结清了" : "付款已登记，剩下的还挂着账",
+            paid.agency_method_code ? "本单已转入代收付待归集清单" :
+              unpaidFen(paid) <= 0 ? "款已收讫，这张单结清了" : "付款已登记，剩下的还挂着账",
             `ws-pay-done:${paid.settle_no}`,
           );
           // 磅单侧那一行的付款状态跟着变了：工作台当前单与在途条都要重取

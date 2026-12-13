@@ -219,10 +219,10 @@ export function SettlementDetailBody({
                       { label: "结算单号", value: <span className="tnum">{s.settle_no}</span> },
                       { label: "业务日期", value: <span className="tnum">{s.business_date}</span> },
                       { label: "售粮人", value: s.party_name },
-                       ...(s.agency_method_code ? [{ label: "代收主体", value: s.payee_name }, { label: "代收方式", value: methodLabel(s.agency_method_code) }, { label: "批次号", value: s.agency_no ?? "待归集" }] : []),
+                       ...(s.agency_method_code ? [{ label: "代收主体", value: s.payee_name }, { label: "代收方式", value: methodLabel(s.agency_method_code) }] : []),
                       { label: "售粮人编号", value: <span className="tnum">#{s.party_id}</span> },
                       { label: "覆盖期间", value: <span className="tnum">{`${s.period_from} ~ ${s.period_to}`}</span> },
-                      { label: "主付款方式", value: s.main_method ? methodLabel(s.main_method) : "—" },
+                      { label: "主付款方式", value: methodLabel(s.agency_method_code ?? s.main_method) },
                       { label: "结算重量", value: <span className="tnum">{weight(s.total_settle_01kg)}</span> },
                       { label: "扣重合计", value: <span className="tnum">{weight(s.total_deduct_01kg)}</span> },
                       {

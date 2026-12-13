@@ -38,7 +38,7 @@ import { previewSettlement } from "@/lib/calc";
 import { lookupPrice, packageDeduct01kg, settleDefaults } from "@/lib/settle-defaults";
 import { actorId, useSession } from "@/store/session";
 import { useHotkey } from "@/hooks/useHotkey";
-import { useDirectMethodOptions, useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
+import { useSettlementMethods, useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
 import { Choose } from "@/components/business/Choose";
 import { ComboBox } from "@/components/business/ComboBox";
 import { MoneyField, MoneyLine, PriceField, WeightField } from "@/components/business/NumField";
@@ -99,9 +99,9 @@ export function SettleForm({
   const { data: allVarieties = [] } = useVarieties();
 
   /** 本单是否归入代收付（农户档案挂了默认代收方式 → 磅单带出代收主体名） */
-  const agencyPayee = order.agency_payee_name;
-  const { options: channelOptions } = useDirectMethodOptions();
-  const startUnpaid = !!agencyPayee || (defaultUnpaid && allowCredit);
+  const defaultPayee = order.agency_payee_name;
+  const channelOptions = useSettlementMethods(can("pay.record"));
+  const startUnpaid = !!defaultPayee || (defaultUnpaid && allowCredit);
   /**
    * 能不能把这张单结掉。`settle.create`（出纳/站长）含当场付款；`settle.credit` 是磅员那条
    * ——**只能挂账、不动现金**，下面"当场已付"那一支仍然要 `pay.record`。磅员这条权只在
@@ -119,10 +119,11 @@ export function SettleForm({
   /**
    * 支付方式**刻意不预选**（空串＝还没选）。原来默认停在「现金」上，等于替出纳认了一笔
    * 付款渠道：十单里有九单照默认走，月底的付款方式分布就成了"现金"，那个统计再没人敢信。
-   * 空值只在「当场已付」那一刻是卡点（见下面 `gate`），挂账那一支这个下拉是禁用的、值本就是空，
-   * 服务端那一刻也不写这一列（`orders.rs::settle` 的值域校验同样只在不挂账时生效）。
+   * 未勾当场已付时可留空挂账，也可以选择本单全额代收。
    */
   const [method, setMethod] = useState<PaymentMethod | "">("");
+  const selectedMethod = channelOptions.find(o => o.value === method);
+  const agencyPayee = defaultPayee || selectedMethod?.payee;
   const [directNow, setPayNow] = useState(!startUnpaid);
   const payNow = !agencyPayee && directNow;
   const [signed, setSigned] = useState(false);
@@ -206,8 +207,7 @@ export function SettleForm({
         pay_now: payNow,
         // 关着挂账时永远传 null（＝全额付清），与"部分付款"入口露不露出来是同一个开关
         paid_amount_fen: payNow && allowCredit ? payAmountFen : null,
-        // 挂账那一支这个值是空串：那一刻服务端不写这一列，值域校验也不生效（见上面的 `method`）
-        payment_method: method,
+        payment_method: defaultPayee ? "" : method,
         settler_id: actorId(),
         price_list_id: matchesList && listed ? listed.id : null,
         price_override_reason: showReason ? overrideReason.trim() : null,
@@ -224,7 +224,7 @@ export function SettleForm({
       // 以服务端返回的结算单为准——实付与应付差多少，只有落库后的数算数。
       const leftFen = r.settlement.payable_fen - r.settlement.paid_fen;
       announce(
-        agencyPayee ? "结算完成，已列入代收付待归集清单" : leftFen <= 0
+        r.settlement.agency_method_code && leftFen > 0 ? "结算完成，已列入代收付待归集清单" : leftFen <= 0
           ? "结算完成，款已付清"
           : r.settlement.paid_fen > 0
             ? "结算完成，这一单只付了一部分，剩下的挂账"
@@ -297,6 +297,8 @@ export function SettleForm({
             ? { msg: preview.blocked }
             : priceFenPerTon == null
               ? { msg: "请填写单价，或点「从价目带出」", field: "price" }
+              : method && !selectedMethod
+                ? { msg: "该方式已不可用，请重新选择", field: "method" }
               : payNow
                   ? !can("pay.record")
                     ? { msg: "当场付款需出纳或站长，当前岗位只能挂账" }
@@ -497,29 +499,33 @@ export function SettleForm({
       </div>
 
       <div className="flex flex-col gap-1">
-        {agencyPayee ? <div className="rounded-md bg-primary/10 p-3 text-sm">
-          <b>代收付 · {agencyPayee}</b>
-          <p className="mt-1 text-xs">本单全额归入该代收主体的待付清单，由出纳统一汇款。</p>
-        </div> : <div className="grid grid-cols-2 items-end gap-1.5">
+        {!defaultPayee && <div className="grid grid-cols-2 items-end gap-1.5">
           <Label className="flex flex-col gap-0.5 text-xs text-muted-foreground">
             支付方式
             <Choose
               aria-label="支付方式"
               value={method}
-              onChange={(v) => setMethod(v)}
-              disabled={!payNow}
+              onChange={(v) => {
+                setMethod(v);
+                setPayNow(v ? !channelOptions.find(o => o.value === v)?.payee : !startUnpaid);
+                setPaidFen(null);
+              }}
+              disabled={!can("pay.record") || settle.isPending}
               invalid={gate?.field === "method"}
               options={[
                 // 未选就是一枚真选项（空串），不是"没渲染出来的值"：原生 select 找不到匹配项时
                 // 会自顾自显示第一项，那就又变成了"默认现金"
                 { value: "", label: "请选择" },
-                ...channelOptions.filter((o) => o.value !== "credit_writeoff"),
+                ...channelOptions,
               ]}
             />
           </Label>
           <div className="flex flex-col gap-1 pb-0.5 text-xs">
             <Label className="flex items-center gap-1 text-xs">
-              <Checkbox checked={payNow} onCheckedChange={(v) => setPayNow(v === true)} disabled={!allowCredit} />
+              <Checkbox checked={payNow} onCheckedChange={(v) => {
+                setPayNow(v === true);
+                if (!v) setMethod("");
+              }} disabled={!allowCredit || !!agencyPayee || !can("pay.record")} />
               当场已付
             </Label>
             <Label className="flex items-center gap-1 text-xs">
@@ -527,6 +533,10 @@ export function SettleForm({
               售粮人已签字
             </Label>
           </div>
+        </div>}
+        {agencyPayee && <div className="rounded-md bg-primary/10 p-3 text-sm">
+          <b>代收付 · {agencyPayee}</b>
+          <p className="mt-1 text-xs">本单全额归入该单位的待付清单，由出纳统一汇款。</p>
         </div>}
         {/* 支付方式是 `Choose`（原生 select），没有 MoneyField 那样的 `hint` 位，卡点就挨着它写一行 */}
         {gate?.field === "method" && <p className="text-xs text-destructive">{gate.msg}</p>}

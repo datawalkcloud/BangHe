@@ -258,6 +258,18 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0047_agency_payment.sql",
         sql: include_str!("migrations/0047_agency_payment.sql"),
     },
+    Migration {
+        name: "0048_agency_party_account.sql",
+        sql: include_str!("migrations/0048_agency_party_account.sql"),
+    },
+    Migration {
+        name: "0049_drop_agency_payment.sql",
+        sql: include_str!("migrations/0049_drop_agency_payment.sql"),
+    },
+    Migration {
+        name: "0050_print_log_trim_doc_type.sql",
+        sql: include_str!("migrations/0050_print_log_trim_doc_type.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。
@@ -285,7 +297,11 @@ pub static MIGRATIONS: &[Migration] = &[
 ///
 /// 往这里加名字之前先想清楚：只有"重建被外键指向的表"才需要它。加列、建索引、
 /// 灌参数键（0010/0012/0014/0016/0018/0023 那一类）都不必，别顺手把闸门开松。
-static FK_OFF_MIGRATIONS: &[&str] = &["0024_device_scanner_kind.sql", "0047_agency_payment.sql"];
+static FK_OFF_MIGRATIONS: &[&str] = &[
+    "0024_device_scanner_kind.sql",
+    "0047_agency_payment.sql",
+    "0048_agency_party_account.sql",
+];
 
 #[derive(Error, Debug)]
 pub enum MigrateError {

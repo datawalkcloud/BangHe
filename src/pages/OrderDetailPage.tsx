@@ -23,10 +23,10 @@ import { AlertTriangleIcon, ArrowLeftIcon, BadgeCheckIcon, BanknoteIcon, CreditC
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { WeighRecord } from "@/mock/types";
-import { INDICATORS, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_METHOD, PAYMENT_STATUS, TEST_METHOD, VOID_REASON_MIN } from "@/lib/constants";
+import { INDICATORS, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_STATUS, TEST_METHOD, VOID_REASON_MIN } from "@/lib/constants";
 import { dateTime, money, orDash, percent, price as fmtPrice, density, weight, varietyLabel } from "@/lib/format";
 import { awaitingPayment, creditPayGate, unpaidFen } from "@/lib/settle-gate";
-import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots, customFieldsQueryOptions } from "@/hooks/useLookups";
+import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots, customFieldsQueryOptions, usePaymentMethodLabel } from "@/hooks/useLookups";
 import { actorId, useActor, useSession } from "@/store/session";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -91,6 +91,7 @@ export function OrderDetailBody({
   const closeDetail = useQuickDetail((s) => s.close);
   const queryClient = useQueryClient();
   const names = useStaffNames();
+  const methodLabel = usePaymentMethodLabel();
   const can = useSession((s) => s.can);
   const actor = useActor();
   const { data: station } = useStation();
@@ -385,8 +386,7 @@ export function OrderDetailBody({
    * 只交给站长**——改价会连带重算货款与结算单，比结算前重一档。一旦付过款（partial / paid）或进入
    * paid / archived / reversed 终态，钱已经动过，仍只能由站长红冲更正——否则"票上是这个价、账上是那个价"。
    */
-  const priceBlocked = settlement?.agency_no ? "已归入代付单，请先处理该批次" :
-    locked
+  const priceBlocked = locked
       ? "作废/拒收的单不能再定价"
       : ["paid", "archived", "reversed"].includes(order.status) ||
         (order.status === "settled" && order.payment_status !== "unpaid")
@@ -825,7 +825,7 @@ export function OrderDetailBody({
                           value: order.price_list_id != null ? `价目表 #${order.price_list_id}` : "手工定价",
                         },
                         { label: "结算重量", value: <span className="tnum">{weight(order.settlement_weight_01kg)}</span> },
-                        { label: "付款方式", value: order.payment_method ? PAYMENT_METHOD[order.payment_method] : "—" },
+                        { label: "付款方式", value: methodLabel(settlement?.agency_method_code ?? order.payment_method) },
                       ]}
                     />
                     <div className="flex flex-col gap-1.5 border-t pt-3">
@@ -850,7 +850,7 @@ export function OrderDetailBody({
                           {settlement.settle_no}
                         </QuickDetailLink>
                         {settlement.agency_method_code ?
-                          <ToneBadge tone="info">{settlement.payment_status === "paid" ? "已代付" : "代收付"} · {settlement.payee_name} · {settlement.agency_no ?? "待归集"}</ToneBadge>
+                          <ToneBadge tone="info">{settlement.payment_status === "paid" ? "已代付" : "代收付"} · {settlement.payee_name}</ToneBadge>
                           : <PaymentStatusBadge status={settlement.payment_status} />}
                         {/* 本单作废时结算单被同事务撤销（02 §F2.3）：这一行必须跟着改口，
                             否则磅员看见的还是"所属结算单 JS…／未付清"，钱到底还催不催没人说得清 */}

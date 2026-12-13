@@ -320,7 +320,7 @@ export function PartiesPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="售粮人档案"
+        title="农户单位"
         description={`共 ${all.length} 份档案 · 停用后不可再制单，但历史磅单不受影响`}
         actions={
           <>

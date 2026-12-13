@@ -194,7 +194,7 @@ export function OutboundPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="出库单中心"
+        title="出库单据"
         description={`共 ${query.data?.total ?? 0} 张 · 出库 ${ton(summary?.net_01kg ?? 0)} · 货款 ${money(summary?.goods_fen ?? 0)}`}
         actions={
           <Button size="sm" disabled={!can("outbound.create")} onClick={() => setForm({ open: true, editing: null })}>

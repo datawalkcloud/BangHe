@@ -143,7 +143,7 @@ export function AppShell() {
   const [collapsed, setCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [display, setDisplay] = useState(false);
-  /** 「关于」弹窗：顶栏「帮助 → 关于…」打开；侧栏「服务 → 技术支持」是独立页面 */
+  /** 「关于」弹窗：顶栏「帮助 → 关于…」打开；侧栏「系统 → 技术支持」是独立页面 */
   const [aboutOpen, setAboutOpen] = useState(false);
   const navigate = useNavigate();
   const demo = useSession((s) => s.demo);

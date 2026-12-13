@@ -89,15 +89,6 @@ crate::db_enum! {
     }
 }
 crate::db_enum! {
-    AgencyStatus {
-        Pending => "pending",
-        Paid => "paid",
-        Cancelled => "cancelled",
-        Reversed => "reversed",
-    }
-}
-
-crate::db_enum! {
     /// 售粮人类型（§9.6）
     PartyType {
         Farmer => "farmer",
@@ -297,8 +288,6 @@ crate::db_enum! {
         PaymentReceipt => "payment_receipt",
         OutboundOrder => "outbound_order",
         OutboundVoucher => "outbound_voucher",
-        AgencyPayment => "agency_payment",
-        AgencyPaymentDetail => "agency_payment_detail",
         InternalFlow => "internal_flow",
         Ledger => "ledger",
         DailyReport => "daily_report",
@@ -426,8 +415,6 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "MethodTone", values: MethodTone::VALUES, table: Some("payment_method_def"), column: "tone", ts: None, ts_strict: false },
     EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("payment_method_def"), column: "is_system", ts: None, ts_strict: false },
     EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("payment_method_def"), column: "is_active", ts: None, ts_strict: false },
-    EnumSpec { rust: "AgencyStatus", values: AgencyStatus::VALUES, table: Some("agency_payment"), column: "status", ts: Some("AgencyStatus"), ts_strict: true },
-    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("agency_payment_item"), column: "is_active", ts: None, ts_strict: false },
     EnumSpec { rust: "OrderStatus", values: OrderStatus::VALUES, table: Some("weigh_order"), column: "status", ts: Some("OrderStatus"), ts_strict: true },
     EnumSpec { rust: "Role", values: Role::VALUES, table: Some("user_account"), column: "role", ts: Some("Role"), ts_strict: true },
     EnumSpec { rust: "PartyType", values: PartyType::VALUES, table: Some("party"), column: "party_type", ts: Some("PartyType"), ts_strict: true },

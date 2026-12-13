@@ -84,7 +84,7 @@ export function SystemPage({ section }: { section: SystemSection }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="系统与审计"
+        title="系统设置"
         description={current.desc ? `${current.label} · ${current.desc}` : current.label}
         tabs={
           <Tabs value={section} className="gap-0">
