@@ -3,7 +3,7 @@
  *
  * 这张页面的存在理由只有一个：迎检与纠纷。所以它不做任何"美化"，
  * 而是把 谁在什么时间以什么来源留下了什么数字 完整摊开：
- *   概览（基本信息 / 重量与扣重 / 化验结果）/ 结算 / 称重轨迹（含被弃用的读数）/ 现场附件 /
+ *   概览（基本信息 / 重量与扣重 / 化验结果 / 结算与付款）/ 称重轨迹（含被弃用的读数）/ 现场附件 /
  *   打印记录 / 全链路时间轴，全部按标签页收纳；迎检时按主题一点就到，数据一样不删，
  *   异常与人工干预提示仍在页顶常驻，不随标签页切走。
  *
@@ -546,12 +546,11 @@ export function OrderDetailBody({
             </CallOut>
           )}
 
-          {/* 整页信息按主题分标签页：概览（基本/重量/化验）/ 结算 / 称重轨迹 / 附件 / 打印 / 时间轴。
+          {/* 整页信息按主题分标签页：概览（基本/重量/化验/结算付款）/ 称重轨迹 / 附件 / 打印 / 时间轴。
               迎检时一点就到，不再一屏铺七张卡；异常提示仍留在页顶，不随标签页切走。 */}
           <Tabs defaultValue="overview" className="gap-2">
             <TabsList variant="line" className="h-auto max-w-full flex-wrap justify-start">
               <TabsTrigger value="overview" className="flex-none text-xs">概览</TabsTrigger>
-              <TabsTrigger value="settle" className="flex-none text-xs">结算</TabsTrigger>
               <TabsTrigger value="records" className="flex-none text-xs">称重轨迹</TabsTrigger>
               <TabsTrigger value="photos" className="flex-none text-xs">现场附件</TabsTrigger>
               <TabsTrigger value="prints" className="flex-none text-xs">打印记录</TabsTrigger>
@@ -796,10 +795,7 @@ export function OrderDetailBody({
                 )}
               </CardContent>
             </Card>
-          </div>
-            </TabsContent>
 
-            <TabsContent value="settle" className="flex flex-col gap-4">
             <Card size="sm" className="relative">
               <CardHeader>
                 <CardTitle className="text-sm">结算与付款</CardTitle>
@@ -899,6 +895,7 @@ export function OrderDetailBody({
                 <PaidStamp label={order.agency_payee_name ? "已代付" : PAYMENT_STATUS.paid.label} paidFen={order.paid_amount_fen} paidAt={order.paid_at} />
               )}
             </Card>
+          </div>
             </TabsContent>
 
             <TabsContent value="records" className="flex flex-col gap-4">
