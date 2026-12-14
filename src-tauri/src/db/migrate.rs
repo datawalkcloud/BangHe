@@ -270,6 +270,10 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0050_print_log_trim_doc_type.sql",
         sql: include_str!("migrations/0050_print_log_trim_doc_type.sql"),
     },
+    Migration {
+        name: "0051_method_def_group_tree.sql",
+        sql: include_str!("migrations/0051_method_def_group_tree.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。
@@ -301,6 +305,7 @@ static FK_OFF_MIGRATIONS: &[&str] = &[
     "0024_device_scanner_kind.sql",
     "0047_agency_payment.sql",
     "0048_agency_party_account.sql",
+    "0051_method_def_group_tree.sql",
 ];
 
 /// 程序侧**前置清理**：某些脚本因历史脏行撞上收紧后的约束会整段回滚、把库永久卡在中途。

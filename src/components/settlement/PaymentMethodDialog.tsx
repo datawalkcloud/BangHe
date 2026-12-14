@@ -32,14 +32,17 @@ function partyLabel(p: Party) {
 export function PaymentMethodDialog({
   method,
   methods,
+  initialKind = "direct",
   onClose,
 }: {
   method: PaymentMethodDef | null;
   methods: readonly PaymentMethodDef[];
+  /** 新增时预选的类型；编辑时以 method.kind 为准 */
+  initialKind?: MethodKind;
   onClose: () => void;
 }) {
   const client = useQueryClient();
-  const [kind, setKind] = useState<MethodKind>(method?.kind ?? "direct");
+  const [kind, setKind] = useState<MethodKind>(method?.kind ?? initialKind);
   const [directName, setDirectName] = useState(method?.name ?? "");
   const [partyId, setPartyId] = useState(method?.through_party_id ?? null);
   const [alias, setAlias] = useState(method?.name === method?.through_party_name ? "" : (method?.name ?? ""));
@@ -47,6 +50,48 @@ export function PaymentMethodDialog({
   const [remark, setRemark] = useState(method?.remark ?? "");
   const [submitted, setSubmitted] = useState(false);
   const agency = kind === "agency";
+  const system = !!method?.is_system;
+  // 归属分组：null=顶层。新建默认顶层，编辑回填当前 parent_id。
+  const [parentId, setParentId] = useState<number | null>(method?.parent_id ?? null);
+
+  // 树辅助：只在数百行、≤3 层规模下点进来，开销可忽。
+  const groups = useMemo(() => methods.filter((m) => m.kind === "group"), [methods]);
+  // 分组到顶层的层数（顶层分组=1）
+  const depthOf = (id: number): number => {
+    let d = 1;
+    let cur = groups.find((g) => g.id === id)?.parent_id ?? null;
+    while (cur != null) {
+      d++;
+      cur = groups.find((g) => g.id === cur)?.parent_id ?? null;
+    }
+    return d;
+  };
+  // 某节点子树高度（含自身）
+  const heightOf = (id: number): number => {
+    const kids = methods.filter((m) => m.parent_id === id);
+    return kids.length ? 1 + Math.max(...kids.map((k) => heightOf(k.id))) : 1;
+  };
+  // candidate 是否落在 ancestor 的子树里（防移动成环）
+  const isDescendant = (candidate: number, ancestor: number): boolean => {
+    let cur = methods.find((m) => m.id === candidate)?.parent_id ?? null;
+    while (cur != null) {
+      if (cur === ancestor) return true;
+      cur = methods.find((m) => m.id === cur)?.parent_id ?? null;
+    }
+    return false;
+  };
+  // 可选上级：启用分组、非自身、非自身后代，且挂上去后整棵子树 ≤3 层
+  const parentChoices = useMemo(
+    () =>
+      groups
+        .filter((g) => g.is_active === 1 && g.id !== method?.id && !(method && isDescendant(g.id, method.id)))
+        .filter((g) => depthOf(g.id) + (method ? heightOf(method.id) : 1) <= 3)
+        .map((g) => ({ value: g.id, label: g.name })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [groups, method, methods],
+  );
+  const parentLabel = parentId == null ? "" : groups.find((g) => g.id === parentId)?.name ?? "";
+
   const {
     data: parties = [],
     isLoading,
@@ -100,6 +145,8 @@ export function PaymentMethodDialog({
         sort: sort.trim() ? Number(sort) : undefined,
         remark: remark.trim(),
         through_party_id: agency ? partyId : undefined,
+        // 顶层传 0、否则传分组 id；内置渠道不动归属（服务端也会挡）
+        parent_id: system ? undefined : parentId ?? 0,
       }),
     onSuccess: (saved) => {
       void client.invalidateQueries({ queryKey: ["payment-methods"] });
@@ -180,6 +227,29 @@ export function PaymentMethodDialog({
                 </div>
                 {partyName && <p className="text-xs text-muted-foreground">结算和统计显示为「{name}」</p>}
               </>
+            )}
+            {/* 归属分组：非内置节点都能挂进分组树（分组可挂到上级分组、叶子可挂到分组）；顶层则留空 */}
+            {!system && (
+              <div className="space-y-1.5">
+                <div className="text-xs text-muted-foreground">归属分组（可选）</div>
+                <FilterChoose
+                  aria-label="归属分组"
+                  value={parentLabel}
+                  onChange={(label) => {
+                    const hit = parentChoices.find((c) => c.label === label);
+                    setParentId(hit ? hit.value : null);
+                    setSubmitted(false);
+                  }}
+                  options={parentChoices.map((c) => c.label)}
+                  placeholder="不分组（顶层）"
+                  emptyText="还没有分组，可先切到「分组」建一个乡镇分组"
+                />
+                {parentId != null && (
+                  <button type="button" className="text-xs text-primary" onClick={() => { setParentId(null); setSubmitted(false); }}>
+                    改回顶层
+                  </button>
+                )}
+              </div>
             )}
             <details className="group border-t pt-3">
               <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-muted-foreground hover:text-foreground">

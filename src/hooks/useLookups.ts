@@ -107,7 +107,8 @@ export function usePaymentMethodLabel(): (code: string | null | undefined) => st
 export function useSettlementMethods(allowAgency: boolean) {
   const { data } = usePaymentMethods();
   return useMemo(() => (data ?? [])
-    .filter(m => m.is_active === 1 && m.code !== "credit_writeoff" && (m.kind === "direct" || allowAgency))
+    .filter(m => m.is_active === 1 && m.code !== "credit_writeoff"
+      && (m.kind === "direct" || (m.kind === "agency" && allowAgency)))
     .sort((a, b) => a.sort - b.sort)
     .map(m => ({
       value: m.code,

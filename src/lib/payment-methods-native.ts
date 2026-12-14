@@ -8,6 +8,8 @@ export interface PaymentMethodSaveInput {
   name?: string;
   kind?: MethodKind;
   through_party_id?: number | null;
+  /** 归入的分组；0=顶层，>0=移入该分组，省略=不改 */
+  parent_id?: number | null;
   tone?: string;
   sort?: number;
   remark?: string;

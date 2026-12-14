@@ -25,9 +25,9 @@ import type { BatchPayLine, Settlement } from "@/mock/types";
 import type { PaymentMethod } from "@/lib/constants";
 import { money, rmbUpper } from "@/lib/format";
 import { SETTLEMENT_SCAN_LIMIT } from "@/lib/reports-native";
-import { useSettlementMethods, usePaymentMethodLabel, useStaffNames, useSetting, useStation } from "@/hooks/useLookups";
+import { usePaymentMethods, usePaymentMethodLabel, useStaffNames, useSetting, useStation } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
-import { Choose } from "@/components/business/Choose";
+import { PaymentMethodCascader } from "@/components/settlement/PaymentMethodCascader";
 import { MoneyLine } from "@/components/business/NumField";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -67,9 +67,9 @@ export function BatchPayDialog({
   const queryClient = useQueryClient();
   const { print: printReceipt, preview: printFallback } = useSilentReceiptPrint();
   const methodLabel = usePaymentMethodLabel();
-  // 候选与 PayForm/SettleForm 同源（useSettlementMethods）：直付 + 代收方式都可选，
-  // 选代收方式付款即直接记支付成功——不再有"批量只能直付"的半个口径
-  const channelOptions = useSettlementMethods(true);
+  // 候选与 PayForm/SettleForm 同源：直付 + 代收方式都可选，选代收方式付款即直接记支付成功——
+  // 不再有"批量只能直付"的半个口径。级联按分组树点选。
+  const { data: methods = [] } = usePaymentMethods();
 
   // 第一步：定人。关键字显式提交（回车 / 按钮），不吃输入中态
   const [kw, setKw] = useState("");
@@ -258,15 +258,13 @@ export function BatchPayDialog({
             </div>
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
               付款方式
-              <Choose
-                aria-label="付款方式"
+              <PaymentMethodCascader
+                rows={methods}
+                allowAgency
                 value={method}
-                onChange={(v) => setMethod(v as PaymentMethod)}
+                onChange={(code) => setMethod(code as PaymentMethod)}
                 invalid={method === ""}
-                options={[
-                  { value: "", label: "请选择" },
-                  ...channelOptions.filter((o) => o.value !== "credit_writeoff"),
-                ]}
+                exclude={["credit_writeoff"]}
               />
             </Label>
             {method === "" && <p className="-mt-2 text-xs text-destructive">请选择付款方式</p>}

@@ -22,6 +22,7 @@ use banghe_lib::auth::AuthProfile;
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::orders::{capture, create_order, save_party, settle, CaptureInput, CreateOrderInput, PartySaveInput, SettleInput};
 use banghe_lib::payments::{list_payments, method_dist};
+use banghe_lib::payment_methods::{list as list_methods, save as save_method, MethodSaveInput};
 use banghe_lib::settlements::{record_payment, RecordPaymentInput};
 use rusqlite::{params, Connection};
 
@@ -372,4 +373,79 @@ fn over_limit_range_is_refused_not_truncated() {
     assert!(list_payments(&conn, "2024-11-08", "2024-11-08").unwrap().is_empty(), "窗口收窄后照常给");
     // 分布在服务端聚合，行数与区间无关，不受上限牵连
     assert_eq!(method_dist(&conn, "2024-11-09", "2024-11-09").unwrap().iter().map(|d| d.fen).sum::<i64>(), 200_100);
+}
+
+// ---------------------------------------------------------- 支付方式分组树（0051）
+
+/// 构造一个 `MethodSaveInput`（该结构未 derive Default，字段全 Option）。
+fn method_input(kind: &str, name: &str, party: Option<i64>, parent: Option<i64>) -> MethodSaveInput {
+    MethodSaveInput {
+        id: None,
+        code: None,
+        name: Some(name.into()),
+        kind: Some(kind.into()),
+        through_party_id: party,
+        parent_id: parent,
+        tone: None,
+        sort: None,
+        remark: None,
+    }
+}
+
+/// 钉住分组树写入路径，尤其回归 0051 后 `would_depth` 读顶层分组 NULL `parent_id`
+/// 曾抛 "Invalid column type Null" 的那处崩溃。
+#[test]
+fn grouping_tree_assigns_and_caps_depth() {
+    let conn = db();
+    // 代收主体用任一启用 party 即可（require_active_party 只校验 status/deleted，不限类型）
+    let party = new_party(&conn, "城东村主体", "341204199301272031");
+
+    // 1) 顶层分组：parent_id 应为 NULL
+    let g1 = save_method(&conn, &admin(), method_input("group", "乡镇甲", None, None)).expect("顶层分组应建成");
+    assert_eq!(g1.kind, "group");
+    assert_eq!(g1.parent_id, None, "顶层分组无上级");
+
+    // 2) 把代收方式存进顶层分组——正是崩溃回归点：would_depth 要读 g1 的 NULL parent_id
+    let leaf = save_method(&conn, &admin(), method_input("agency", "村A代收", Some(party), Some(g1.id)))
+        .expect("代收方式应能归入顶层分组");
+    assert_eq!(leaf.kind, "agency");
+    assert_eq!(leaf.parent_id, Some(g1.id));
+
+    // 3) 三级：乡镇 › 片区 › 村组，逐层归组都应放行
+    let g2 = save_method(&conn, &admin(), method_input("group", "片区A", None, Some(g1.id))).expect("二级分组应放行");
+    assert_eq!(g2.parent_id, Some(g1.id));
+    let g3 = save_method(&conn, &admin(), method_input("group", "村级组", None, Some(g2.id))).expect("三级分组应放行");
+    assert_eq!(g3.parent_id, Some(g2.id));
+
+    // 4) 超三级被拒：再往三级分组下挂第四层
+    let err = save_method(&conn, &admin(), method_input("group", "第四层", None, Some(g3.id)))
+        .map(|_| ())
+        .expect_err("第四层分组应被拒");
+    assert!(err.contains("三级"), "拒绝文案要点明层级上限：{err}");
+
+    // 5) 读路径同样覆盖 NULL 与有值两种 parent_id（list 的 map_row 读 Option）
+    let all = list_methods(&conn).unwrap();
+    let find = |id: i64| all.iter().find(|m| m.id == id).expect("应能读回该行");
+    assert_eq!(find(g1.id).parent_id, None);
+    assert_eq!(find(leaf.id).parent_id, Some(g1.id));
+    assert_eq!(find(g3.id).parent_id, Some(g2.id));
+}
+
+/// 分组节点不能被选作付款方式：`agency` 才强制绑收款单位，`group` 不得带 through_party_id。
+#[test]
+fn group_node_rejects_payee_and_agency_requires_it() {
+    let conn = db();
+    let party = new_party(&conn, "城西村主体", "341204199301272032");
+
+    // 分组节点指定收款单位 → 拒
+    let e1 = save_method(&conn, &admin(), method_input("group", "坏分组", Some(party), None))
+        .map(|_| ())
+        .expect_err("分组节点不能带收款单位");
+    assert!(e1.contains("分组节点"), "{e1}");
+
+    // 代收方式不选收款单位 → 拒
+    let e2 = save_method(&conn, &admin(), method_input("agency", "坏代收", None, None))
+        .map(|_| ())
+        .expect_err("代收方式必须选收款单位");
+    assert!(e2.contains("收款单位"), "{e2}");
 }

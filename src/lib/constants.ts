@@ -284,7 +284,7 @@ export const PAYMENT_METHOD: Record<string, string> = {
 };
 
 /** 与 Rust `payment_methods::MethodDef` 对齐（snake_case 序列化，见 src-tauri/src/payment_methods.rs） */
-export type MethodKind = "direct" | "agency";
+export type MethodKind = "direct" | "agency" | "group";
 export interface PaymentMethodDef {
   id: number;
   code: string;
@@ -292,13 +292,15 @@ export interface PaymentMethodDef {
   kind: MethodKind;
   through_party_id: number | null;
   through_party_name: string;
+  /** 所属分组（kind='group' 的行）；null=顶层。与 Rust MethodDef.parent_id 对齐 */
+  parent_id: number | null;
   tone: string | null;
   is_system: number;
   is_active: number;
   sort: number;
   remark: string | null;
 }
-export const METHOD_KIND: Record<MethodKind, string> = { direct: "直接付款", agency: "代收付" };
+export const METHOD_KIND: Record<MethodKind, string> = { direct: "直接付款", agency: "代收付", group: "分组" };
 
 export type PaymentStatus = "unpaid" | "partial" | "paid" | "not_required";
 

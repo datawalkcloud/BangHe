@@ -38,8 +38,9 @@ import { previewSettlement } from "@/lib/calc";
 import { lookupPrice, packageDeduct01kg, settleDefaults } from "@/lib/settle-defaults";
 import { actorId, useSession } from "@/store/session";
 import { useHotkey } from "@/hooks/useHotkey";
-import { useSettlementMethods, useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
+import { usePaymentMethods, useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
 import { Choose } from "@/components/business/Choose";
+import { PaymentMethodCascader } from "@/components/settlement/PaymentMethodCascader";
 import { ComboBox } from "@/components/business/ComboBox";
 import { MoneyField, MoneyLine, PriceField, WeightField } from "@/components/business/NumField";
 import { ToneBadge } from "@/components/business/badges";
@@ -100,7 +101,7 @@ export function SettleForm({
 
   /** 本单是否归入代收付（农户档案挂了默认代收方式 → 磅单带出代收主体名） */
   const defaultPayee = order.agency_payee_name;
-  const channelOptions = useSettlementMethods(can("pay.record"));
+  const { data: methods = [] } = usePaymentMethods();
   const startUnpaid = !!defaultPayee || (defaultUnpaid && allowCredit);
   /**
    * 能不能把这张单结掉。`settle.create`（出纳/站长）含当场付款；`settle.credit` 是磅员那条
@@ -122,11 +123,10 @@ export function SettleForm({
    * 未勾当场已付时可留空挂账，也可以选择本单全额代收。
    */
   const [method, setMethod] = useState<PaymentMethod | "">("");
-  const selectedMethod = channelOptions.find(o => o.value === method);
-  const agencyPayee = defaultPayee || selectedMethod?.payee;
+  const selectedMethod = methods.find((o) => o.code === method);
+  const agencyPayee = defaultPayee || (selectedMethod?.kind === "agency" ? selectedMethod.through_party_name : undefined);
   const [directNow, setPayNow] = useState(!startUnpaid);
   const payNow = !agencyPayee && directNow;
-  const [signed, setSigned] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
   const { options: priceOptions } = useQuickOptions("price");
   // 结算等级下拉按本单品种的等级字典取数（§9.29），不再吃写死的全局枚举
@@ -158,7 +158,6 @@ export function SettleForm({
     setOther(d.other_deduct_01kg);
     setFeeFen(d.deduction_fee_fen);
     setOverrideReason(d.price_override_reason);
-    setSigned(order.payment_status === "paid");
     // 换单要连付款意图一起复位：上一单改成"挂账"的意图留着，下一单会默默挂出另一笔账
     setPayNow(!startUnpaid);
     // 支付方式同样不跨单带过去：上一单怎么付是上一单的事，留着等于又替下一单认了一遍
@@ -211,7 +210,7 @@ export function SettleForm({
         settler_id: actorId(),
         price_list_id: matchesList && listed ? listed.id : null,
         price_override_reason: showReason ? overrideReason.trim() : null,
-        party_signed: signed,
+        party_signed: false, // 签字流程当前不走系统，不在结算时记录农户签字
         grade: grade || null,
       }),
     onSuccess: (r) => {
@@ -499,40 +498,32 @@ export function SettleForm({
       </div>
 
       <div className="flex flex-col gap-1">
-        {!defaultPayee && <div className="grid grid-cols-2 items-end gap-1.5">
-          <Label className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+        {!defaultPayee && <div className="flex flex-col gap-2">
+          <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
             支付方式
-            <Choose
-              aria-label="支付方式"
+            <PaymentMethodCascader
+              rows={methods}
+              allowAgency={can("pay.record")}
               value={method}
               onChange={(v) => {
+                const chosen = methods.find((o) => o.code === v);
                 setMethod(v);
-                setPayNow(v ? !channelOptions.find(o => o.value === v)?.payee : !startUnpaid);
+                setPayNow(v ? chosen?.kind !== "agency" : !startUnpaid);
                 setPaidFen(null);
               }}
               disabled={!can("pay.record") || settle.isPending}
               invalid={gate?.field === "method"}
-              options={[
-                // 未选就是一枚真选项（空串），不是"没渲染出来的值"：原生 select 找不到匹配项时
-                // 会自顾自显示第一项，那就又变成了"默认现金"
-                { value: "", label: "请选择" },
-                ...channelOptions,
-              ]}
+              exclude={["credit_writeoff"]}
             />
           </Label>
-          <div className="flex flex-col gap-1 pb-0.5 text-xs">
-            <Label className="flex items-center gap-1 text-xs">
-              <Checkbox checked={payNow} onCheckedChange={(v) => {
-                setPayNow(v === true);
-                if (!v) setMethod("");
-              }} disabled={!allowCredit || !!agencyPayee || !can("pay.record")} />
-              当场已付
-            </Label>
-            <Label className="flex items-center gap-1 text-xs">
-              <Checkbox checked={signed} onCheckedChange={(v) => setSigned(v === true)} />
-              售粮人已签字
-            </Label>
-          </div>
+          <Label className="flex w-fit items-center gap-1 text-xs">
+            <Checkbox checked={payNow} onCheckedChange={(v) => {
+              setPayNow(v === true);
+              if (!v) setMethod("");
+            }} disabled={!allowCredit || !!agencyPayee || !can("pay.record")} />
+            当场已付
+          </Label>
+          {/* 「售粮人已签字」勾选暂不展示——签字流程当前不走系统 */}
         </div>}
         {agencyPayee && <div className="rounded-md bg-primary/10 p-3 text-sm">
           <b>代收付 · {agencyPayee}</b>

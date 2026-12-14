@@ -72,10 +72,11 @@ crate::db_enum! {
 }
 
 crate::db_enum! {
-    /// 代收方式的归属：direct=直接付给售粮方；agency=代收付到某主体（村集体/合作社/粮商等任意 party）
+    /// 归属：direct=直接付给售粮方；agency=代收付到某主体（村集体/合作社/粮商等任意 party）；group=级联分组节点（仅导航，不可选为付款方式）
     MethodKind {
         Direct => "direct",
         Agency => "agency",
+        Group => "group",
     }
 }
 crate::db_enum! {

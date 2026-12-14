@@ -24,9 +24,9 @@ import { api } from "@/lib/api";
 import type { PaymentMethod } from "@/lib/constants";
 import { money, rmbUpper } from "@/lib/format";
 import { unpaidFen } from "@/lib/settle-gate";
-import { useSettlementMethods, usePaymentMethodLabel, useStaffNames, useStation, useSetting } from "@/hooks/useLookups";
+import { usePaymentMethods, usePaymentMethodLabel, useStaffNames, useStation, useSetting } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
-import { Choose } from "@/components/business/Choose";
+import { PaymentMethodCascader } from "@/components/settlement/PaymentMethodCascader";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { KeypadInput, alnumKeys, digitKeys } from "@/components/ui/keypad";
@@ -46,16 +46,16 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
   const methodLabel = usePaymentMethodLabel();
   /** 已归入代收方式：付款方式钉死在该代收码上，这里不再让人重选渠道 */
   const assignedAgency = settlement.agency_method_code ?? "";
-  const channelOptions = useSettlementMethods(
-    !assignedAgency && settlement.payment_status === "unpaid" && settlement.paid_fen === 0 && left > 0,
-  );
+  const { data: methods = [] } = usePaymentMethods();
+  const allowAgency =
+    !assignedAgency && settlement.payment_status === "unpaid" && settlement.paid_fen === 0 && left > 0;
 
   const [amountYuan, setAmountYuan] = useState("");
   /** 空串＝还没选，与 `SettleForm` 同一条口径（见文件头） */
   const [method, setMethod] = useState<PaymentMethod | "">("");
-  const selected = assignedAgency ? undefined : channelOptions.find((o) => o.value === method);
+  const selected = assignedAgency ? undefined : methods.find((m) => m.code === method);
   /** 选了个代收方式＝「转入」动作（不记流水）；否则＝登记付款 */
-  const agencyPayee = selected?.payee;
+  const agencyPayee = selected?.kind === "agency" ? selected.through_party_name : undefined;
   const isAssign = !!agencyPayee;
   const payMethod = assignedAgency || method;
   const [tradeNo, setTradeNo] = useState("");
@@ -202,12 +202,14 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
     <div className="flex flex-col gap-3">
       <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
         付款方式
-        <Choose
-          aria-label="付款方式"
+        <PaymentMethodCascader
+          rows={methods}
+          allowAgency={allowAgency}
           value={method}
-          disabled={pay.isPending}
           onChange={setMethod}
-          options={[{ value: "", label: "请选择" }, ...channelOptions]}
+          disabled={pay.isPending}
+          invalid={!assignedAgency && method === ""}
+          exclude={["credit_writeoff"]}
         />
       </Label>
       {agencyPayee ? (
