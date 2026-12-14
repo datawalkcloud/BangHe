@@ -106,13 +106,14 @@ if not TOKEN:
 
 ASSET_TPL = "banghe-{version}-windows-x64-setup.exe"
 
-# 发行版附件直链会 302 到 foruda 的签名地址，CDN 滞后按分钟计。构建 #13 里 tag、附件、raw
-# 强推、镜像发行版全都做完了，releases/download/latest/latest.json 仍回旧版，50s 的回读
-# 窗口把已经发成功的发布判成红。窗口按实测放宽，并让每次回读把看到的版本打进日志——
-# 再判红时日志本身就能分清是 CDN 没热（客户端此时仍可退 raw）还是附件真没挂上。
-REL_READBACK_TRIES = 18
+# 判定发布成败一律走 git/v5（直读仓库，强推完即新）：发行版附件 + raw 分支清单。
+# 客户端 endpoints 首位的 `releases/download/latest/latest.json` 会 302 到 foruda，
+# Gitee CDN 按分钟级滞后——构建 #13/#1.4.3 实测：tag、附件、raw、镜像发行版全都做完了，
+# 别名还回旧版，把它当门槛就把已经发成功的发布判成红（每版必红 = 用户说的"老是失败"）。
+# 所以别名这条只"尽力等一等"（信息性、软失败），超时不退码；真正的成败看下面两项权威校验。
+REL_READBACK_TRIES = 6    # 别名 latest 的尽力轮询，暖了就早退；不再是发布成败的判据
 REL_READBACK_WAIT = 10
-RAW_READBACK_TRIES = 9
+RAW_READBACK_TRIES = 9    # raw 分支清单（v5 contents 读 git），这是权威判据之一
 RAW_READBACK_WAIT = 10
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -451,50 +452,59 @@ def main() -> None:
             ensure_src_tag(repo, tag, auth, env)
             make_release(SRC_REPO, tag, version, body_path, "master", [exe, gitee_manifest])
 
-        # 客户端 endpoints 首位是发行版里的这份清单（releases/download/latest/latest.json，
-        # latest 由 Gitee 解析到最新发行版）；这条是客户端实际要拉的地址，只能等它自己通。
-        rel_manifest = (f"{GITEE_HOST}/{OWNER}/{REPO}"
-                        f"/releases/download/latest/latest.json")
-        seen = ""
-        for i in range(REL_READBACK_TRIES):
-            man = fetch_json(rel_manifest)
-            if man.get("version") == version:
-                log(f"发行版更新清单已生效：{rel_manifest}（版本 {version}，"
-                    f"第 {i + 1}/{REL_READBACK_TRIES} 次回读）")
-                break
-            seen = str(man.get("version") or "（读不到）")
-            if i + 1 < REL_READBACK_TRIES:
-                log(f"  第 {i + 1}/{REL_READBACK_TRIES} 次回读到 {seen}，"
-                    f"等 {REL_READBACK_WAIT}s 再试")
-                time.sleep(REL_READBACK_WAIT)
-        else:
-            names = release_asset_names(REPO, tag)
-            if "latest.json" not in names:
-                fail(f"发行版 {tag} 的附件只有 {names or '（空）'}，没挂上 latest.json，"
-                     f"客户端 endpoints 首位 {rel_manifest} 会 404。"
-                     "\n（附件里只有安装包 = 流水线跑的是 Gitee 镜像仓 master 的旧脚本："
-                     "先在 Gitee 仓库页点「同步」把改动带过去，再重跑）")
-            fail(f"latest.json 已挂上（附件 {names}），但 {rel_manifest} 回读到的始终是 {seen}，"
-                 f"本次 {version} 没生效（已等 "
-                 f"{REL_READBACK_TRIES * REL_READBACK_WAIT}s）；客户端会退到 raw 那条兜底")
+        # —— 成败以 git/v5 权威事实判定，别名 latest 的 CDN 滞后不判红 ——
+        # 1) 发行版附件（v5，直读库、不受 CDN 影响）：安装包与 latest.json 都得挂上。
+        names = release_asset_names(REPO, tag)
+        if "latest.json" not in names or asset_name not in names:
+            fail(f"发行版 {tag} 附件不全（实际 {names or '（空）'}，应含 {asset_name} 与 latest.json）。"
+                 "\n（只有安装包 = 流水线跑的是 Gitee 镜像仓 master 的旧脚本："
+                 "先在 Gitee 仓库页点「同步」把改动带过去，再重跑）")
 
-        # raw 清单是 endpoints 的兜底：回读优先走 v5 contents（读的是 git，不受 CDN 滞后影响），
-        # 但那次接口调用本身可能 403/限流而退到 raw 直链——同样要给它重试的余地。
+        # 2) raw 分支清单（v5 contents 读 git，强推完即新）：版本对、安装包已改指发行版附件。
+        #    这是客户端 endpoints 的兜底入口，也是判发布的硬依据。
         for i in range(RAW_READBACK_TRIES):
             if raw_is_ready(raw_manifest(), version, tag):
                 log(f"raw 更新清单已就位：{GITEE_HOST}/{OWNER}/{REPO}/raw/{BRANCH}/latest.json"
                     f"（版本 {version}，安装包走发行版附件，"
                     f"第 {i + 1}/{RAW_READBACK_TRIES} 次回读）")
-                log(f"发行版页面：{GITEE_HOST}/{OWNER}/{REPO}/releases/tag/{tag}")
-                if SRC_REPO and SRC_REPO != REPO:
-                    log(f"           {GITEE_HOST}/{OWNER}/{SRC_REPO}/releases/tag/{tag}")
-                return
+                break
             if i + 1 < RAW_READBACK_TRIES:
                 log(f"  第 {i + 1}/{RAW_READBACK_TRIES} 次回读 raw 清单未就位，"
                     f"等 {RAW_READBACK_WAIT}s 再试")
                 time.sleep(RAW_READBACK_WAIT)
-        fail(f"raw {BRANCH} 上的 latest.json 回读不到版本 {version} 的发行版附件地址"
-             f"（已等 {RAW_READBACK_TRIES * RAW_READBACK_WAIT}s），客户端只剩 GitHub 那条兜底")
+        else:
+            fail(f"raw {BRANCH} 上的 latest.json 回读不到版本 {version} 的发行版附件地址"
+                 f"（已等 {RAW_READBACK_TRIES * RAW_READBACK_WAIT}s），客户端只剩 GitHub 那条兜底")
+
+        # 3) 别名 latest（客户端 endpoints 首位）：尽力等 CDN 热起来，滞后只告警不判红。
+        #    此刻 raw 已确认到位，客户端即便拉到旧别名也会退到 raw；别名随后自行刷新。
+        rel_manifest = (f"{GITEE_HOST}/{OWNER}/{REPO}"
+                        f"/releases/download/latest/latest.json")
+        alias_ok = False
+        for i in range(REL_READBACK_TRIES):
+            if fetch_json(rel_manifest).get("version") == version:
+                alias_ok = True
+                log(f"发行版更新清单别名已生效：{rel_manifest}（版本 {version}，"
+                    f"第 {i + 1}/{REL_READBACK_TRIES} 次回读）")
+                break
+            if i + 1 < REL_READBACK_TRIES:
+                time.sleep(REL_READBACK_WAIT)
+        if not alias_ok:
+            log(f"::warning::{rel_manifest} 仍回旧版（foruda CDN 分钟级滞后），但发行版附件与 raw "
+                f"清单都已确认 {version}，判定发布成功；别名会自行热起来，期间客户端退到 raw 兜底。")
+
+        # 4) 镜像源码仓的发行版（首页展示用）：缺了不影响下载入口（在 {REPO}），只提示。
+        if SRC_REPO and SRC_REPO != REPO:
+            src_names = release_asset_names(SRC_REPO, tag)
+            if "latest.json" not in src_names:
+                log(f"::warning::{SRC_REPO} 的 {tag} 发行版附件不含 latest.json（{src_names or '（空）'}）；"
+                    f"下载入口在 {REPO}，不影响本次发布，可稍后单独补。")
+
+        log(f"发行版页面：{GITEE_HOST}/{OWNER}/{REPO}/releases/tag/{tag}")
+        if SRC_REPO and SRC_REPO != REPO:
+            log(f"           {GITEE_HOST}/{OWNER}/{SRC_REPO}/releases/tag/{tag}")
+        log("Gitee 发布完成：raw 下载镜像与发行版已更新（别名 latest 的 CDN 刷新可能有分钟级滞后）")
+        return
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
