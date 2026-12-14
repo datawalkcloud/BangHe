@@ -516,13 +516,6 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
           />
         </div>
 
-        {/* 这一句是本屏唯一能挡住"同一件事填两遍"的地方：扣水/扣杂在计算单里还会再出现一次
-            （那才是进结算、进票面的真值）。不点明"这里是建议"，化验员与出纳就会各录一遍，
-            事后也说不清哪份算数。 */}
-        <p className="text-[11px] text-muted-foreground">
-          扣水 / 扣杂 是化验给出的<span className="text-foreground">建议值</span>：结算与票面按计算单里确认的那份算。
-        </p>
-
         {decision === "reject" && (
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
             <span>拒收原因（必填，不少于 {REASON_MIN} 字）</span>

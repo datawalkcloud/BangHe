@@ -47,7 +47,7 @@ export function PageHeader({
             两者都可收缩时按比例挤下来先把标题截成「磅房…」——标题是这一行的锚，
             宁可说明一个字不剩，也不能让标题打省略号。 */}
         <div className={cn("flex min-w-0 flex-1 items-baseline gap-2", actionsBelow && "basis-full")}>
-          <h1 className="max-w-full shrink-0 truncate text-base font-semibold">{title}</h1>
+          <h1 data-heading className="max-w-full shrink-0 truncate text-base font-semibold">{title}</h1>
           {description && <p className="min-w-0 truncate text-xs text-muted-foreground">{description}</p>}
         </div>
         {actions && <div className={cn("flex shrink-0 flex-wrap items-center gap-2", !actionsRight && "ml-auto")}>{actions}</div>}
@@ -103,7 +103,7 @@ export function PagePending() {
 export function SectionTitle({ children, extra }: { children: ReactNode; extra?: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-2">
-      <h2 className="text-sm font-semibold">{children}</h2>
+      <h2 data-heading className="text-sm font-semibold">{children}</h2>
       {extra}
     </div>
   );

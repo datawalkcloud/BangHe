@@ -1076,9 +1076,6 @@ export function WorkstationPage() {
               </>
             ) : (
               <>
-                制单后一张流转卡<b className="font-semibold">刷一次推进一步</b>：毛重 → 皮重 → 要收钱再刷一次当场结清。
-                客户拿码单回来<b className="font-semibold">直接扫票面码</b>就地结算；挂账的回头收尾款，
-                在「结算台账」点开那张结算单登记付款。票没带或丢了，在上方在途条点中那张单再按「去结算」。
                 <Kbd>F7</Kbd> 制单 <Kbd>空格</Kbd>/<Kbd>P</Kbd> 捕获 <Kbd>F5</Kbd> 化验 <Kbd>F9</Kbd> 打印
               </>
             )

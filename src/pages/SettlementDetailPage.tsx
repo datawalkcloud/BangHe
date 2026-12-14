@@ -223,13 +223,10 @@ export function SettlementDetailBody({
                       { label: "售粮人编号", value: <span className="tnum">#{s.party_id}</span> },
                       { label: "覆盖期间", value: <span className="tnum">{`${s.period_from} ~ ${s.period_to}`}</span> },
                       { label: "主付款方式", value: methodLabel(s.agency_method_code ?? s.main_method) },
-                      { label: "结算重量", value: <span className="tnum">{weight(s.total_settle_01kg)}</span> },
-                      { label: "扣重合计", value: <span className="tnum">{weight(s.total_deduct_01kg)}</span> },
-                      {
-                        label: "售粮人签字",
-                        value: s.signed_by_party === 1 ? <ToneBadge tone="success">已签字</ToneBadge> : <ToneBadge tone="warning">未签字</ToneBadge>,
-                      },
-                      { label: "结算时间", value: <span className="tnum">{dateTime(s.settled_at)}</span> },
+                       { label: "结算重量", value: <span className="tnum">{weight(s.total_settle_01kg)}</span> },
+                       { label: "扣重合计", value: <span className="tnum">{weight(s.total_deduct_01kg)}</span> },
+                       // 「售粮人签字」暂不在系统展示——签字流程当前不走系统。
+                       { label: "结算时间", value: <span className="tnum">{dateTime(s.settled_at)}</span> },
                       { label: "备注", value: orDash(s.remark), span: 2 },
                     ]}
                   />

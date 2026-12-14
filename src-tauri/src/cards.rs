@@ -232,6 +232,28 @@ fn load_card(conn: &Connection, card_no: &str) -> Result<Option<CardPoolRow>, St
         .map_err(|e| format!("读取卡信息失败：{e}"))
 }
 
+/// 恢复已注销的卡（retired → in_pool）：清掉注销时间与原因，回到空闲可发放。
+/// 只影响卡池一行，不动任何磅单；在册/在用的卡无需恢复，直接拦下。
+pub fn pool_restore(conn: &Connection, actor: &AuthProfile, card_no_raw: &str) -> Result<CardPoolRow, String> {
+    let card_no = normalize_card_no(card_no_raw);
+    let status: String = conn
+        .query_row("SELECT status FROM card WHERE card_no = ?1", params![card_no], |r| r.get(0))
+        .optional()
+        .map_err(|e| format!("读取卡失败：{e}"))?
+        .ok_or_else(|| "该卡未在卡池登记，无需恢复".to_string())?;
+    if status != "retired" {
+        return Err("该卡不是注销状态，无需恢复".into());
+    }
+    let now = now_iso();
+    conn.execute(
+        "UPDATE card SET status = 'in_pool', retired_at = NULL, retire_reason = NULL, updated_at = ?2, updated_by = ?3 WHERE card_no = ?1",
+        params![card_no, now, actor.id],
+    )
+    .map_err(|e| format!("恢复失败：{e}"))?;
+    audit(conn, actor, "card.restore", "card", &card_no, Some("注销卡恢复回池"), None);
+    load_card(conn, &card_no)?.ok_or_else(|| "恢复后读取卡信息失败".to_string())
+}
+
 // --------------------------------------------------------------------- 发卡 / 定位 / 回收
 
 /// 发卡（in_pool → in_use）。按 06 §4.1 五道闸门顺序过，第一道不过就停并说清是哪道。
@@ -495,6 +517,11 @@ pub async fn card_pool_register(app: AppHandle, input: RegisterInput) -> Result<
 #[tauri::command]
 pub async fn card_pool_retire(app: AppHandle, input: RetireInput) -> Result<CardPoolRow, String> {
     write_tx(&app, move |conn, actor| pool_retire(conn, actor, input), &["station_master"], "注销流转卡").await
+}
+
+#[tauri::command]
+pub async fn card_pool_restore(app: AppHandle, card_no: String) -> Result<CardPoolRow, String> {
+    write_tx(&app, move |conn, actor| pool_restore(conn, actor, &card_no), &["station_master"], "恢复流转卡").await
 }
 
 #[tauri::command]

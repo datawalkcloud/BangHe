@@ -19,7 +19,7 @@
  */
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ScanLineIcon, Trash2Icon } from "lucide-react";
+import { RotateCcwIcon, ScanLineIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { CardPoolRow } from "@/mock/types";
@@ -90,6 +90,17 @@ export function CardsPage() {
     onError: (e: Error) => toast.error(`注销失败：${e.message}`),
   });
 
+  const [restore, setRestore] = useState<CardPoolRow | null>(null);
+  const doRestore = useMutation({
+    mutationFn: () => api.cardPoolRestore(restore!.card_no),
+    onSuccess: () => {
+      toast.success("已恢复回池，该卡重新可发放");
+      setRestore(null);
+      qc.invalidateQueries({ queryKey: ["cards"] });
+    },
+    onError: (e: Error) => toast.error(`恢复失败：${e.message}`),
+  });
+
   const columns = useMemo<Column<CardPoolRow>[]>(
     () => [
       { key: "card_no", header: "卡号", cell: (r) => <span className="tnum font-medium">{r.card_no}</span> },
@@ -118,8 +129,18 @@ export function CardsPage() {
       {
         key: "action",
         header: "操作",
-        cell: (r) =>
-          can("device.manage") && r.status !== "retired" ? (
+        cell: (r) => {
+          if (!can("device.manage")) return null;
+          return r.status === "retired" ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => setRestore(r)}
+            >
+              <RotateCcwIcon />
+              恢复
+            </Button>
+          ) : (
             <Button
               size="xs"
               variant="ghost"
@@ -131,7 +152,8 @@ export function CardsPage() {
               <Trash2Icon />
               注销
             </Button>
-          ) : null,
+          );
+        },
       },
     ],
     [can],
@@ -230,6 +252,25 @@ export function CardsPage() {
             </Button>
             <Button size="sm" variant="destructive" disabled={retireReason.trim().length < REASON_MIN || doRetire.isPending} onClick={() => doRetire.mutate()}>
               {doRetire.isPending ? "注销中…" : "确认注销"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={restore != null} onOpenChange={(v) => !v && setRestore(null)}>
+        <DialogContent className="max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-semibold">恢复流转卡 {restore?.card_no}</DialogTitle>
+          </DialogHeader>
+          <p className="text-xs text-muted-foreground">
+            恢复后回到空闲状态，重新可发放、可制单；只动卡池一行，不影响任何磅单与历史注销留痕。
+          </p>
+          <DialogFooter>
+            <Button size="sm" variant="outline" onClick={() => setRestore(null)}>
+              取消
+            </Button>
+            <Button size="sm" disabled={doRestore.isPending} onClick={() => doRestore.mutate()}>
+              {doRestore.isPending ? "恢复中…" : "确认恢复"}
             </Button>
           </DialogFooter>
         </DialogContent>

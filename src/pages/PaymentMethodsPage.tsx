@@ -16,7 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { EmptyState, PageHeader } from "@/components/business/layout";
+import { EmptyState, PAGE_CARD, PageHeader } from "@/components/business/layout";
 import { PaymentMethodDialog } from "@/components/settlement/PaymentMethodDialog";
 import { GroupDialog } from "@/components/settlement/GroupDialog";
 import { cn } from "cn";
@@ -299,33 +299,32 @@ export function PaymentMethodsPage() {
           )
         }
       />
-      <div className="min-h-0 flex-1 overflow-auto p-4">
+      <div
+        data-drop-root
+        className={cn(
+          PAGE_CARD,
+          "transition-colors",
+          isOverRoot && "bg-primary/5 ring-1 ring-inset ring-primary",
+        )}
+      >
         {isError ? (
           <EmptyState title="支付方式加载失败" />
         ) : isPending ? (
           <EmptyState title="正在加载…" />
-        ) : (
-          <div
-            data-drop-root
-            className={cn(
-              "rounded-lg border bg-background px-3 py-1 transition-colors",
-              isOverRoot && "border-dashed border-primary bg-primary/5",
-            )}
-          >
-            {roots.length === 0 ? (
-              <div className="py-6 text-center text-sm text-muted-foreground">
-                还没有支付方式。点右上「新增方式 / 新增分组」开始。
-              </div>
-            ) : (
-              roots.map((n, i) => (
-                <div key={n.id}>
-                  {isOverRoot && drop!.index === i && line}
-                  {n.kind === "group" ? groupBlock(n, 0) : methodRow(n, 0)}
-                </div>
-              ))
-            )}
-            {isOverRoot && drop!.index === roots.length && line}
+        ) : roots.length === 0 ? (
+          <div className="py-6 text-center text-sm text-muted-foreground">
+            还没有支付方式。点右上「新增方式 / 新增分组」开始。
           </div>
+        ) : (
+          <>
+            {roots.map((n, i) => (
+              <div key={n.id}>
+                {isOverRoot && drop!.index === i && line}
+                {n.kind === "group" ? groupBlock(n, 0) : methodRow(n, 0)}
+              </div>
+            ))}
+            {isOverRoot && drop!.index === roots.length && line}
+          </>
         )}
       </div>
 

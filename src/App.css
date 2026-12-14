@@ -430,6 +430,17 @@ textarea::placeholder {
   opacity: 1;
 }
 
+/* 全局检索按区块标题直达时的高亮：见 lib/heading-focus.ts。
+   写在层外，压过组件自带的背景/边框工具类，确保淡色底+描边在卡片、标题上都可见。
+   用 outline 不占布局、不动盒模型，闪完去掉不留位移。 */
+[data-heading][data-flash="1"] {
+  outline: 2px solid color-mix(in oklab, var(--primary) 65%, transparent);
+  outline-offset: 2px;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+  transition: outline-color .3s ease, background-color .3s ease;
+}
+
 /* ============================================================ 台账冻结列（05 §3 磅单中心末列「操作」） */
 
 /* 列多到要横向滚动时，把末列钉在右缘不跟着走——磅员找「详情」不该先拖滚动条。

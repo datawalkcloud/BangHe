@@ -25,6 +25,12 @@ export const PERMISSIONS: Record<string, Role[]> = {
   "order.destination": ["station_master", "keeper"],
   /** 调整业务定级：化验员定级、出纳结算时改判，站长兜底（与 Rust GRADE_ROLES 同源） */
   "order.grade": ["station_master", "inspector", "cashier"],
+  /**
+   * 调整收购品种：制单当场定，制单后在「身份与制单」摘要、化验区、结算框任一处改判
+   * （与 Rust `orders.rs::VARIETY_ROLES` 同源）。品种是单价与化验基准的锚，写错的口子
+   * 开在制单那一刻之后，所以制单岗（登记员/磅员）也要能就地纠正，不止站长。
+   */
+  "order.variety": ["station_master", "registrar", "weigher", "inspector", "cashier"],
   "tare.override": ["station_master"],
   /** 价目表维护（调价、新增价目）：这是"改站点挂的牌子"，只给站长。与 Rust `masters.rs` 同源 */
   "price.edit": ["station_master"],

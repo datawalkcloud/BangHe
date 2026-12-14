@@ -5,9 +5,10 @@
  * 之所以不做成四个路由文件：它们的骨架（列表 + 抽屉表单 + 权限闸门）完全同构，
  * 分开四份只会让"改一处交互要改四个文件"。
  *
- * 「员工与岗位」不在这里：它是账号与权限的档案，改动会直接影响谁能登录、谁可见什么，
- * 与操作审计、登录与权限属同一件事，因此挪到 `/system/staff` 与它们并列。
- * 本页只剩下与业务作业直接相关的品种、仓房、价目、参数——这些改了只影响磅单怎么打。
+ * 「员工与岗位」「常用语/快捷选项」「站点参数」都不在这里：前者是账号与权限的档案，改动会直接
+ * 影响谁能登录、谁可见什么；后两者是全站配置（一份话术字典、一批作业口径），一改就影响正在进行的
+ * 过磅作业。三件都与操作审计、登录与权限属同一件事，因此挪到 `/system/*` 与它们并列。
+ * 本页只剩下与业务作业直接相关的品种、仓房、价目——这些改的是数据内容，只影响磅单怎么打。
  *
  * 权限：档案写入一律要 `setting.write` 或 `price.edit`，
  * 页面上的表现是按钮 disabled + 旁边一句话说明当前岗位为什么不能改，
@@ -19,13 +20,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LockIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import type { AppSetting, Bank, GrainVariety, PriceList, QuickOption, VarietyCategory, VarietyGrade, Warehouse } from "@/mock/types";
-import type { Grade, QuickOptionKind } from "@/lib/constants";
-import { INDICATORS, QUICK_OPTION_KINDS } from "@/lib/constants";
+import type { Bank, GrainVariety, PriceList, VarietyCategory, VarietyGrade, Warehouse } from "@/mock/types";
+import type { Grade } from "@/lib/constants";
+import { INDICATORS } from "@/lib/constants";
 import { density, fromPercent, fromYuanPerKg, percent, price as fmtPrice, priceNumber, toYuanPerKg, todayISO, weight } from "@/lib/format";
-import { needsPrintVerify, verifyReceiptPrinter, type PrintVerify } from "@/lib/print-guard";
-import { SETTINGS_GROUP } from "@/lib/settings-catalog";
-import { useAllQuickOptions, useBanks, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useVisibleFields, useWarehouses, usePrices, useSettings } from "@/hooks/useLookups";
+import { useBanks, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useVisibleFields, useWarehouses, usePrices } from "@/hooks/useLookups";
 import { ALL, Choose } from "@/components/business/Choose";
 import { actorId, useActor, useSession } from "@/store/session";
 import { CreatableChoose } from "@/components/business/CreatableChoose";
@@ -46,27 +45,22 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { digitKeys, KeypadInput } from "@/components/ui/keypad";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
-export type MastersSection = "varieties" | "categories" | "grades" | "banks" | "warehouses" | "prices" | "options" | "settings";
-
-const SECTIONS: { key: MastersSection; label: string }[] = [
-  { key: "varieties", label: "品种与指标" },
-  { key: "categories", label: "品种分类" },
-  { key: "grades", label: "品种等级" },
-  { key: "banks", label: "开户银行" },
-  { key: "warehouses", label: "仓房与货位" },
-  { key: "prices", label: "收购价目表" },
-  { key: "options", label: "常用语/快捷选项" },
-  { key: "settings", label: "站点参数" },
-];
+/**
+ * 分区清单与 key 的权威定义在 `@/components/layout/app-features`（全局检索「按功能找」共用），
+ * 这里只重导出，让页面 tab 与检索命中永远是同一批。`options`/`settings` 是旧链接兼容段，
+ * 不在可检索分区里，所以路由入口类型用并集 MastersSectionInput。
+ */
+import { MASTERS_TABS as SECTIONS, type MastersSectionInput as MastersSection } from "@/components/layout/app-features";
+export type { MastersSection };
 
 export function MastersPage({ section }: { section: MastersSection }) {
+  if (section === "options") return <Navigate to="/system/$section" params={{ section: "options" }} replace />;
+  if (section === "settings") return <Navigate to="/system/$section" params={{ section: "settings" }} replace />;
   const current = SECTIONS.find((s) => s.key === section);
   // 分区名打错（比如 /masters/price 少了个 s）不能白屏，也不能页头说 A、正文演 B：
   // 直接重定向到真实分区，让地址栏、页头、正文三者一致
@@ -101,8 +95,6 @@ export function MastersPage({ section }: { section: MastersSection }) {
         {section === "banks" && <BanksSection />}
         {section === "warehouses" && <WarehousesSection />}
         {section === "prices" && <PricesSection />}
-        {section === "options" && <QuickOptionsSection />}
-        {section === "settings" && <SettingsSection />}
       </div>
     </div>
   );
@@ -1161,261 +1153,6 @@ function PricesSection() {
   );
 }
 
-/* ---------------------------------------------------------------- 常用语 */
-
-/**
- * 一条常用语的编辑态。排序号留空＝排到同类末尾：编号由后端算（真库 `save_quick_option`
- * 收到 0 就取 `MAX(sort_order)+1`，mock 同口径），前端不自己抢号。
- */
-interface QuickOptionForm {
-  id: number | null;
-  kind: QuickOptionKind;
-  label: string;
-  value: string;
-  sortOrder: string;
-  active: boolean;
-}
-
-function quickOptionForm(kind: QuickOptionKind, o?: QuickOption): QuickOptionForm {
-  if (!o) return { id: null, kind, label: "", value: "", sortOrder: "", active: true };
-  return {
-    id: o.id,
-    kind: o.kind,
-    label: o.label,
-    value: o.value,
-    sortOrder: String(o.sort_order),
-    active: o.is_active === 1,
-  };
-}
-
-function QuickOptionsSection() {
-  const { data: rows = [] } = useAllQuickOptions();
-  const queryClient = useQueryClient();
-  const can = useSession((s) => s.can);
-  const editable = can("setting.write");
-
-  const [form, setForm] = useState<QuickOptionForm | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<QuickOption | null>(null);
-  const patch = (p: Partial<QuickOptionForm>) => setForm((f) => (f ? { ...f, ...p } : f));
-
-  /** 六个字段用侧的下拉与本页共用 ["quick-options"] 这一份缓存，改完一起刷 */
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: ["quick-options"] });
-    void queryClient.invalidateQueries({ queryKey: ["audits"] });
-  };
-
-  const save = useMutation({
-    mutationFn: () =>
-      api.saveQuickOption({
-        id: form?.id ?? undefined,
-        operator_id: actorId(),
-        kind: form?.kind ?? "void",
-        label: (form?.label ?? "").trim(),
-        value: (form?.value ?? "").trim(),
-        sort_order: Number(form?.sortOrder) || 0,
-        is_active: form?.active ? 1 : 0,
-      }),
-    onSuccess: (o) => {
-      toast.success(`常用语「${o.label}」已保存`);
-      setForm(null);
-      refresh();
-    },
-    onError: (e: Error) => toast.error(`保存失败：${e.message}`),
-  });
-
-  const del = useMutation({
-    mutationFn: (id: number) => api.deleteQuickOption({ id, operator_id: actorId() }),
-    onSuccess: (o) => {
-      toast.success(`已删除常用语「${o.label}」`);
-      setPendingDelete(null);
-      refresh();
-    },
-    onError: (e: Error) => toast.error(`删除失败：${e.message}`),
-  });
-
-  const columns: Column<QuickOption>[] = [
-    {
-      key: "label",
-      header: "简称",
-      cell: (o) => (
-        <span className="flex items-center gap-1.5">
-          <span className="whitespace-nowrap">{o.label}</span>
-          {o.is_active === 0 && <ToneBadge tone="neutral">停用</ToneBadge>}
-        </span>
-      ),
-      sortValue: (o) => o.label,
-    },
-    {
-      key: "value",
-      header: "完整内容",
-      cell: (o) => <span className="text-xs text-muted-foreground">{o.value}</span>,
-    },
-    { key: "sort", header: "排序", align: "right", cell: (o) => <span className="tnum">{o.sort_order}</span>, sortValue: (o) => o.sort_order },
-    {
-      key: "op",
-      header: "操作",
-      cell: (o) => (
-        <span className="flex items-center gap-1">
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={!editable}
-            onClick={(e) => {
-              e.stopPropagation();
-              setForm(quickOptionForm(o.kind, o));
-            }}
-          >
-            编辑
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            className="text-destructive hover:text-destructive"
-            disabled={!editable}
-            onClick={(e) => {
-              e.stopPropagation();
-              setPendingDelete(o);
-            }}
-          >
-            <Trash2Icon /> 删除
-          </Button>
-        </span>
-      ),
-    },
-  ];
-
-  // 校验错误按字段归位，红框+红字直接标在简称/完整内容上
-  const qoLabelErr = form && !form.label.trim() ? "简称必填" : "";
-  const qoValueErr = form && !form.value.trim() ? "完整内容必填" : "";
-
-  /** 分组顺序按 QUICK_OPTION_KINDS（不按字母序、不按库里的 kind 字典序），与字段用侧的话术一致 */
-  return (
-    <div className="flex flex-col gap-3">
-      <SectionBar note="这里只是下拉候选，事由仍可手打。停用或删除都不影响历史单据。" />
-      {!editable && (
-        <CallOut tone="neutral" title="当前岗位只能查看">
-          需要站长岗位才能维护常用语。
-        </CallOut>
-      )}
-      {QUICK_OPTION_KINDS.map(({ kind, label, where }) => {
-        const group = rows.filter((r) => r.kind === kind).sort((a, b) => a.sort_order - b.sort_order);
-        const on = group.filter((r) => r.is_active === 1).length;
-        return (
-          <Card key={kind} size="sm" className="gap-0 p-0">
-            <CardHeader className="items-center px-3 py-2">
-              <div className="min-w-0">
-                <CardTitle className="text-sm font-semibold">{label}</CardTitle>
-                <CardDescription className="text-xs">用在：{where}</CardDescription>
-              </div>
-              <CardAction>
-                <div className="flex items-center gap-2">
-                  <span className="tnum text-xs text-muted-foreground">
-                    {on}/{group.length} 条启用
-                  </span>
-                  <Button size="xs" disabled={!editable} onClick={() => setForm(quickOptionForm(kind))}>
-                    {editable ? <PlusIcon /> : <LockIcon />}
-                    新增
-                  </Button>
-                </div>
-              </CardAction>
-            </CardHeader>
-            <CardContent className="p-0">
-            <DataTable
-              columns={columns}
-              rows={group}
-              rowKey={(o) => o.id}
-              rowClassName={(o) => (o.is_active === 1 ? undefined : "text-muted-foreground")}
-              empty={
-                <div className="flex items-center justify-center gap-2 px-3 py-4 text-xs text-muted-foreground">
-                  这一类已删空，工作台上只能手打。
-                  <Button size="xs" variant="ghost" disabled={!editable} onClick={() => setForm(quickOptionForm(kind))}>
-                    补一句
-                  </Button>
-                </div>
-              }
-            />
-            </CardContent>
-          </Card>
-        );
-      })}
-
-      <Dialog open={form !== null} onOpenChange={(v) => !v && setForm(null)}>
-        <DialogContent className="max-w-[520px]">
-          <DialogHeader>
-            <DialogTitle className="text-sm">
-              {form?.id == null ? `新增常用语 · ${form ? QUICK_OPTION_KINDS.find((k) => k.kind === form.kind)?.label : ""}` : `编辑常用语「${form?.label}」`}
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              简称是下拉清单上显示的短词，完整内容是点选后填进文本框的那句话，两者可以不一样。
-            </DialogDescription>
-          </DialogHeader>
-          {form && (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="分类">
-                <Choose
-                  aria-label="常用语分类"
-                  value={form.kind}
-                  onChange={(v) => patch({ kind: v })}
-                  options={QUICK_OPTION_KINDS.map((k) => ({ value: k.kind, label: k.label }))}
-                />
-              </Field>
-              <DecimalField label="排序号" value={form.sortOrder} onChange={(v) => patch({ sortOrder: v })} placeholder="留空排到末尾" />
-              <Field label="简称 *" error={qoLabelErr || undefined}>
-                <Input value={form.label} onChange={(e) => patch({ label: e.target.value })} aria-invalid={qoLabelErr ? true : undefined} className="text-sm" />
-              </Field>
-              <Field label="完整内容 *" error={qoValueErr || undefined}>
-                <Input value={form.value} onChange={(e) => patch({ value: e.target.value })} aria-invalid={qoValueErr ? true : undefined} className="text-sm" />
-              </Field>
-              <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
-                <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="启用常用语" />
-                启用（停用后不再出现在下拉里）
-              </Label>
-            </div>
-          )}
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setForm(null)}>
-              取消
-            </Button>
-            <Button disabled={!!(qoLabelErr || qoValueErr) || save.isPending} onClick={() => save.mutate()}>
-              {save.isPending ? "保存中…" : "保存"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={pendingDelete !== null}
-        onOpenChange={(v) => {
-          if (!v) setPendingDelete(null);
-        }}
-      >
-        <DialogContent className="max-w-[460px]">
-          <DialogHeader>
-            <DialogTitle className="text-sm">删除常用语</DialogTitle>
-            <DialogDescription className="text-xs">
-              将彻底移除
-              {pendingDelete ? <span className="font-medium"> {pendingDelete.label}</span> : null}
-              。删除不影响历史单据，只是以后下拉里不再出现。需要留档请改用「停用」。
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setPendingDelete(null)}>
-              取消
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={del.isPending}
-              onClick={() => pendingDelete && del.mutate(pendingDelete.id)}
-            >
-              {del.isPending ? "删除中…" : "确认删除"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
-}
-
 /* ---------------------------------------------------------------- 品种分类 */
 
 /** 一条品种分类的编辑态。排序号留空＝排到末尾（后端算 MAX+1，前端不抢号）。 */
@@ -2060,185 +1797,6 @@ function VarietyGradesSection() {
         </DialogContent>
       </Dialog>
     </div>
-  );
-}
-
-/* ---------------------------------------------------------------- 参数 */
-
-function SettingsSection() {
-  const { data: rows = [] } = useSettings();
-  const can = useSession((s) => s.can);
-  const queryClient = useQueryClient();
-  const editable = can("setting.write");
-
-  const groups = useMemo(() => {
-    const map = new Map<AppSetting["group"], AppSetting[]>();
-    for (const s of rows) map.set(s.group, [...(map.get(s.group) ?? []), s]);
-    return Array.from(map.entries());
-  }, [rows]);
-
-  const save = useMutation<{ rows: unknown; verify: PrintVerify | null }, Error, { key: string; value: string }>({
-    mutationFn: async (v) => {
-      // 只有"会把单据打到热敏机"的选项需要验一次，改联数这种不必拿设备状态卡用户
-      const verify = needsPrintVerify(v.key, v.value) ? await verifyReceiptPrinter() : null;
-      const rows = await api.saveSetting(v.key, v.value, actorId(), verify);
-      return { rows, verify };
-    },
-    onSuccess: ({ verify }, v) => {
-      void queryClient.invalidateQueries({ queryKey: ["settings"] });
-      void queryClient.invalidateQueries({ queryKey: ["audits"] });
-      if (verify?.mode === "none") {
-        toast.warning(`${v.key} 已保存，但${verify.message}`);
-      } else if (verify) {
-        toast.success(`${v.key} 已保存（联机测试通过：${verify.message}）`);
-      }
-    },
-    // 门禁拒绝时必须把原因原样递到眼前，只说"保存失败"会让人以为软件坏了
-    onError: (e: Error) => toast.error(e.message),
-  });
-
-  if (!editable) {
-    return (
-      <CallOut tone="neutral" title="站点参数只读">
-        需要站长岗位才能改参数，改动会立刻影响正在进行的过磅作业。
-      </CallOut>
-    );
-  }
-
-  return (
-    <div className="flex flex-col gap-4">
-      <SectionBar note="日对账对不上时，先回这里核对参数有没有被改过。" />
-      {groups.map(([group, items]) => (
-        <Card key={group} size="sm" className="gap-0 p-0">
-          <CardHeader className="items-center px-3 py-2">
-            <CardTitle className="text-sm font-semibold">{SETTINGS_GROUP[group]}</CardTitle>
-            <CardAction>
-              <span className="text-xs text-muted-foreground">{items.length} 项</span>
-            </CardAction>
-          </CardHeader>
-          <CardContent className="p-0">
-          <ul className="divide-y">
-            {items.map((s) => (
-              <SettingRow key={s.key} s={s} onSave={(v) => save.mutate({ key: s.key, value: v })} busy={save.isPending} />
-            ))}
-          </ul>
-          </CardContent>
-        </Card>
-      ))}
-    </div>
-  );
-}
-
-function SettingRow({ s, onSave, busy }: { s: AppSetting; onSave: (value: string) => void; busy: boolean }) {
-  const [draft, setDraft] = useState(s.value);
-  const dirty = draft !== s.value;
-
-  return (
-    <li className="flex flex-wrap items-center gap-3 px-3 py-2.5">
-      <div className="min-w-[14rem] flex-1">
-        <p className="text-sm">{s.label}</p>
-        <p className="tnum text-[11px] text-muted-foreground">{s.key}</p>
-        {s.hint && <p className="text-xs text-muted-foreground">{s.hint}</p>}
-      </div>
-      <div className="flex items-center gap-2">
-        {s.kind === "bool" ? (
-          <Switch
-            checked={draft === "true" || draft === "1"}
-            disabled={busy}
-            aria-label={s.label}
-            onCheckedChange={(v) => {
-              const next = v === true ? "true" : "false";
-              setDraft(next);
-              onSave(next);
-            }}
-          />
-        ) : s.kind === "warehouse" ? (
-          <WarehouseSettingChoose label={s.label} value={draft} busy={busy} onPick={(v) => { setDraft(v); onSave(v); }} />
-        ) : s.kind === "select" && s.options ? (
-          <Choose
-            aria-label={s.label}
-            className="w-44"
-            value={draft}
-            disabled={busy}
-            onChange={(v) => {
-              setDraft(v);
-              onSave(v);
-            }}
-            options={s.options.map((o) => ({ value: o.value, label: o.label }))}
-          />
-        ) : s.kind === "number" ? (
-          <KeypadInput
-            aria-label={s.label}
-            value={draft}
-            onChangeValue={setDraft}
-            keys={digitKeys()}
-            columns={6}
-            maxLength={8}
-            toggleLabel="数字"
-            disabled={busy}
-            inputMode="numeric"
-            className="w-56"
-            inputClassName="tnum h-8 text-sm"
-          />
-        ) : (
-          <Input
-            value={draft}
-            disabled={busy}
-            aria-label={s.label}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && dirty) onSave(draft);
-            }}
-            className="tnum h-8 w-44 text-sm"
-          />
-        )}
-        {dirty && (
-          <Button size="xs" onClick={() => onSave(draft)} disabled={busy}>
-            保存
-          </Button>
-        )}
-      </div>
-    </li>
-  );
-}
-
-/* ---------------------------------------------------------------- 公共壳 */
-
-/**
- * 「制单默认仓房」的下拉（迁移 0018）。
- *
- * 目录里其它 select 的候选是写死的话术，这一项的候选是仓房档案本身——站长在
- * 「仓房与货位」里增删改，这里就得跟着变，所以按 kind="warehouse" 现取现列。
- * 库里存的 id 若已停用/删除，补一条写破原因的占位项：下拉静默吞掉真值、显示回
- * 「不预设」，会让人以为参数被谁改了。
- */
-function WarehouseSettingChoose({
-  label,
-  value,
-  busy,
-  onPick,
-}: {
-  label: string;
-  value: string;
-  busy: boolean;
-  onPick: (v: string) => void;
-}) {
-  const { data: warehouses = [] } = useWarehouses();
-  const options = warehouses
-    .filter((w) => w.is_active !== 0)
-    .map((w) => ({ value: String(w.id), label: w.name }));
-  if (value && !options.some((o) => o.value === value)) {
-    options.unshift({ value, label: `仓房 #${value}（已停用或删除）` });
-  }
-  return (
-    <Choose
-      aria-label={label}
-      className="w-44"
-      value={value}
-      disabled={busy}
-      onChange={onPick}
-      options={[{ value: "", label: "不预设（制单时再选）" }, ...options]}
-    />
   );
 }
 

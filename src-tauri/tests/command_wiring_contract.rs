@@ -148,7 +148,10 @@ fn every_frontend_command_has_a_registered_backend() {
 #[test]
 fn every_registered_command_is_called_by_the_frontend() {
     // `greet` 是 Tauri 脚手架自带的示例命令，保留作 app-shell 冒烟用。
-    const ALLOW_UNCALLED: &[&str] = &["greet"];
+    // `settlement_assign_agency` 是代收付旧口径「转待代付→逐单核销」的老命令：2026-12-13
+    // 拍板改成「选代收方式即登记付款」，前端已切走（`pay_batch`/`record_payment` 与
+    // `useDirectMethodOptions`），后端保留登记只为旧库数据与万一要回溯的旧流程，暂不重接入。
+    const ALLOW_UNCALLED: &[&str] = &["greet", "settlement_assign_agency"];
     let frontend = frontend_commands();
     let registered = registered_commands();
     let dead: Vec<&String> = registered

@@ -214,10 +214,7 @@ export function LoginPage() {
 
   return (
     <div className="relative flex h-svh w-full items-center justify-center overflow-auto p-6">
-      {/* 整页背景插画。fixed 而不是 absolute：这层不跟着卡片内容滚，窗口再矮也不会露出一截底色 */}
-      <LoginBackdrop className="fixed inset-0 size-full" />
-      {/* 压暗遮罩：插画自带深浅渐变，卡片是实心的，中间这一层保证两档主题下都拉得开对比 */}
-      <div aria-hidden className="pointer-events-none fixed inset-0 bg-black/20 dark:bg-black/55" />
+      <LoginBackdrop />
       <Card className="relative w-full max-w-sm border-t-2 border-t-warning shadow-lg">
         <CardHeader className="justify-items-center text-center">
           <img src="/logo.png" alt="磅禾" className="size-14 object-contain" />

@@ -236,6 +236,7 @@ pub fn run() {
             cards::card_pool_list,
             cards::card_pool_register,
             cards::card_pool_retire,
+            cards::card_pool_restore,
             cards::card_issue,
             cards::card_locate,
             cards::card_release,

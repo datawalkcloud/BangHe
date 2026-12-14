@@ -32,7 +32,7 @@ export function InlineField({
         className,
       )}
     >
-      <span className="shrink-0 whitespace-nowrap text-sm font-medium text-foreground">
+      <span className="shrink-0 whitespace-nowrap text-sm font-medium text-muted-foreground">
         {label}
         {required && <span className="ml-0.5 text-destructive">*</span>}
       </span>

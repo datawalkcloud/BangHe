@@ -53,7 +53,7 @@ export function CloseOutboundDialog({
     if (open) setReason("");
   }, [open, order?.order_no, mode]);
 
-  // 常用作废事由做候选，仍可自由打字（02 §F6.3 同一套：话术由站长在基础档案里维护）
+  // 常用作废事由做候选，仍可自由打字（02 §F6.3 同一套：话术由站长在系统设置里维护）
   const { options: presets } = useQuickOptions("void");
   /**
    * 删除的**原因选填**（2026-11-25 定）：磅员手滑多点一颗「新建」，清掉它就是一个动作，

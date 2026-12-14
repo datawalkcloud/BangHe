@@ -269,7 +269,7 @@ export function OutboundFormPanel({
               />
             </Row>
             <Row label="业务日期">
-              <DatePicker aria-label="业务日期" disabled={locked} value={d.business_date} onChange={(v) => patch({ business_date: v })} className="h-7 min-w-0 text-xs" />
+              <DatePicker aria-label="业务日期" disabled={locked} value={d.business_date} onChange={(v) => patch({ business_date: v })} className="h-7 min-w-0 flex-1 text-xs" />
             </Row>
             <Row label="领出方">
               <Choose

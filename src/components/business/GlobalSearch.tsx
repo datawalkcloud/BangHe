@@ -4,8 +4,12 @@
  * 现场真实诉求是"客户报个车牌或姓氏，我要立刻找到那张单"，
  * 所以命中项直接带出可跳转的单据/档案/结算单，而不是只给一个列表页链接。
  *
+ * 除了业务数据，还支持"按功能找"：输入功能名直达对应页面（侧栏里所有能点到的地方，
+ * 含基础档案 / 台账报表 / 系统设置的每个分区）。业务命中在服务端做、要关掉 cmdk 本地过滤；
+ * 功能命中纯前端、来自 `app-features` 的静态索引，与后端通道无关。
+ *
  * 列表用 shadcn 的 Command（cmdk）：上下键选择、回车打开、Esc 关闭都由它托管，
- * 不必再自己维护 cursor 状态。检索本身在服务端做，因此要关掉 cmdk 的本地过滤。
+ * 不必再自己维护 cursor 状态。
  */
 import { useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -15,6 +19,8 @@ import { api } from "@/lib/api";
 import { ORDER_STATUS } from "@/lib/constants";
 import { money, ton, varietyLabel } from "@/lib/format";
 import { searchKeyword } from "@/lib/ticket-code";
+import { matchFeatures, type FeatureEntry } from "@/components/layout/app-features";
+import { requestHeadingFocus } from "@/lib/heading-focus";
 import {
   Dialog,
   DialogContent,
@@ -103,6 +109,9 @@ export function GlobalSearch({ open, onOpenChange }: { open: boolean; onOpenChan
     ];
   }, [data]);
 
+  /** 「按功能找」：输入功能名/分区名直达页面，纯前端静态索引，与后端无关 */
+  const featureHits = useMemo(() => (eff ? matchFeatures(kw) : []), [eff, kw]);
+
   /** 空输入时的那份"在场名单"：形状与命中项一致，点一下同样直达磅单页 */
   const openHits = useMemo<Hit[]>(
     () =>
@@ -126,6 +135,13 @@ export function GlobalSearch({ open, onOpenChange }: { open: boolean; onOpenChan
     void navigate({ to: h.to as never, params: h.params as never });
   }
 
+  function goFeature(f: FeatureEntry) {
+    onOpenChange(false);
+    // 站点参数带 search.focus 让设置页精确定位；页内区块标题走内存信号唤醒全局高亮
+    if (f.anchor) requestHeadingFocus(f.anchor);
+    void navigate({ to: f.href as never, ...(f.search ? { search: f.search as never } : {}) });
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[560px] gap-0 p-0">
@@ -140,13 +156,34 @@ export function GlobalSearch({ open, onOpenChange }: { open: boolean; onOpenChan
           shouldFilter={false}
           className="rounded-none bg-transparent p-0 [&_[data-slot=command-input-wrapper]]:px-3 [&_[data-slot=command-input-wrapper]]:pt-3"
         >
-          <CommandInput autoFocus value={kw} onValueChange={setKw} placeholder="单号 / 姓名 / 证号后 4 位 / 车牌" />
+          <CommandInput autoFocus value={kw} onValueChange={setKw} placeholder="单号 / 姓名 / 车牌 / 功能名（如：结算、设备、报表）" />
           <CommandList className="max-h-[320px] scroll-py-1">
             <CommandEmpty className="px-4 py-6 text-muted-foreground">
               {eff
                 ? "没有匹配结果，换个说法试试，或到磅单中心按日期查"
                 : "此刻没有在场单；输单号或姓名可查历史单"}
             </CommandEmpty>
+            {/* 功能直达放最前：想「去做某件事」的人，不必先分清是要找单还是要找页面。
+                次行显示层级面包屑（如「系统设置 › 站点参数 › 过磅计量」），点参数直达并定位。 */}
+            {featureHits.length > 0 && (
+              <CommandGroup heading="功能">
+                {featureHits.map((f) => (
+                  <CommandItem
+                    key={f.key}
+                    value={f.key}
+                    onSelect={() => goFeature(f)}
+                    className="gap-2 [&>svg:last-child]:hidden"
+                  >
+                    <f.icon className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">{f.label}</span>
+                    <span className="min-w-0 shrink basis-3/5 truncate text-xs text-muted-foreground">
+                      {f.trail.join(" › ")}
+                      {f.hint ? <span className="text-muted-foreground/70"> · {f.hint}</span> : null}
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
             {(eff ? GROUP_ORDER : (["在场"] as Hit["group"][])).map((g) => {
               const rows = (eff ? hits : openHits).filter((h) => h.group === g);
               if (rows.length === 0) return null;

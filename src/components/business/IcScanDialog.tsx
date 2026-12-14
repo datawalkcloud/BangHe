@@ -334,6 +334,7 @@ export function IcScanDialog({
                   toggleLabel="键盘"
                   disabled={submitting}
                   placeholder="贴卡自动填入；也可自己输入"
+                  className="min-w-0 flex-1"
                   inputClassName="h-8 text-sm tnum"
                 />
                 {cardNo && (

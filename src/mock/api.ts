@@ -2555,6 +2555,17 @@ export const api = {
     return { ...row };
   },
 
+  async cardPoolRestore(card_no: string): Promise<CardPoolRow> {
+    await sleep();
+    const cn = normCard(card_no);
+    const row = cards.find((c) => c.card_no === cn);
+    if (!row) throw new Error("该卡未在卡池登记，无需恢复");
+    if (row.status !== "retired") throw new Error("该卡不是注销状态，无需恢复");
+    row.status = "in_pool";
+    auditLogs.unshift(mkAudit("card.restore", "card", cn, null, "注销卡恢复回池"));
+    return { ...row };
+  },
+
   async cardIssue(input: { order_no?: string | null; card_no: string }): Promise<CardIssueResult> {
     await sleep();
     const card_no = normCard(input.card_no);

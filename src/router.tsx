@@ -248,6 +248,10 @@ const supportRoute = createRoute({ getParentRoute: () => rootRoute, path: "/supp
 const systemRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/system/$section",
+  // 全局检索直达某颗站点参数：?focus=<key>，交给 StationSettingsSection 定位并高亮
+  validateSearch: (raw: Record<string, unknown>): { focus?: string } => ({
+    focus: typeof raw.focus === "string" ? raw.focus : undefined,
+  }),
   component: () => {
     const { section } = useParams({ from: "/system/$section" });
     return <SystemPage section={section as SystemSection} />;

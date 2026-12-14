@@ -83,9 +83,9 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
   {
     label: "系统",
     items: [
-      item("基础档案", "/masters/varieties", BookOpenIcon, "品种、仓房、价目、参数"),
+      item("基础档案", "/masters/varieties", BookOpenIcon, "品种、仓房、价目"),
       item("设备中心", "/devices", PlugZapIcon, "地磅、读卡、抓拍、打印"),
-      item("系统设置", "/system/audit", Settings2Icon, "权限、留痕、备份、基础设置、打印模板"),
+      item("系统设置", "/system/audit", Settings2Icon, "权限、留痕、备份、参数、常用语、打印模板"),
       // 二次开发提示：AGPL 允许移除本入口，但分发须遵守协议；若要保留，请把联系方式
       // （src/lib/support.ts）换成你自己的。完整前提见 SupportPage 文件头说明。
       item("技术支持", "/support", LifeBuoyIcon, "微信 · QQ 联系方式与远程协助"),

@@ -42,6 +42,8 @@ import { OrderStatusBadge, ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, InfoGrid, PageHeader, SectionBar, SectionTitle } from "@/components/business/layout";
 import { InlineField, bareControl } from "@/components/business/InlineField";
 import { BasicsSection } from "@/components/business/BasicsSection";
+import { QuickOptionsSection } from "@/components/business/QuickOptionsSection";
+import { StationSettingsSection } from "@/components/business/StationSettingsSection";
 import { ThemeSettingsPanel } from "@/components/business/ThemeSettingsPanel";
 import { WindowBehaviorPanel } from "@/components/business/WindowBehaviorPanel";
 import { SoftKeyboardPanel } from "@/components/business/SoftKeyboardPanel";
@@ -62,20 +64,12 @@ import {
 import { cn } from "cn";
 import { digitKeys, KeypadInput, type KeypadKey } from "@/components/ui/keypad";
 
-export type SystemSection = "users" | "staff" | "audit" | "backup" | "shift" | "window" | "appearance" | "basics" | "templates";
-
-const SECTIONS: { key: SystemSection; label: string; desc?: string }[] = [
-  { key: "users", label: "登录与权限", desc: "当前操作员与岗位可见范围" },
-  { key: "staff", label: "员工与岗位", desc: "人员档案、岗位权限矩阵（仅站长可改）" },
-  { key: "audit", label: "操作审计", desc: "关键动作留痕，迎检必查" },
-  { key: "backup", label: "备份与恢复", desc: "留存参数自查与体检" },
-  { key: "shift", label: "日结交班", desc: "封账前的挂起清单" },
-  { key: "window", label: "窗口", desc: "关闭主窗口是退出还是藏进托盘，只影响本机" },
-  { key: "appearance", label: "外观与主题", desc: "显示模式与色板，只影响本机" },
-  // 这一节不给 desc：页头那句「基础设置 · …」之前重复了节内已经在说的东西，去掉后只剩标题本身
-  { key: "basics", label: "基础设置" },
-  { key: "templates", label: "打印模板", desc: "按纸张分存的票据版式与可打印字段" },
-];
+/**
+ * 分区清单与 key 的权威定义在 `@/components/layout/app-features`（全局检索「按功能找」共用）。
+ * 这里只重导出，让系统设置的 tab 与检索命中永远是同一批。
+ */
+import { SYSTEM_TABS as SECTIONS, type SystemSection } from "@/components/layout/app-features";
+export type { SystemSection };
 
 export function SystemPage({ section }: { section: SystemSection }) {
   const current = SECTIONS.find((s) => s.key === section);
@@ -118,6 +112,8 @@ export function SystemPage({ section }: { section: SystemSection }) {
         )}
         {section === "appearance" && <ThemeSettingsPanel />}
         {section === "basics" && <BasicsSection />}
+        {section === "options" && <QuickOptionsSection />}
+        {section === "settings" && <StationSettingsSection />}
         {section === "templates" && <ReceiptTemplateEditor />}
       </div>
     </div>
@@ -1006,7 +1002,7 @@ function BackupSection() {
 
       <SectionTitle extra={<span className="text-xs text-muted-foreground">按留存要求逐条自查</span>}>留存合规自查</SectionTitle>
       {failed.length === 0 ? (        <CallOut tone="success" title="留存项全部达标">
-          留存参数在「基础档案 → 站点参数」调整，仅站长可改；更旧的备份会在下次备份时自动清理。
+          留存参数在「系统设置 → 站点参数」调整，仅站长可改；更旧的备份会在下次备份时自动清理。
         </CallOut>
       ) : (
         <CallOut tone="danger" title={`${failed.length} 项留存参数低于验收口径`}>

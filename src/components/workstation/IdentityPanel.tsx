@@ -33,15 +33,20 @@
  * 缺了就不出号。沿用的上一张单的品种（`emptyDraft` 的初值，磅房最省手）覆盖绝大多数场合，
  * 只有当天第一单、或从顶栏直接开单时才要磅员动一下手。服务端 `orders.rs::create_order`
  * 有同一道闸兜底，别只靠这里。
+ *
+ * **制单后品种仍可就地改判**（02 §F1）：摘要态那一格在结算前（PRE_SETTLE）且岗位有权
+ * （`order.variety`，与 Rust `VARIETY_ROLES` 同源）时直接换成品种下拉，走同一条 `order_set_variety`
+ * 落库留痕——过完磅才发现按错了粮，不必把人赶去结算框或化验区绕一圈。已结算/作废则退回静态文本。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronDownIcon, ChevronRightIcon, CreditCardIcon, SearchIcon, UserRoundPlusIcon } from "lucide-react";
+import { CreditCardIcon, SearchIcon,
+ UserRoundPlusIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { announce } from "@/lib/voice-prompt";
 import type { GrainVariety, Party, StorageSlot, Warehouse, WeighOrder } from "@/mock/types";
-import { PARTY_TYPE, ROLE, isManualWeightSource, weightSourceLabel } from "@/lib/constants";
+import { OPEN_STATUSES, PARTY_TYPE, ROLE, isManualWeightSource, weightSourceLabel } from "@/lib/constants";
 import { ton, weight } from "@/lib/format";
 import { backfillPartyPhotoFromCard } from "@/lib/party-photo";
 import { upgradeVerifiedFromCard } from "@/lib/party-verify";
@@ -189,8 +194,6 @@ export function IdentityPanel({
     setPanelHolding(scanOpen || bindOpen || idWatching || mergeOpen);
   }, [scanOpen, bindOpen, idWatching, mergeOpen, setPanelHolding]);
   useEffect(() => () => setPanelHolding(false), [setPanelHolding]);
-  /** 去向默认折起来：多数站点制单时不登记仓房/货位，不该占住磅员的主视线 */
-  const [destOpen, setDestOpen] = useState(false);
   const qc = useQueryClient();
 
   // 本站制单是否必须先刷一张流转卡。库里没这个键时按"强制"走，与 create_order 的默认值同一口径
@@ -335,6 +338,31 @@ export function IdentityPanel({
     onDraft({ party: p, vehicleNo: draft.vehicleNo || p.default_vehicle_no || "" });
 
   /**
+   * 制单后摘要态就地改判品种（02 §F1、06 §7.1-18）。写错品种是现场常态——过完磅才发现
+   * 这一单按错了粮，不必把人赶去结算框或化验区绕一圈。走与那两处同一条 `order_set_variety`：
+   * 服务端按 PRE_SETTLE 拦终态、值未变不留痕。事由这里留空（摘要改判＝补正，真要追责由审计
+   * 的 old→new 说话；正式改判事由仍留在结算框那一路）。改完重带本单查询，单价由结算按新品种再算。
+   */
+  const setVariety = useMutation({
+    mutationFn: (variety_id: number) =>
+      api.setOrderVariety({ order_no: order!.order_no, variety_id, reason: "", operator_id: actorId() }),
+    onSuccess: (o) => {
+      if (!o) {
+        toast.error("这张单已经不在系统里了，请刷新后再改品种");
+        return;
+      }
+      qc.invalidateQueries({ queryKey: ["order", o.order_no] });
+      qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["open-orders"] });
+      qc.invalidateQueries({ queryKey: ["audits"] });
+      toast.success(`品种已改为「${o.variety_name ?? "未定品种"}」，结算单价将按新品种重带`);
+      announce("品种已修改", `ws-variety:${o.order_no}`);
+    },
+    // 真库闸门回的是人话（"已结算的单改品种请先由站长红冲"），原样送到眼前
+    onError: (e: Error) => toast.error(`品种没改成：${e.message || "请重试"}`),
+  });
+
+  /**
    * 品种那一格还空着：把话说在眼前，光标也直接送到那个下拉上——不让人自己在一屏控件里
    * 找是哪儿没填。固定 toast id 去重：卡与人的自动流程跑起来会连着调它两次。
    */
@@ -430,14 +458,6 @@ export function IdentityPanel({
   const activeSlots = slots.filter((s) => s.is_active !== 0);
   const slotPool = activeSlots.filter((s) => draft.warehouseId == null || s.warehouse_id === draft.warehouseId);
 
-  /** 折叠行上的去向摘要：只选到货位时按货位反查仓房，保证摘要与展开后的下拉说的是同一处 */
-  const chosenSlot = activeSlots.find((s) => s.id === draft.slotId) ?? null;
-  const chosenWarehouse =
-    activeWarehouses.find((w) => w.id === draft.warehouseId) ??
-    activeWarehouses.find((w) => w.id === chosenSlot?.warehouse_id) ??
-    null;
-  const destination = [chosenWarehouse?.name, chosenSlot?.label].filter(Boolean).join(" / ");
-
   /**
    * 制单自动选仓房（迁移 0018）：站里只有一处启用仓房 → 没有选择题，直接选中它；
    * 有多处 → 认站长在「站点参数」里预设的 `default_warehouse_id`，留空或预设仓房
@@ -482,6 +502,13 @@ export function IdentityPanel({
     // 摘要态那一格电话取自档案列表（`WorkstationPage` 常驻的 `["parties", ""]`，无限量）。
     // 查不到只可能是档案已软删——那就整行不摆，不摆一个点了必然报错的控件骗人。
     const orderParty = parties.find((p) => p.id === order.party_id);
+    /**
+     * 摘要态就地改判品种的闸门：岗位有权 + 本单还没结算/作废（与 Rust PRE_SETTLE 同源，终态服务端也拦，
+     * 这里只是不把一颗点了必报错的控件摆上去）。停用品种只挡新建，但本单已定过的那个即便事后停用也要露出
+     * （否则一张定过品种的单会在界面上显示成"没定品种"）。
+     */
+    const canChangeVariety = can("order.variety") && OPEN_STATUSES.includes(order.status);
+    const varietyPool = varieties.filter((v) => v.is_active !== 0 || v.id === order.variety_id);
     return (
       <Card size="sm" className="py-0 gap-0">
         <CardHeader className="card-header-compact px-2.5">
@@ -503,13 +530,29 @@ export function IdentityPanel({
             {/* 制单后才发现电话录错是现场常态——车牌与备注为此早就开了就地改的口子。摘要态
                 不给这一格，等于把人赶回档案页，而档案页一走就丢了这张单的上下文。 */}
             {orderParty ? <PartyPhoneField key={orderParty.id} party={orderParty} editable={can("order.create")} /> : null}
-            <p className="text-muted-foreground">
-              品种{" "}
-              <span className={order.variety_name ? "text-foreground" : undefined}>
-                {order.variety_name ?? "未定品种"}
-              </span>
-              {order.grade ? <span className="text-foreground">{order.grade}</span> : null}
-            </p>
+            {canChangeVariety ? (
+              <div className="flex items-center gap-1.5">
+                <InlineField label="品种" className="min-w-0 flex-1">
+                  <Choose
+                    aria-label="收购品种"
+                    className={cn(bareControl, "text-xs")}
+                    value={String(order.variety_id ?? "")}
+                    disabled={setVariety.isPending}
+                    onChange={(v) => v && setVariety.mutate(Number(v))}
+                    options={varietyPool.map((v) => ({ value: String(v.id), label: v.name }))}
+                  />
+                </InlineField>
+                {order.grade ? <span className="shrink-0 text-foreground">{order.grade}</span> : null}
+              </div>
+            ) : (
+              <p className="text-muted-foreground">
+                品种{" "}
+                <span className={order.variety_name ? "text-foreground" : undefined}>
+                  {order.variety_name ?? "未定品种"}
+                </span>
+                {order.grade ? <span className="text-foreground">{order.grade}</span> : null}
+              </p>
+            )}
             <p className="text-muted-foreground">
               去向{" "}
               <span className={orderDestination ? "text-foreground" : "text-muted-foreground"}>
@@ -523,12 +566,13 @@ export function IdentityPanel({
           {/* 车牌与备注：制单成功后仍就地可改（过磅/结算时才发现没填车牌、要补备注是现场常态），
               输入停顿即自动落库并留痕——不碰钱也不碰状态，所以不设终态闸门 */}
           <OrderMetaEditor key={order.order_no} order={order} editable={can("order.create")} />
-          <div className="flex flex-wrap gap-1.5 pt-0.5">
-            <Button size="sm" variant="outline" onClick={onNewOrder} disabled={!can("order.create")} className="h-7 text-xs">
+          {/* 两颗动作按钮与上方「车牌号 / 备注」同款两列栅格、撑满列宽：宽度对齐、随容器自适应 */}
+          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+            <Button size="sm" variant="outline" onClick={onNewOrder} disabled={!can("order.create")} className="h-7 w-full text-xs">
               <UserRoundPlusIcon />
               新建下一单（F7）
             </Button>
-            <Button size="sm" variant="outline" onClick={() => setPickerOpen(true)} className="h-7 text-xs">
+            <Button size="sm" variant="outline" onClick={() => setPickerOpen(true)} className="h-7 w-full text-xs">
               <CreditCardIcon />
               读卡换人（F8）
             </Button>
@@ -552,7 +596,8 @@ export function IdentityPanel({
         <CardTitle className="text-xs font-semibold">身份与制单</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-1.5 p-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* 三颗入口按钮等分通栏、随容器自适应，与下方售粮人卡片、收购品种同宽 */}
+        <div className="grid grid-cols-3 gap-1.5">
           <Button
             size="sm"
             onClick={() => {
@@ -565,12 +610,12 @@ export function IdentityPanel({
               setScanOpen(true);
             }}
             disabled={reading || !can("order.create")}
-            className="h-7 text-xs"
+            className="h-7 w-full text-xs"
           >
             <CreditCardIcon />
             {reading ? "读卡中…" : "读卡（F8）"}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setPickerOpen(true)} className="h-7 text-xs">
+          <Button size="sm" variant="outline" onClick={() => setPickerOpen(true)} className="h-7 w-full text-xs">
             <SearchIcon />
             搜档案
           </Button>
@@ -586,7 +631,7 @@ export function IdentityPanel({
               setEnrollOpen(true);
             }}
             disabled={!can("order.create")}
-            className="h-7 text-xs"
+            className="h-7 w-full text-xs"
           >
             <UserRoundPlusIcon />
             新档案
@@ -650,62 +695,35 @@ export function IdentityPanel({
               onChange={(v) => onDraft({ vehicleNo: v })}
             />
           </InlineField>
-          {/* 去向是可选登记项：默认折成一行，不跟品种/车牌抢主视线；填了就把值亮在行上，
-              免得磅员不知道这单到底带没带去向 */}
-          <div className="pt-2">
-            <button
-              type="button"
-              aria-expanded={destOpen}
-              onClick={() => setDestOpen((v) => !v)}
-              className="flex w-full items-center gap-1 text-left text-xs text-muted-foreground"
-            >
-              {destOpen ? (
-                <ChevronDownIcon className="size-3 shrink-0" />
-              ) : (
-                <ChevronRightIcon className="size-3 shrink-0" />
-              )}
-              <span className="shrink-0">入仓去向</span>
-              <span className={cn("min-w-0 flex-1 truncate", destination && "text-foreground")}>
-                {destination || "未定（可不填）"}
-              </span>
-              <span className="shrink-0">{destOpen ? "收起" : destination ? "修改" : "选填"}</span>
-            </button>
-            {destOpen && (
-              <>
-                <div className="mt-1 grid grid-cols-2 gap-1.5">
-                  <InlineField label="仓房">
-                    <Choose
-                      aria-label="仓房"
-                      className={bareControl}
-                      value={String(draft.warehouseId ?? "")}
-                      onChange={(v) => {
-                        warehouseHandled.current = true; // 人已动手（含选回「未定」），这一单不再自动回填
-                        onDraft({ warehouseId: v ? Number(v) : null, slotId: null });
-                      }}
-                      options={[
-                        { value: "", label: "未定" },
-                        ...activeWarehouses.map((w) => ({ value: String(w.id), label: w.name })),
-                      ]}
-                    />
-                  </InlineField>
-                  <InlineField label="货位">
-                    <Choose
-                      aria-label="货位"
-                      className={bareControl}
-                      value={String(draft.slotId ?? "")}
-                      onChange={(v) => onDraft({ slotId: v ? Number(v) : null })}
-                      options={[
-                        { value: "", label: "未定" },
-                        ...slotPool.map((s) => ({ value: String(s.id), label: s.label })),
-                      ]}
-                    />
-                  </InlineField>
-                </div>
-                <p className="pt-0.5 text-[11px] text-muted-foreground">
-                  留空也能取号；这里选了只对本单生效，下一单沿用上一张的去向。
-                </p>
-              </>
-            )}
+          {/* 去向是可选登记项，直接摆出仓房/货位两个下拉，不再折叠；留空也能取号 */}
+          <div className="grid grid-cols-2 gap-1.5 pt-2">
+            <InlineField label="仓房">
+              <Choose
+                aria-label="仓房"
+                className={bareControl}
+                value={String(draft.warehouseId ?? "")}
+                onChange={(v) => {
+                  warehouseHandled.current = true; // 人已动手（含选回「未定」），这一单不再自动回填
+                  onDraft({ warehouseId: v ? Number(v) : null, slotId: null });
+                }}
+                options={[
+                  { value: "", label: "未定" },
+                  ...activeWarehouses.map((w) => ({ value: String(w.id), label: w.name })),
+                ]}
+              />
+            </InlineField>
+            <InlineField label="货位">
+              <Choose
+                aria-label="货位"
+                className={bareControl}
+                value={String(draft.slotId ?? "")}
+                onChange={(v) => onDraft({ slotId: v ? Number(v) : null })}
+                options={[
+                  { value: "", label: "未定" },
+                  ...slotPool.map((s) => ({ value: String(s.id), label: s.label })),
+                ]}
+              />
+            </InlineField>
           </div>
           <InlineField label="备注">
             <div className="min-w-0 flex-1">
@@ -731,11 +749,7 @@ export function IdentityPanel({
                 换卡
               </Button>
             </p>
-          ) : requireCard ? (
-            <p className="text-[11px] text-muted-foreground">
-              本站制单要绑流转卡：把卡贴到感应区；读不出卡时可点「无卡制单」，卡事后补绑
-            </p>
-          ) : (
+          ) : !requireCard ? (
             <Button
               type="button"
               variant="link"
@@ -746,7 +760,7 @@ export function IdentityPanel({
             >
               顺带刷一张流转卡（选填）
             </Button>
-          )}
+          ) : null}
           {/* 卡就位而人还没定 → 那一轮 15 秒监听就挂在这一格里：不弹窗、不挡过磅，
               读完/超时/取消都由它自己收工，面板回到等下一张卡（06 §4.0 两刷一条流） */}
           {idWatching && <IdCardWatchHint onEnd={() => setIdWatching(false)} />}
@@ -984,9 +998,11 @@ const SAVE_STATE: Record<Exclude<SaveStatus, "idle">, string> = {
  * 区，磅员在强光下认不出那是电话号码；而它正下方唯一带标签、能敲字的格子叫「车牌号」。
  * 手机号被填进车牌框是界面引导出来的，不是操作失误。
  *
- * 为什么是显式「保存」而不是像车牌那样 700ms 防抖自动落库：`uk_party_phone` 在，防抖会把
- * `138` 这种半截号码也发出去，撞号的红条在输入中途炸出来，磅员不知道是哪一位惹的祸。车牌
- * 与备注能防抖，是因为那两列压根没有唯一约束。
+ * 为什么是「失焦自动保存」而不是车牌那样的 700ms 防抖：`uk_party_phone` 在，防抖会把 `138`
+ * 这种半截号码也发出去，撞号的红条在输入中途炸出来，磅员不知道是哪一位惹的祸。失焦不会——
+ * 软键盘按键 `preventDefault`、展开按钮 `tabIndex={-1}`，都不抢输入框焦点，所以只有磅员真的
+ * 点走 / 切到别处才失焦，那一刻号码已经敲完，等于「这一格改完了」。既不摆按钮让磅员多点一次，
+ * 又不会把半截号发出去污染共享档案。
  *
  * 改的是**共享档案**、不是本单：所以成功后既要把档案列表与详情作废（否则档案页还留着旧的），
  * 也要把新号回填给调用方——草稿态那一屏拿的是 `draft.party` 这份快照，不回填就会显示一个
@@ -1012,6 +1028,11 @@ function PartyPhoneField({
   const [value, setValue] = useState(party.phone);
   const [failed, setFailed] = useState(false);
 
+  // 最新值 + 已落库基线放 ref，供卸载补发读到（失焦/防抖闭包都会拿到旧值）
+  const cur = useRef(value);
+  cur.current = value;
+  const base = useRef(party.phone);
+
   /**
    * 外部改了这张档案的电话（弹窗「保存并应用到本单」、撞号变更回填等），而本组件的 `key`
    * 只认 `party.id`、同一张档案不会重挂——不补这一步，`useState` 的初值会永远停在回填前的空号，
@@ -1021,6 +1042,7 @@ function PartyPhoneField({
    */
   useEffect(() => {
     setValue(party.phone);
+    base.current = party.phone;
     setFailed(false);
   }, [party.phone]);
 
@@ -1032,6 +1054,7 @@ function PartyPhoneField({
     mutationFn: () => api.setPartyPhone({ party_id: party.id, phone: value, operator_id: actorId() }),
     onSuccess: (p) => {
       setValue(p.phone);
+      base.current = p.phone;
       setFailed(false);
       onSaved?.(p);
       qc.invalidateQueries({ queryKey: ["parties"] });
@@ -1045,6 +1068,32 @@ function PartyPhoneField({
     },
   });
 
+  // 卸载 / 切单时把还没落库的改动补发一次（不 setState，避免对已卸载组件回写）；本组件按 party.id
+  // 挂 key，一个实例只对应一张档案，故基线随实例固定。
+  useEffect(
+    () => () => {
+      if (norm(cur.current) === norm(base.current)) return;
+      void api
+        .setPartyPhone({ party_id: party.id, phone: cur.current, operator_id: actorId() })
+        .then((p) => {
+          qc.invalidateQueries({ queryKey: ["parties"] });
+          qc.invalidateQueries({ queryKey: ["party", p.id] });
+          qc.invalidateQueries({ queryKey: ["audits"] });
+        })
+        .catch(() => {
+          /* 卸载补发失败不阻断切单；错误由下次进入该档案时失焦再存兜回 */
+        });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  // 失焦即这一格改完——自动落库；没改动或正在存就不重复发
+  const commitOnBlur = () => {
+    if (!dirty || save.isPending) return;
+    save.mutate();
+  };
+
   // 无权改（非磅房工位）时退回只读文本——不摆一个点了会报错的输入框骗人
   if (!editable) {
     return (
@@ -1057,41 +1106,31 @@ function PartyPhoneField({
 
   return (
     <div className="pt-2">
-      <div className="flex items-center gap-1.5">
-        <InlineField label="联系电话" className="min-w-0 flex-1">
-          <KeypadInput
-            aria-label="联系电话"
-            value={value}
-            onChangeValue={(v) => {
-              setValue(v);
-              setFailed(false);
-            }}
-            keys={digitKeys()}
-            columns={6}
-            maxLength={20}
-            toggleLabel="数字"
-            inputMode="tel"
-            autoComplete="off"
-            placeholder="选填"
-            className="min-w-0 flex-1"
-            inputClassName={cn(bareControl, "tnum text-xs")}
-          />
-        </InlineField>
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => save.mutate()}
-          disabled={save.isPending || !dirty}
-          className="h-7 shrink-0 text-xs"
-        >
-          {save.isPending ? "保存中…" : "保存"}
-        </Button>
-      </div>
-      <p className={cn("pt-0.5 text-[11px]", failed ? "text-warning" : "text-muted-foreground")}>
-        {failed
-          ? "没保存上，改完再点一次保存。"
-          : "改的是这张档案，不跟着本单走；清空即不再登记。"}
-      </p>
+      <InlineField label="联系电话" className="min-w-0 w-full">
+        <KeypadInput
+          aria-label="联系电话"
+          value={value}
+          onChangeValue={(v) => {
+            setValue(v);
+            setFailed(false);
+          }}
+          onBlur={commitOnBlur}
+          keys={digitKeys()}
+          columns={6}
+          maxLength={20}
+          toggleLabel="数字"
+          inputMode="tel"
+          autoComplete="off"
+          placeholder="选填"
+          className="min-w-0 flex-1"
+          inputClassName={cn(bareControl, "tnum text-xs")}
+        />
+      </InlineField>
+      {save.isPending ? (
+        <p className="pt-0.5 text-[11px] text-muted-foreground">保存中…</p>
+      ) : failed ? (
+        <p className="pt-0.5 text-[11px] text-warning">号码没保存上，改好后再点别处会自动重存。</p>
+      ) : null}
     </div>
   );
 }

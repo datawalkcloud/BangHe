@@ -48,6 +48,7 @@ import { OperatorFooter } from "@/components/business/OperatorSwitch";
 import { PagePending } from "@/components/business/layout";
 import { DeviceStatusBar } from "@/components/business/DeviceStatusBar";
 import { GlobalSearch } from "@/components/business/GlobalSearch";
+import { useHeadingFocus } from "@/lib/heading-focus";
 import { QuickDetailSheet } from "@/components/business/QuickDetailSheet";
 import { AppTopbar } from "@/components/layout/AppTopbar";
 import { LockScreen } from "@/components/layout/LockScreen";
@@ -156,6 +157,8 @@ export function AppShell() {
   /** 把手按下时的指针位置：没位移的抬起按"点了一下折叠/展开"处理 */
   const pressX = useRef<number | null>(null);
   useScaleTick();
+  // 全局检索「按标题直达」：本页带 ?h=<标题> 时，标题节点渲染出来后滚动并高亮
+  useHeadingFocus();
 
   // 外部切换（Ctrl+B、顶栏、点把手）驱动面板收放；面板自己收放时这两个 effect 都是空转
   useEffect(() => {

@@ -59,7 +59,7 @@ export function ScanTestBar({ onScan, disabled }: { onScan: (raw: string) => voi
         扫一次
       </Button>
       <span className="text-[11px] text-muted-foreground">
-        光标在本框时，扫码枪的字会打到这里，按回车同样等于扫码；不需要时到「基础档案 · 参数」关掉「工作台测试扫码框」
+        光标在本框时，扫码枪的字会打到这里，按回车同样等于扫码；不需要时到「系统设置 › 站点参数」关掉「工作台测试扫码框」
       </span>
     </div>
   );

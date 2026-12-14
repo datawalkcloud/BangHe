@@ -214,16 +214,7 @@ export function SettlementsPage() {
       { key: "method", header: "付款方式", cell: (s) => methodLabel(s.agency_method_code ?? s.main_method) },
       { key: "route", header: "付款路径", cell: (s) => s.agency_method_code ? <span>代收付 · {s.payee_name}</span> : "直付" },
       { key: "status", header: "付款状态", cell: (s) => s.agency_method_code ? <ToneBadge tone={s.payment_status === "paid" ? "success" : "warning"}>{s.payment_status === "paid" ? "已代付" : "待代付"}</ToneBadge> : <PaymentStatusBadge status={s.payment_status} />, sortValue: (s) => s.payment_status },
-      {
-        key: "signed",
-        header: "签收",
-        cell: (s) =>
-          s.signed_by_party === 1 ? (
-            <span className="text-xs">售粮人已签</span>
-          ) : (
-            <ToneBadge tone="warning">未签收</ToneBadge>
-          ),
-      },
+      // 「签收」列暂不在系统展示——签字流程当前不走系统，故整列隐藏。
       { key: "settler", header: "结算人", cell: (s) => <span className="text-xs">{names(s.settler_id)}</span> },
       { key: "at", header: "结算时间", cell: (s) => <span className="tnum text-xs">{dateTime(s.settled_at)}</span>, sortValue: (s) => s.settled_at },
       {

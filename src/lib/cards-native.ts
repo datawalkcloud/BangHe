@@ -41,6 +41,10 @@ export const cardsApi = {
   cardPoolRetire: (input: CardRetireInput): Promise<CardPoolRow> =>
     runningInTauri() ? call("card_pool_retire", { input }) : mock.cardPoolRetire(input),
 
+  /** 恢复已注销的卡（需站长）：retired → in_pool 回池，重新可发放 */
+  cardPoolRestore: (card_no: string): Promise<CardPoolRow> =>
+    runningInTauri() ? call("card_pool_restore", { cardNo: card_no }) : mock.cardPoolRestore(card_no),
+
   /** 发卡：空闲卡 → 绑到在途单；省略 order_no 由服务端取最近一张无卡单（06 §4.1） */
   cardIssue: (input: CardIssueInput): Promise<CardIssueResult> =>
     runningInTauri() ? call("card_issue", { input }) : mock.cardIssue(input),

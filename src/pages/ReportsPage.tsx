@@ -42,15 +42,12 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Card } from "@/components/ui/card";
 import { cn } from "cn";
 
-export type ReportKind = "ledger" | "daily" | "quality" | "parties" | "staff";
-
-const KINDS: { key: ReportKind; label: string; desc: string }[] = [
-  { key: "ledger", label: "收购明细台账", desc: "逐单全字段，报送与稽查用" },
-  { key: "daily", label: "日报", desc: "按品种汇总，同比环比" },
-  { key: "quality", label: "质量分析", desc: "水分杂质分布、等级占比" },
-  { key: "parties", label: "农户排行", desc: "售粮排行与未付对账" },
-  { key: "staff", label: "作业量与异常", desc: "手录占比、作废补打" },
-];
+/**
+ * 报表清单与 kind 的权威定义在 `@/components/layout/app-features`（全局检索「按功能找」共用）。
+ * 这里只重导出，让报表 tab 与检索命中永远是同一批。
+ */
+import { REPORT_TABS as KINDS, type ReportKind } from "@/components/layout/app-features";
+export type { ReportKind };
 
 export function ReportsPage({ kind }: { kind: ReportKind }) {
   const current = KINDS.find((k) => k.key === kind);
