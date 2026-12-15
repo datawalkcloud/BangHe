@@ -283,35 +283,52 @@ def push_user() -> str:
     return "oauth2"
 
 
-def git(*args: str, cwd: str, env: dict | None = None, hint: str = "") -> str:
+def git(*args: str, cwd: str, env: dict | None = None, hint: str = "",
+        soft: bool = False) -> str | None:
     proc = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True,
                           text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
-        fail(f"git {' '.join(args)} 失败：\n{proc.stderr.strip() or proc.stdout.strip()}{hint}")
+        msg = f"git {' '.join(args)} 失败：\n{proc.stderr.strip() or proc.stdout.strip()}{hint}"
+        if soft:
+            # soft=True：只告警并回 None，让调用方决定降级——用于 BangHe 镜像那份非关键的展示用发行版
+            log(f"::warning::{msg}")
+            return None
+        fail(msg)
     return proc.stdout
 
 
-def ensure_src_tag(repo: str, tag: str, auth: list[str], env: dict) -> None:
-    """源码镜像仓里也得有同一个 tag，发行版才建得起来。
+def ensure_src_tag(repo: str, tag: str, auth: list[str], env: dict,
+                   soft: bool = False) -> bool:
+    """源码镜像仓里也得有同一个 tag，发行版才建得起来。返回 tag 是否已到位。
 
     镜像同步是手动/滞后的，刚发的 tag 多半还没过去。从 GitHub 原样取这个 tag 再推，
     指向的提交与 GitHub 一致；别推 orphan 里的同名 tag——那会让之后的镜像同步对不上。
+
+    soft=True 时任一步失败都不 fail 整条流水线，只告警并回 False：这份只是镜像展示用，
+    下载/更新入口都在 REPO，不该因它把已经成功的发布判红。
     """
     src_url = f"{GITEE_HOST}/{OWNER}/{SRC_REPO}.git"
-    if git("ls-remote", src_url, f"refs/tags/{tag}", cwd=repo, env=env).strip():
-        return
+    listed = git("ls-remote", src_url, f"refs/tags/{tag}", cwd=repo, env=env, soft=soft)
+    if listed is None:
+        return False  # soft 模式下 ls-remote 都没成，已告警
+    if listed.strip():
+        return True
     log(f"{SRC_REPO} 还没有 tag {tag}（镜像未同步），从 GitHub 取过来再推")
-    git("fetch", "-q", "--no-tags", f"https://github.com/{GH_REPO}.git",
-        f"+refs/tags/{tag}:refs/banghe-src/{tag}", cwd=repo, env=env,
-        hint=(f"\n（Gitee 构建机连不上 GitHub：到 Gitee 的 {SRC_REPO} 仓库页点「同步」把 tag"
-              f"带过来，再重跑这条流水线；或给构建配 TARGET_TAG 后重跑）"))
-    git(*auth, "push", "-q", src_url, f"refs/banghe-src/{tag}:refs/tags/{tag}",
-        cwd=repo, env=env)
+    hint = (f"\n（Gitee 构建机连不上 GitHub：到 Gitee 的 {SRC_REPO} 仓库页点「同步」把 tag"
+            f"带过来，再重跑这条流水线；或给构建配 TARGET_TAG 后重跑）")
+    if git("fetch", "-q", "--no-tags", f"https://github.com/{GH_REPO}.git",
+           f"+refs/tags/{tag}:refs/banghe-src/{tag}", cwd=repo, env=env,
+           hint=hint, soft=soft) is None:
+        return False
+    if git(*auth, "push", "-q", src_url, f"refs/banghe-src/{tag}:refs/tags/{tag}",
+           cwd=repo, env=env, hint=hint, soft=soft) is None:
+        return False
     log(f"已把 tag {tag} 推到 {SRC_REPO}")
+    return True
 
 
 def make_release(repo_name: str, tag: str, version: str, body_path: str, ref: str,
-                 assets: list[str]) -> None:
+                 assets: list[str], hard: bool = True) -> None:
     log(f"建/复用 Gitee 发行版 {repo_name} 并挂附件（含回读校验）")
     proc = subprocess.run(
         [sys.executable, RELEASE_SCRIPT,
@@ -320,7 +337,11 @@ def make_release(repo_name: str, tag: str, version: str, body_path: str, ref: st
          "--ref", ref, "--assets", *assets],
         env={**os.environ, "GITEE_TOKEN": TOKEN})
     if proc.returncode != 0:
-        fail(f"{repo_name} 的发行版步骤失败（退出码 {proc.returncode}），见上方输出")
+        msg = f"{repo_name} 的发行版步骤失败（退出码 {proc.returncode}），见上方输出"
+        if hard:
+            fail(msg)
+        # hard=False：镜像展示用那份失败只告警，不把已经成功的发布整条判红
+        log(f"::warning::{msg}")
 
 
 def fetch_json(url: str) -> dict:
@@ -448,9 +469,18 @@ def main() -> None:
             git(*auth, "push", "-f", "-q", url, f"HEAD:refs/heads/{BRANCH}", cwd=repo, env=env)
             log(f"已强推 {REPO}@{BRANCH}（只保留 latest.json 指针，不累积历史）")
 
+        src_skipped = False
         if SRC_REPO and SRC_REPO != REPO:
-            ensure_src_tag(repo, tag, auth, env)
-            make_release(SRC_REPO, tag, version, body_path, "master", [exe, gitee_manifest])
+            # 镜像源码仓那份只是首页展示用，不影响任何下载/更新入口（那些都在 {REPO}）。
+            # 整段软失败：tag 没同步过去、构建机连不上 GitHub、或建发行版接口出错，
+            # 都只告警——别把已经成功的发布整条判红（这正是每次镜像滞后都红的原因）。
+            if ensure_src_tag(repo, tag, auth, env, soft=True):
+                make_release(SRC_REPO, tag, version, body_path, "master",
+                             [exe, gitee_manifest], hard=False)
+            else:
+                src_skipped = True
+                log(f"::warning::{SRC_REPO} 镜像仓 tag {tag} 未就绪，其展示用发行版已跳过；"
+                    f"下载与更新入口在 {REPO}，本次发布不受影响。")
 
         # —— 成败以 git/v5 权威事实判定，别名 latest 的 CDN 滞后不判红 ——
         # 1) 发行版附件（v5，直读库、不受 CDN 影响）：安装包与 latest.json 都得挂上。
@@ -494,14 +524,17 @@ def main() -> None:
                 f"清单都已确认 {version}，判定发布成功；别名会自行热起来，期间客户端退到 raw 兜底。")
 
         # 4) 镜像源码仓的发行版（首页展示用）：缺了不影响下载入口（在 {REPO}），只提示。
-        if SRC_REPO and SRC_REPO != REPO:
+        #    上面已软跳过的不再重复告警，也不打印指向未建成页面的死链。
+        src_ready = False
+        if SRC_REPO and SRC_REPO != REPO and not src_skipped:
             src_names = release_asset_names(SRC_REPO, tag)
-            if "latest.json" not in src_names:
+            src_ready = "latest.json" in src_names and asset_name in src_names
+            if not src_ready:
                 log(f"::warning::{SRC_REPO} 的 {tag} 发行版附件不含 latest.json（{src_names or '（空）'}）；"
                     f"下载入口在 {REPO}，不影响本次发布，可稍后单独补。")
 
         log(f"发行版页面：{GITEE_HOST}/{OWNER}/{REPO}/releases/tag/{tag}")
-        if SRC_REPO and SRC_REPO != REPO:
+        if src_ready:
             log(f"           {GITEE_HOST}/{OWNER}/{SRC_REPO}/releases/tag/{tag}")
         log("Gitee 发布完成：raw 下载镜像与发行版已更新（别名 latest 的 CDN 刷新可能有分钟级滞后）")
         return
