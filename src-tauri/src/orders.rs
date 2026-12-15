@@ -1110,6 +1110,31 @@ fn build_timeline(
     if let Some(src) = o.reverse_of_id {
         add(o.updated_at.as_ref(), "order.reverse", "被红冲".into(), user_name(conn, Some(o.registered_by)), "danger", order_no_of(src));
     }
+    // 关键信息（价 / 等级 / 品种 / 去向）的事后改写：这些字段一旦进结算就是货款或库存账的一部分，
+    // 迎检/纠纷时"这张单的价什么时候被谁从多少改成多少"必须能在这条链上一眼看到，而不是只躺在
+    // 全岗位可筛、按时间铺平的操作日志里（那里噪声大、看不出跟本单主链的关系）。审计写入时 reason
+    // 已是现成的「字段 旧 → 新：事由」串，这里只按本单 + result='ok' 补捞渲染，不新增表/迁移。
+    // 车牌 / 备注（order.update）不碰钱不碰账，属轻字段，仍只留在操作日志，不进这条链。
+    // 节点用 warning 色 +「改」字前缀，与主链的 neutral/info/success 步骤区分开。
+    let edits: Vec<(String, String, String, Option<String>)> = conn
+        .prepare_cached(
+            "SELECT at, actor_name, action, reason FROM audit_log
+             WHERE entity = 'weigh_order' AND entity_no = ?1 AND result = 'ok'
+               AND action IN ('price.override','order.grade','order.variety','order.destination')
+             ORDER BY at, id",
+        )
+        .and_then(|mut st| st.query_map(params![o.order_no], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).and_then(|m| m.collect::<Result<Vec<_>, _>>()))
+        .unwrap_or_default();
+    for (at, who, action, reason) in &edits {
+        let label = match action.as_str() {
+            "price.override" => "改价",
+            "order.grade" => "改等级",
+            "order.variety" => "改品种",
+            "order.destination" => "改去向",
+            _ => "改信息",
+        };
+        add(Some(at), action, label.into(), who.clone(), "warning", reason.clone());
+    }
     ev.sort_by(|a, b| a.at.cmp(&b.at));
     ev
 }

@@ -2802,6 +2802,46 @@ fn set_price_requires_a_variety() {
     assert!(e.contains("品种"), "实际：{e}");
 }
 
+/// 全链路时间轴要把「碰钱碰账」的字段改写显式带出来（迎检时一眼看到谁把价从多少改成多少），
+/// 而车牌 / 备注这类不碰钱碰账的轻字段只留在操作日志、不进这条链。
+/// 同时改写节点必须带区分标记（warning 色 +「改」字前缀），与主链正常步骤分得开。
+#[test]
+fn timeline_surfaces_sensitive_edits_but_not_light_ones() {
+    let conn = db();
+    ensure_users(&conn);
+    let xm = xm_id(&conn);
+    seed_price(&conn, xm);
+    let no = create(&conn, new_party(&conn, "改写进链", "341204199301272118"), xm);
+
+    // 改价（敏感）：偏离价目、写清事由，审计 reason 落「单价 2.400 → 2.500：…」
+    set_price(
+        &conn,
+        &actor(1, "weigher"),
+        PriceAdjustInput { order_no: no.clone(), price_fen_per_ton: 250000, price_list_id: None, reason: "当日市场价上浮，站长口头确认".into(), operator_id: None },
+    )
+    .unwrap()
+    .unwrap();
+
+    // 改车牌 / 备注（轻字段）：审计里确实留了痕，但它不该爬到时间轴上
+    update_meta_no(&conn, &no, Some("皖K88888"), Some("皮重按农户要求调整"));
+    assert_eq!(meta_audit_count(&conn, &no), 1, "轻字段仍照常落操作日志审计");
+
+    let tl = load_order_full(&conn, &no).unwrap().unwrap().timeline.unwrap();
+
+    // 敏感改写进链：带区分标记，detail 用现成的「旧 → 新」串
+    let price = tl.iter().find(|e| e.action == "price.override").expect("改价要出现在全链路时间轴");
+    assert_eq!(price.tone, "warning", "改写节点要 warning 色，与主链步骤区分");
+    assert_eq!(price.label, "改价", "加「改」字前缀标识这是一次事后修改");
+    assert!(price.detail.as_deref().is_some_and(|d| d.contains("→")), "detail 要看得见前后值，实际：{:?}", price.detail);
+
+    // 轻字段不进链
+    assert!(
+        !tl.iter().any(|e| e.action == "order.update"),
+        "车牌/备注属轻字段，只留操作日志，不得混进时间轴；实际链：{:?}",
+        tl.iter().map(|e| &e.action).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn creating_with_an_inactive_variety_is_still_refused() {
     // 必填的是"必须给一个品种"，不是"给什么都行"：给了就得过在册 + 启用那道闸（02 §F6.1）
