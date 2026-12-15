@@ -49,23 +49,30 @@ stages:
           # 只打印长度不打印值：检测 ${} 替换与检出凭据可用性（gitee_probe.py）
           - set +x; T='${BH_GITEE_TOKEN}'; P='${BH_PROBE}'; echo "subst token_len=${#T} probe_len=${#P}"; python3 scripts/release-notes/gitee_probe.py
           # set +x 先关回显，免得令牌以明文出现在公开的构建日志里。
-          # 自举：Gitee Go 检出的是 Gitee 镜像仓，而镜像「同步」要人手点，滞后时跑的就是
-          # 上一版脚本——构建 #11 为此判红（002f71e 没同步过去，raw 推成旧版式、发行版
-          # 没挂 latest.json）。所以先浅取 GitHub master 的 scripts/ 再跑那份；GitHub 取不到
-          # 才退回检出仓，网络抖动不该让本来已经能成的发布变红。日志里的两个 SHA 就是
-          # 本次实际跑的脚本版本。GH_REPO 要与 gitee_publish.py 的缺省值保持一致。
-          # 不 cd 进 $BOOT：cwd 留在检出仓，gitee_publish.py 万一拿不到通用变量时还能沿用
-          # 构建机注入的检出凭据（http.extraheader 是仓级配置）。
-          - >-
-            set +x; echo "流水线检出（Gitee 镜像仓）@ $(git rev-parse --short HEAD 2>/dev/null)";
-            BOOT=$(mktemp -d); GH_REPO=datawalkcloud/BangHe; export GH_REPO;
-            if git init -q "$BOOT" && git -C "$BOOT" remote add origin "https://github.com/$GH_REPO.git"
-            && git -C "$BOOT" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20
-            fetch -q --depth=1 --no-tags origin master
-            && git -C "$BOOT" checkout -q FETCH_HEAD -- scripts; then
-            echo "发布脚本取自 GitHub master @ $(git -C "$BOOT" rev-parse --short FETCH_HEAD)";
-            SRC="$BOOT"; else echo "取 GitHub 脚本失败，改用检出仓那份"; SRC="$(pwd)"; fi;
-            python3 "$SRC/scripts/release-notes/gitee_publish.py"; rc=$?;
+          # 自举：Gitee Go 检出的是 Gitee 镜像仓，而镜像「同步」要人手点，滞后时跑的是上一版
+          # 脚本（构建 #11 判红；本次 v1.4.7 又因镜像停在旧 commit + 一次 GitHub fetch 超时，
+          # 就直接退回用了旧镜像脚本）。所以「取 GitHub 最新脚本」别一超时就用旧镜像：
+          #   1) git 浅取 master，源依次试 直连 GitHub → gh-proxy → ghproxy.net，每个重试 3 次；
+          #      放宽 lowSpeed（512B/60s），慢连接不至于被一次掐断就放弃；
+          #   2) 9 次 fetch 全失败，才退回检出仓那份，并打 ::warning:: 明确这次可能是旧逻辑。
+          # GH_REPO 要与 gitee_publish.py 的缺省值保持一致。不 cd 进 $BOOT：cwd 留在检出仓，
+          # gitee_publish.py 万一拿不到通用变量时还能沿用构建机注入的检出凭据（仓级 extraheader）。
+          - |
+            set +x
+            echo "流水线检出（Gitee 镜像仓）@ $(git rev-parse --short HEAD 2>/dev/null)"
+            BOOT=$(mktemp -d); GH_REPO=datawalkcloud/BangHe; export GH_REPO
+            git init -q "$BOOT"
+            OK=""
+            for U in "https://github.com/$GH_REPO.git" "https://gh-proxy.com/https://github.com/$GH_REPO.git" "https://ghproxy.net/https://github.com/$GH_REPO.git"; do
+              for i in 1 2 3; do
+                git -C "$BOOT" -c http.lowSpeedLimit=512 -c http.lowSpeedTime=60 fetch -q --depth=1 --no-tags "$U" master && git -C "$BOOT" checkout -q FETCH_HEAD -- scripts
+                if [ -f "$BOOT/scripts/release-notes/gitee_publish.py" ]; then OK="$U#$i"; break 2; fi
+                echo "  GitHub 取脚本失败（$U 第 $i 次），换下一个源/重试"; sleep 3
+              done
+            done
+            if [ -n "$OK" ]; then SRC="$BOOT"; echo "发布脚本取自 GitHub master（$OK）@ $(git -C "$BOOT" rev-parse --short FETCH_HEAD 2>/dev/null)"
+            else SRC="$(pwd)"; echo "::warning::取 GitHub 最新脚本失败（直连 + gh-proxy 各重试都没成），退回 Gitee 镜像检出 @ $(git rev-parse --short HEAD 2>/dev/null)，本次可能跑的是旧逻辑，记得去镜像仓点「同步」再重跑"; fi
+            python3 "$SRC/scripts/release-notes/gitee_publish.py"; rc=$?
             rm -rf "$BOOT" 2>/dev/null; exit $rc
         notify: []
         strategy:
