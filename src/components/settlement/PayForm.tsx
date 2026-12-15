@@ -17,8 +17,8 @@
  * 已经归入代收方式的单例外：付款方式已经钉在该代收码上，界面不再给选、只能补齐金额与流水号。
  */
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { BanknoteIcon } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { BanknoteIcon, CheckIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { PaymentMethod } from "@/lib/constants";
@@ -59,6 +59,25 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
   const isAssign = !!agencyPayee;
   const payMethod = assignedAgency || method;
   const [tradeNo, setTradeNo] = useState("");
+  /**
+   * 转账付款的收款账户：从农户档案带出（现场「认识字但不会打字」，19 位卡号不该再手录一遍）。
+   * 只在付款方式为「银行转账」(内置 code `bank`) 且档案里维护了账号时出现；档案没账号 / 其它
+   * 付款方式一律不出现，行为与改动前完全一致（opt-in）。默认选中带出的那一个，可点掉——
+   * 点掉即这笔不写收款账户，退化成原来的只填流水号。选中值随 `recordPayment` 落 `account_enc`。
+   */
+  const { data: party } = useQuery({
+    queryKey: ["party", settlement.party_id],
+    queryFn: () => api.getParty(settlement.party_id),
+    enabled: !assignedAgency,
+  });
+  const isTransfer = method === "bank";
+  const profileAccount = party?.bank_account?.trim() ?? "";
+  const accountTail = profileAccount.length > 4 ? profileAccount.slice(-4) : profileAccount;
+  const accountHolder = party?.bank_account_name?.trim() || party?.name || "";
+  /** null＝还没手动决定（转账且有档案账号时默认带上）；true/false＝点过那枚选择器 */
+  const [attachOverride, setAttachOverride] = useState<boolean | null>(null);
+  const attachAccount = isTransfer && !!profileAccount && (attachOverride ?? true);
+  const payAccount = attachAccount ? profileAccount : null;
   /** 直连打印失败时 hook 给出的兜底预览框，没发起过出票就是 null，不占 DOM */
   const { print: printReceipt, preview: printFallback } = useSilentReceiptPrint();
 
@@ -108,6 +127,7 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
         method: payMethod as PaymentMethod,
         operator_id: actorId(),
         trade_no: tradeNo.trim() || null,
+        account: payAccount,
       }),
     onSuccess: (s) => {
       if (!s) {
@@ -118,6 +138,7 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
       setAmountYuan("");
       setTradeNo("");
       setMethod("");
+      setAttachOverride(null);
       for (const key of [
         ["settlement", settleNo],
         ["settlement-of-order"],
@@ -297,6 +318,28 @@ export function PayForm({ settlement, onPaid }: { settlement: Settlement; onPaid
             />
             {!!tradeErr && <span className="text-destructive">{tradeErr}</span>}
           </div>
+          {isTransfer && profileAccount && (
+            <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+              <span>收款账户（来自农户档案）</span>
+              <Button
+                type="button"
+                variant={attachAccount ? "default" : "outline"}
+                className="h-9 justify-between text-sm"
+                onClick={() => setAttachOverride(!attachAccount)}
+              >
+                <span className="truncate">
+                  {party?.bank_name?.trim() || "银行"} ····{accountTail}
+                  {accountHolder ? `（${accountHolder}）` : ""}
+                </span>
+                {attachAccount && <CheckIcon className="size-4 shrink-0" />}
+              </Button>
+              <span className="text-[11px]">
+                {attachAccount
+                  ? "这笔转账将记到该账户；不需要就点掉。"
+                  : "未选用档案账户，这笔转账不记收款账号。"}
+              </span>
+            </div>
+          )}
         </>
       )}
       <Button size="sm" disabled={blocked || pay.isPending} onClick={() => pay.mutate()}>

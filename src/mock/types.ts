@@ -508,6 +508,8 @@ export interface PaymentRecord {
   method: PaymentMethod;
   trade_no: string | null;
   payee_name: string;
+  /** 转账付款选定的收款账号（对应库里的 `payment_record.account_enc`，只在写入路径，列表不外显） */
+  account?: string | null;
   paid_at: string;
   operator_id: ID;
   voucher_no: string | null;

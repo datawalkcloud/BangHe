@@ -1482,7 +1482,7 @@ fn settlement_of_links_order_and_voiding_a_settled_order_revokes_it() {
     let e = record_payment(
         &conn,
         &actor(4, "cashier"),
-        RecordPaymentInput { settle_no: s.settle_no.clone(), amount_fen: 100, method: "cash".into(), trade_no: None, operator_id: None },
+        RecordPaymentInput { settle_no: s.settle_no.clone(), amount_fen: 100, method: "cash".into(), trade_no: None, account: None, operator_id: None },
     )
     .unwrap_err();
     assert!(e.contains("已撤销"), "撤销的结算单收不进钱：{e}");
@@ -1786,6 +1786,7 @@ fn settle_part_pay_lands_on_credit_and_finishes_with_record_payment() {
             amount_fen: 2_300_000,
             method: "cash".into(),
             trade_no: None,
+            account: None,
             operator_id: None,
         },
     )

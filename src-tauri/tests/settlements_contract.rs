@@ -167,7 +167,7 @@ fn pay(conn: &Connection, settle_no: &str, amount_fen: i64, method: &str, trade_
     record_payment(
         conn,
         &actor(4, "cashier"),
-        RecordPaymentInput { settle_no: settle_no.into(), amount_fen, method: method.into(), trade_no: trade_no.map(str::to_string), operator_id: None },
+        RecordPaymentInput { settle_no: settle_no.into(), amount_fen, method: method.into(), trade_no: trade_no.map(str::to_string), account: None, operator_id: None },
     )
 }
 
@@ -323,6 +323,36 @@ fn record_payment_drives_partial_then_paid_and_leaves_trail() {
         .query_row("SELECT COUNT(*) FROM audit_log WHERE action='pay.record' AND entity='settlement' AND entity_no=?1", params![no], |r| r.get(0))
         .unwrap();
     assert_eq!(audits, 2);
+}
+
+/// 转账付款带上从档案选出的收款账户 → 落 `payment_record.account_enc`；不选/其它方式 → NULL。
+/// 账号密文只进这一列，任何读路径都不带它出门（防外流用例见 payments_contract）。
+#[test]
+fn record_payment_stores_selected_transfer_account_only_when_given() {
+    let conn = db();
+    ensure_users(&conn);
+    let party = new_party(&conn, "周八", "341204199301272020");
+    let no = settle_credit(&conn, party, wheat(&conn));
+
+    // 未传 account（现金补录）：account_enc 为空，退化成改动前的行为
+    pay(&conn, &no, 400_000, "cash", None).unwrap().unwrap();
+    let acc: Option<String> = conn
+        .query_row("SELECT CAST(account_enc AS TEXT) FROM payment_record ORDER BY id LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert!(acc.is_none(), "没选账户时收款账号留空");
+
+    // 传 account（转账带出档案账户）：原样落库
+    record_payment(
+        &conn,
+        &actor(4, "cashier"),
+        RecordPaymentInput { settle_no: no.clone(), amount_fen: 600_000, method: "bank".into(), trade_no: Some("BI-7".into()), account: Some(" 6222 0200 1234 5678 ".into()), operator_id: None },
+    )
+    .unwrap()
+    .unwrap();
+    let acc: Option<String> = conn
+        .query_row("SELECT CAST(account_enc AS TEXT) FROM payment_record ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(acc.as_deref(), Some("6222 0200 1234 5678"), "选中账户写入且去除首尾空白");
 }
 
 #[test]

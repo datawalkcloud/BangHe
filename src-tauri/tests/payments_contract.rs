@@ -209,7 +209,7 @@ fn list_reads_back_what_the_write_paths_produced() {
     record_payment(
         &conn,
         &admin(),
-        RecordPaymentInput { settle_no: no_b.clone(), amount_fen: 400_000, method: "bank".into(), trade_no: Some("BIO-9".into()), operator_id: None },
+        RecordPaymentInput { settle_no: no_b.clone(), amount_fen: 400_000, method: "bank".into(), trade_no: Some("BIO-9".into()), account: None, operator_id: None },
     )
     .unwrap()
     .expect("结算单应在");

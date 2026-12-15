@@ -224,6 +224,11 @@ pub struct RecordPaymentInput {
     pub method: String,
     #[serde(default)]
     pub trade_no: Option<String>,
+    /// 转账付款时选定的收款账号（农户档案里维护的那一个）。现金/代收不传即 NULL。
+    /// 写入 `payment_record.account_enc` 供对账与导出；该密文列**不经任何读路径出门**
+    /// （见 `payments.rs` 列清单与 payments_contract 的防外流用例）。
+    #[serde(default)]
+    pub account: Option<String>,
     #[allow(dead_code)]
     #[serde(default)]
     pub operator_id: Option<i64>,
@@ -241,6 +246,7 @@ pub(crate) fn apply_ticket_payment(
     amount_fen: i64,
     method: &str,
     trade_no: Option<&str>,
+    account: Option<&str>,
     batch_no: Option<&str>,
     now: &str,
 ) -> Result<(i64, String), String> {
@@ -301,13 +307,14 @@ pub(crate) fn apply_ticket_payment(
 
     let pay_no = next_no(conn, "FK")?;
     conn.execute(
-        "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, trade_no, payee_name, paid_at, operator_id, reversed, batch_no, created_at, created_by)
-         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?7, ?8)",
+        "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, trade_no, payee_name, account_enc, paid_at, operator_id, reversed, batch_no, created_at, created_by)
+         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?10, ?7, ?8, 0, ?9, ?7, ?8)",
         params![
             pay_no, id, amount_fen, method,
             trade_no.filter(|t| !t.is_empty()),
             payee_name, now, actor.id,
             batch_no,
+            account.map(str::trim).filter(|a| !a.is_empty()),
         ],
     )
     .map_err(|e| format!("付款流水写入失败：{e}"))?;
@@ -381,7 +388,7 @@ pub fn record_payment(conn: &Connection, actor: &AuthProfile, input: RecordPayme
     }
 
     let now = now_iso();
-    let (id, _pay_no) = apply_ticket_payment(conn, actor, &input.settle_no, input.amount_fen, &input.method, Some(&trade_no), None, &now)?;
+    let (id, _pay_no) = apply_ticket_payment(conn, actor, &input.settle_no, input.amount_fen, &input.method, Some(&trade_no), input.account.as_deref(), None, &now)?;
     load_settlement_by_id(conn, id)
 }
 
@@ -483,6 +490,7 @@ pub fn pay_batch(conn: &Connection, actor: &AuthProfile, input: BatchPayInput) -
             line.amount_fen,
             &input.method,
             Some(&trade_no),
+            None,
             Some(&batch_no),
             &now,
         )?;

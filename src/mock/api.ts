@@ -2352,7 +2352,7 @@ export const api = {
   },
 
   /** 登记付款：已结算单转 paid */
-  async recordPayment(input: { settle_no: string; amount_fen: number; method: PaymentMethod; operator_id: number; trade_no?: string | null }): Promise<Settlement | null> {
+  async recordPayment(input: { settle_no: string; amount_fen: number; method: PaymentMethod; operator_id: number; trade_no?: string | null; account?: string | null }): Promise<Settlement | null> {
     await sleep(120);
     const s = settlements.find((x) => x.settle_no === input.settle_no);
     if (!s) return null;
@@ -2374,6 +2374,7 @@ export const api = {
       method: input.method,
       trade_no: input.trade_no ?? null,
       payee_name: s.payee_name,
+      account: input.account?.trim() || null,
       paid_at: now,
       operator_id: input.operator_id,
       voucher_no: null,
