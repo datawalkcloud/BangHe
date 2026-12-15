@@ -155,6 +155,21 @@ pub fn pool_register(conn: &Connection, actor: &AuthProfile, input: RegisterInpu
     let now = now_iso();
     let label = input.label.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let remark = input.remark.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    // 贴签编号全站唯一（§9.26 uk_card_label）。写库前先撞一遍，返回能给磅房看的中文，
+    // 别把 rusqlite 的 "UNIQUE constraint failed: card.label" 直接透出去。
+    if let Some(l) = label {
+        let clash: Option<String> = conn
+            .query_row(
+                "SELECT card_no FROM card WHERE label = ?1 AND card_no <> ?2",
+                params![l, card_no],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("检查贴签编号失败：{e}"))?;
+        if let Some(other) = clash {
+            return Err(format!("贴签编号「{l}」已被卡 {other} 使用，请换一个"));
+        }
+    }
     if exists {
         // 已在册：只允许补写贴签/备注，不重置占用态（重复登记不该把挂单中的卡打回空闲）
         conn.execute(

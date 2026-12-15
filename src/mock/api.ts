@@ -2528,6 +2528,10 @@ export const api = {
     let row = cards.find((c) => c.card_no === card_no);
     const label = input.label?.trim() || null;
     const remark = input.remark?.trim() || null;
+    if (label) {
+      const clash = cards.find((c) => c.label === label && c.card_no !== card_no);
+      if (clash) throw new Error(`贴签编号「${label}」已被卡 ${clash.card_no} 使用，请换一个`);
+    }
     if (row) {
       // 已在册只补写贴签/备注，不重置占用态
       row.label = label ?? row.label;

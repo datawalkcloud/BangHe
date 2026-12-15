@@ -357,13 +357,20 @@ export function CardsPage() {
       <IcScanDialog
         open={scanOpen}
         onOpenChange={setScanOpen}
-        validate={({ card_no }) =>
-          !card_no.trim()
-            ? { card_no: "没读到卡号：请贴卡或手工输入后再提交" }
-            : register.isError
-              ? { card_no: register.error instanceof Error ? register.error.message : "登记失败，请稍后再试" }
-              : {}
-        }
+        validate={({ card_no, label }) => {
+          const cn = card_no.trim().toUpperCase();
+          if (!cn) return { card_no: "没读到卡号：请贴卡或手工输入后再提交" };
+          // 贴签编号全站唯一（§9.26 uk_card_label）：提交前就地查一遍，把中文原因钉在「贴签」栏，
+          // 别把底层 UNIQUE constraint 英文报错甩到「卡号」栏让磅房看不懂。同一张卡自己不算重复。
+          const lab = label.trim().toUpperCase();
+          if (lab) {
+            const clash = all.find((c) => (c.label ?? "").toUpperCase() === lab && c.card_no !== cn);
+            if (clash) return { label: `贴签编号「${lab}」已被卡 ${clash.card_no} 使用，请换一个` };
+          }
+          return register.isError
+            ? { card_no: register.error instanceof Error ? register.error.message : "登记失败，请稍后再试" }
+            : {};
+        }}
         onRegister={async ({ card_no, label }) => {
           await register.mutateAsync({ card_no, label });
         }}
