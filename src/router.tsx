@@ -69,6 +69,7 @@ const PAGE_LOADERS = {
   cards: () => import("@/pages/CardsPage").then((m) => ({ default: m.CardsPage })),
   system: () => import("@/pages/SystemPage").then((m) => ({ default: m.SystemPage })),
   support: () => import("@/pages/SupportPage").then((m) => ({ default: m.SupportPage })),
+  profile: () => import("@/pages/ProfilePage").then((m) => ({ default: m.ProfilePage })),
   login: () => import("@/pages/LoginPage").then((m) => ({ default: m.LoginPage })),
 };
 
@@ -94,6 +95,7 @@ const DevicesPage = lazy(PAGE_LOADERS.devices);
 const CardsPage = lazy(PAGE_LOADERS.cards);
 const SystemPage = lazy(PAGE_LOADERS.system);
 const SupportPage = lazy(PAGE_LOADERS.support);
+const ProfilePage = lazy(PAGE_LOADERS.profile);
 
 /**
  * 首屏画完之后，把还没取过的页面 chunk 一个个读进来。
@@ -240,6 +242,9 @@ const devicesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/devi
 
 const cardsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/cards", component: CardsPage });
 
+// 个人中心：从侧栏左下角头像点进来，收拢改密/锁屏/退出这些账号动作，不进侧栏导航
+const profileRoute = createRoute({ getParentRoute: () => rootRoute, path: "/profile", component: ProfilePage });
+
 const paymentMethodsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/payment-methods", component: PaymentMethodsPage });
 
 // 付费服务与售后入口；二次开发可移除，但分发须遵守 AGPL-3.0（见 SupportPage 文件头说明）
@@ -272,7 +277,7 @@ const loginRoute = createRoute({
   component: LoginPage,
 });
 
-const routeTree = rootRoute.addChildren([loginRoute, indexRoute, workstationRoute, ordersRoute, orderDetailRoute, outboundRoute, outboundDetailRoute, stockRoute, partiesRoute, partyDetailRoute, qcRoute, qcDetailRoute, settlementsRoute, settlementDetailRoute, paymentsRoute, paymentMethodsRoute, mastersRoute, reportsRoute, devicesRoute, cardsRoute, supportRoute, systemRoute]);
+const routeTree = rootRoute.addChildren([loginRoute, indexRoute, workstationRoute, ordersRoute, orderDetailRoute, outboundRoute, outboundDetailRoute, stockRoute, partiesRoute, partyDetailRoute, qcRoute, qcDetailRoute, settlementsRoute, settlementDetailRoute, paymentsRoute, paymentMethodsRoute, mastersRoute, reportsRoute, devicesRoute, cardsRoute, profileRoute, supportRoute, systemRoute]);
 
 export const router = createRouter({
   routeTree,

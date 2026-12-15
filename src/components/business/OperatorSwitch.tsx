@@ -9,32 +9,20 @@
  *    锁屏 = 不登出，输入本人密码即解除（后端 idle_lock_minutes 会按同样的规则自动锁）。
  *  - 浏览器预览：没有可校验的密码，沿用 mock 在职名单切换，并显式标注"演示"。
  */
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { LockKeyholeIcon, LogOutIcon, PowerIcon, UserCogIcon } from "lucide-react";
-import { toast } from "sonner";
+import { ChevronRightIcon, KeyRoundIcon, LockKeyholeIcon, UserCogIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import { ROLE } from "@/lib/constants";
 import type { AuthProfile } from "@/lib/auth";
 import { runningInTauri } from "@/lib/native";
-import { systemApi } from "@/lib/system-native";
 import { useSession } from "@/store/session";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { SidebarFooter, useSidebar } from "@/components/ui/sidebar";
 import { Choose } from "@/components/business/Choose";
+import { ChangePasswordDialog } from "@/components/business/ChangePasswordDialog";
 import { SectionTitle } from "@/components/business/layout";
 
 /** 署名的唯一写法。之前侧栏写「姓名·岗位」、系统页写「姓名 · 岗位」，两处各抄一遍就分叉了 */
@@ -72,16 +60,6 @@ function useSignOut() {
 function useLockScreen() {
   const lockScreen = useSession((s) => s.lockScreen);
   return () => void lockScreen();
-}
-
-/**
- * 真机上的"退出程序"：走 `app_exit`，串口归还与 WAL 收尾照常跑（不是直接杀进程）。
- *
- * 这个入口不能省：主窗口的 ✕ 可以被设成"隐藏到系统托盘"（系统 → 窗口），设了之后点 ✕
- * 就退不掉，而侧栏是唯一一处不用先去托盘找菜单的地方。
- */
-function exitApp() {
-  systemApi.exit().catch((e: unknown) => toast.error(`退出失败：${e instanceof Error ? e.message : String(e)}`));
 }
 
 /** 演示模式的换人：认 mock 在职名单，不校验密码。下拉与下拉框两种排布共用这一份 */
@@ -133,96 +111,48 @@ export function useCurrentActor(): AuthProfile | null {
   return useSession((s) => s.session?.actor ?? null);
 }
 
-/** 侧栏底部（展开态出厂 208px / 折叠态 56px，见 hooks/useSidebarWidth） */
+/** 侧栏底部（展开态出厂 208px / 折叠态 56px，见 hooks/useSidebarWidth）。点头像/名字进「个人中心」页 */
 export function OperatorFooter() {
   const actor = useCurrentActor();
   const demo = useSession((s) => s.demo);
+  const navigate = useNavigate();
   const { state } = useSidebar();
-  const signOut = useSignOut();
-  const lockScreen = useLockScreen();
-  // 浏览器预览没有窗口，"退出程序"这个动作无从谈起（和备份页同一条口径：不给点不动的假按钮）
-  const desktop = runningInTauri();
-  // 折叠态的下拉里也要能换人，所以名单在早退之前取（demo 为假时不发请求）
-  const { active, pick } = useDemoStaff(demo);
   const collapsed = state === "collapsed";
 
   if (!actor) return null;
 
+  const goProfile = () => void navigate({ to: "/profile" });
+
   if (collapsed) {
     return (
       <SidebarFooter className="items-center p-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="px-0"
-                aria-label={`当前操作员 ${operatorLabel(actor)}，点开可锁屏、换人或退出`}
-              />
-            }
-          >
-            <OperatorAvatar actor={actor} />
-          </DropdownMenuTrigger>
-          {/* 折叠态宽度只有 56px，退出这类动作必须留文字，不能只靠图标与悬停（05 §1） */}
-          <DropdownMenuContent side="right" align="start" className="w-56">
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>{operatorLabel(actor)}</DropdownMenuLabel>
-            </DropdownMenuGroup>
-            {demo && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuGroup>
-                  <DropdownMenuLabel>换人（演示，不校验密码）</DropdownMenuLabel>
-                  <DropdownMenuRadioGroup value={String(actor.id)} onValueChange={pick}>
-                    {active.map((u) => (
-                      <DropdownMenuRadioItem key={u.id} value={String(u.id)}>
-                        {u.display_name} · {ROLE[u.role]}
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuGroup>
-              </>
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={lockScreen}>
-              <LockKeyholeIcon />
-              锁屏
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void signOut()}>
-              <LogOutIcon />
-              退出登录
-            </DropdownMenuItem>
-            {desktop && (
-              <DropdownMenuItem onClick={exitApp}>
-                <PowerIcon />
-                退出程序
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <button
+          type="button"
+          onClick={goProfile}
+          aria-label={`个人中心：${operatorLabel(actor)}`}
+          title="个人中心"
+          className="flex items-center justify-center rounded-full transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
+          <OperatorAvatar actor={actor} />
+        </button>
       </SidebarFooter>
     );
   }
 
   return (
     <SidebarFooter className="gap-1.5 border-t">
-      <div className="flex min-w-0 items-center gap-1.5">
+      {/* 原来这里是头像 + 锁屏/改密/退出三颗图标；账号动作已收进「个人中心」页，整行做成一个入口 */}
+      <button
+        type="button"
+        onClick={goProfile}
+        aria-label={`个人中心：${operatorLabel(actor)}`}
+        title="个人中心"
+        className="-mx-1 flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-accent"
+      >
         <OperatorAvatar actor={actor} />
         <p className="min-w-0 flex-1 truncate text-sm font-medium">{operatorLabel(actor)}</p>
-        {/* 侧栏窄到 208px，带文字的按钮排不下：三个动作统一成图标 + 悬浮提示 */}
-        <Button size="icon-sm" variant="ghost" className="bg-muted/60" aria-label="锁屏" title="锁屏" onClick={lockScreen}>
-          <LockKeyholeIcon />
-        </Button>
-        <Button size="icon-sm" variant="ghost" className="bg-muted/60" aria-label="退出登录" title="退出登录" onClick={() => void signOut()}>
-          <LogOutIcon />
-        </Button>
-        {desktop && (
-          <Button size="icon-sm" variant="ghost" className="bg-muted/60" aria-label="退出程序" title="退出程序" onClick={exitApp}>
-            <PowerIcon />
-          </Button>
-        )}
-      </div>
+        <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+      </button>
       {demo && <DemoPicker value={String(actor.id)} />}
     </SidebarFooter>
   );
@@ -234,6 +164,8 @@ export function OperatorPanel() {
   const demo = useSession((s) => s.demo);
   const signOut = useSignOut();
   const lockScreen = useLockScreen();
+  const desktop = runningInTauri();
+  const [pwOpen, setPwOpen] = useState(false);
   if (!actor) return null;
   return (
     <div className="flex flex-col gap-2">
@@ -250,12 +182,19 @@ export function OperatorPanel() {
             <LockKeyholeIcon data-slot="icon" />
             锁屏（输本人密码解锁）
           </Button>
+          {desktop && (
+            <Button size="sm" variant="outline" onClick={() => setPwOpen(true)}>
+              <KeyRoundIcon data-slot="icon" />
+              修改密码
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={() => void signOut()}>
             <UserCogIcon data-slot="icon" />
             换人（需重新登录）
           </Button>
         </div>
       )}
+      {desktop && <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />}
     </div>
   );
 }

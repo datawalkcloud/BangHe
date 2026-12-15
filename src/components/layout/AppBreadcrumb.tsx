@@ -32,6 +32,14 @@ const DOC_CRUMB: Record<string, string> = {
   "/settlements": "结算单",
 };
 
+/**
+ * 不在侧栏导航里、但要点开头像等入口进去的独立页：这里补一份中文名，
+ * 否则 `getBreadcrumbItems` 落兜底分支会把路由段 "profile" 直接印进顶栏（这坑之前踩过）。
+ */
+const NONNAV_CRUMB: Record<string, string> = {
+  "/profile": "个人中心",
+};
+
 export function getBreadcrumbItems(pathname: string, search?: Record<string, unknown>): BreadcrumbItemDef[] {
   if (pathname === "/") {
     return [{ label: "首页看板" }];
@@ -39,7 +47,13 @@ export function getBreadcrumbItems(pathname: string, search?: Record<string, unk
 
   const items: BreadcrumbItemDef[] = [{ label: "首页看板", href: "/" }];
   const segs = pathname.split("/").filter(Boolean);
-  const nav = NAV_FLAT.find((entry) => entry.match === `/${segs[0]}`);
+  const top = `/${segs[0]}`;
+  const nonNav = NONNAV_CRUMB[top];
+  if (nonNav) {
+    items.push({ label: nonNav });
+    return items;
+  }
+  const nav = NAV_FLAT.find((entry) => entry.match === top);
   if (!nav) {
     items.push({ label: decodeURIComponent(segs[segs.length - 1] ?? pathname) });
     return items;
