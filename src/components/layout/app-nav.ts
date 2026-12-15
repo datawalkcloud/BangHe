@@ -59,7 +59,7 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     items: [
       item("磅房作业", "/workstation", ScaleIcon, "读卡 · 过磅 · 化验 · 打印 · 结算"),
       item("化验作业", "/qc", FlaskConicalIcon, "待检队列与质检单"),
-      item("流转卡片", "/cards", CreditCardIcon, "卡池登记、注销、空闲预警"),
+      item("流转卡片", "/cards", CreditCardIcon, "卡池登记、注销、删除、空闲预警"),
       item("出库单据", "/outbound", PackageOpenIcon, "销售出库与登记出库、扣库存"),
     ],
   },

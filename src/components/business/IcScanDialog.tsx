@@ -8,6 +8,11 @@
  * 三态机器：
  *  - `scanning`：起一轮 `ic.watch()`，听着感应区。读到新卡号或用户按"手工录入"进 ready；
  *  - `ready`：卡号就位（读到的或手输的），可加贴签、可"再刷一张"换卡；
+ *    传了 `findExisting` 时，若这张卡**已在卡池**，此态自动切成「编辑贴签编号」：带出当前贴签、
+ *    提交按钮改成「保存贴签」（走的仍是同一条 `onRegister`→后端在册卡只补写贴签、不动占用态），
+ *    卡号本身出厂不可改、只读展示。
+ *  - 卡号来源分两种：`ic.watch()` 刷出来的（`scanLocked`）一律锁死输入框、不许手改——UID 是这张
+ *    卡的唯一身份，改了就对不上实体卡；只有走「手工录入」放弃监听的入口，卡号框才可自己敲（读卡器坏时的退路）。
  *  - `submitting`：调 `onRegister` 中，成功 toast + 关弹窗 + `onRegistered`；失败 toast.error 留 ready 让用户改。
  *
  * 倒计时只在 scanning 阶段走；ready 与 submitting 阶段不算监听时长，弹窗可以一直挂着。
@@ -19,8 +24,8 @@
  * 监听期间的"没检测到卡/密钥不对"只走 `watchNote` 显示在弹窗里；
  * 设备故障走 `ic.error`，区别于"找不到卡"软失败。
  */
-import { useEffect, useRef, useState } from "react";
-import { CreditCardIcon, KeyboardIcon, ScanLineIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CheckIcon, CreditCardIcon, KeyboardIcon, ScanLineIcon } from "lucide-react";
 import { toast } from "sonner";
 import { useDeviceStore } from "@/store/device";
 import { announce } from "@/lib/voice-prompt";
@@ -48,6 +53,12 @@ interface IcScanDialogProps {
   onRegister: (input: { card_no: string; label: string }) => Promise<void>;
   /** 登记成功后才回调（弹窗已关上），通常用来 invalidate 列表 */
   onRegistered?: (card_no: string) => void;
+  /**
+   * 查这张卡是否已在卡池：读到/手输卡号后调一次。给得出 `{ label }` = 已在册（贴签编号可就地编辑），
+   * 给 `null` = 不在册（走原来的「登记入库」）。省略即永远按「登记入库」处理。
+   * 已在册时提交走的仍是同一条 `onRegister`（后端 `card_pool_register` 对在册卡只补写贴签/备注、不动占用态）。
+   */
+  findExisting?: (card_no: string) => { label: string | null } | null;
 }
 
 const RING_R = 62;
@@ -111,6 +122,7 @@ export function IcScanDialog({
   validate,
   onRegister,
   onRegistered,
+  findExisting,
 }: IcScanDialogProps) {
   const watchNote = useDeviceStore((s) => s.reader.ic.watchNote);
   const icError = useDeviceStore((s) => s.reader.ic.error);
@@ -127,6 +139,26 @@ export function IcScanDialog({
   /** 监听被设备故障打断（不是读到卡、也不是倒计时走完）：弹窗留着说清原因 */
   const [halted, setHalted] = useState(false);
   const [errors, setErrors] = useState(NO_ERRORS);
+  /** 用户是否手动动过贴签框：动过就不再被「带出在册编号」覆盖，只在换卡那一刻重置 */
+  const [touchedLabel, setTouchedLabel] = useState(false);
+  /** 卡号是不是读卡器**刷出来的**：是 → 锁死不许手改（UID 是这张卡的唯一身份，改了就对不上实体卡）；
+   *  手工录入那条路（读卡器坏了 / 绕过读卡）仍可编辑，否则绕过读卡的入口就废了。 */
+  const [scanLocked, setScanLocked] = useState(false);
+  // findExisting 走 ref：卡号是异步 watch 回调里 set 进来的，避免读到旧闭包里的卡池快照
+  const findExistingRef = useRef(findExisting);
+  findExistingRef.current = findExisting;
+
+  /** 读到/手输的卡号若已在册 → 进「编辑贴签编号」语义；否则维持「登记入库」 */
+  const existing = useMemo(
+    () => (cardNo && findExistingRef.current ? findExistingRef.current(cardNo) ?? null : null),
+    [cardNo],
+  );
+  const editing = existing != null;
+
+  /** 卡号落在已在册的卡上、且用户没自己改过贴签 → 把当前贴签编号带出来让他就地编辑 */
+  useEffect(() => {
+    if (open && editing && !touchedLabel) setLabel(existing?.label ?? "");
+  }, [open, editing, existing, touchedLabel]);
 
   // 关弹窗的动作来自定时器、watch 回调、提交成功，不该因为这些回调重跑监听 effect
   const closeRef = useRef(onOpenChange);
@@ -148,6 +180,8 @@ export function IcScanDialog({
     setPhase("scanning");
     setCardNo("");
     setLabel("");
+    setTouchedLabel(false);
+    setScanLocked(false);
     setHalted(false);
     setErrors(NO_ERRORS);
     setLeft(timeoutSeconds);
@@ -161,6 +195,8 @@ export function IcScanDialog({
           // 边沿触发：读到的就是新一刷卡号（一刷=换卡或天线空过一次再放上）。
           // 不在这里关弹窗——统一让 ready 阶段让用户确认 + 入库。
           setCardNo(card.sn.trim().toUpperCase());
+          setTouchedLabel(false); // 新读到的卡：允许按在册与否重贴签
+          setScanLocked(true); // 刷出来的卡号锁死，不许手改
           setPhase("ready");
         } else {
           setHalted(true); // 设备故障，循环自己停了：弹窗留着说清原因
@@ -197,6 +233,8 @@ export function IcScanDialog({
     setErrors(NO_ERRORS);
     setCardNo("");
     setLabel("");
+    setTouchedLabel(false);
+    setScanLocked(false);
     setHalted(false);
     setLeft(timeoutSeconds);
     setPhase("scanning");
@@ -208,6 +246,8 @@ export function IcScanDialog({
         if (!mounted) return;
         if (card) {
           setCardNo(card.sn.trim().toUpperCase());
+          setTouchedLabel(false);
+          setScanLocked(true);
           setPhase("ready");
         } else {
           setHalted(true);
@@ -226,6 +266,8 @@ export function IcScanDialog({
     setPhase("ready");
     setCardNo("");
     setLabel("");
+    setTouchedLabel(false);
+    setScanLocked(false); // 手工录入：卡号要能自己敲
     setHalted(false);
     setErrors(NO_ERRORS);
   }
@@ -244,9 +286,14 @@ export function IcScanDialog({
     setPhase("submitting");
     try {
       await onRegisterRef.current({ card_no, label: label.trim() });
-      toast.success(`卡 ${card_no} 已登记`);
-      // 批量登记时手里握着一叠卡，这一声就是"这张可以放下了、拿下一张"的信号；卡号不念（念了也对不上）
-      announce("这张卡已登记入库，可以登记下一张", `reg:${card_no}`);
+      if (editing) {
+        toast.success(`卡 ${card_no} 贴签编号已更新`);
+        announce("这张卡的贴签编号已更新，可以登记下一张", `reg:${card_no}`);
+      } else {
+        toast.success(`卡 ${card_no} 已登记`);
+        // 批量登记时手里握着一叠卡，这一声就是"这张可以放下了、拿下一张"的信号；卡号不念（念了也对不上）
+        announce("这张卡已登记入库，可以登记下一张", `reg:${card_no}`);
+      }
       onRegisteredRef.current?.(card_no);
       closeRef.current(false);
     } catch (e) {
@@ -267,12 +314,14 @@ export function IcScanDialog({
       <DialogContent className="max-w-[460px]">
         <DialogHeader>
           <DialogTitle className="text-sm">
-            {scanning ? VOICE_ALOUD : "登记入库"}
+            {scanning ? VOICE_ALOUD : editing ? "编辑贴签编号" : "登记入库"}
           </DialogTitle>
           <DialogDescription className="text-xs">
             {scanning
               ? "贴稳后不用点任何东西，读到卡会自动带回卡号。"
-              : "卡号已就位，点「登记入库」完成；换卡点「再刷一张」。"}
+              : editing
+                ? "这张卡已在卡池，改贴签编号后点「保存贴签」；卡号本身不可改。换卡点「再刷一张」。"
+                : "卡号已就位，点「登记入库」完成；换卡点「再刷一张」。"}
           </DialogDescription>
         </DialogHeader>
 
@@ -320,7 +369,7 @@ export function IcScanDialog({
         ) : (
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-              <span>卡号（{ready ? "读到" : submitting ? "读到 · 提交中" : "—"}）</span>
+              <span>卡号（{scanLocked ? "刷卡读入 · 不可改" : "手工录入"}{submitting ? " · 提交中" : ""}）</span>
               <div className="flex items-center gap-2">
                 <ScanLineIcon className="size-3.5 shrink-0 text-primary" />
                 <KeypadInput
@@ -332,8 +381,8 @@ export function IcScanDialog({
                   columns={9}
                   maxLength={20}
                   toggleLabel="键盘"
-                  disabled={submitting}
-                  placeholder="贴卡自动填入；也可自己输入"
+                  disabled={scanLocked || submitting}
+                  placeholder={scanLocked ? "读卡器读入，不可修改" : "贴卡自动填入；也可自己输入"}
                   className="min-w-0 flex-1"
                   inputClassName="h-8 text-sm tnum"
                 />
@@ -349,7 +398,10 @@ export function IcScanDialog({
                 aria-label="贴签编号"
                 aria-invalid={errors.label ? true : undefined}
                 value={label}
-                onChangeValue={(v) => setLabel(v.toUpperCase())}
+                onChangeValue={(v) => {
+                  setLabel(v.toUpperCase());
+                  setTouchedLabel(true);
+                }}
                 keys={alnumKeys({ extra: ["-"] })}
                 columns={9}
                 maxLength={16}
@@ -388,15 +440,15 @@ export function IcScanDialog({
                 再刷一张
               </Button>
               <Button size="sm" onClick={submit} disabled={!cardNo}>
-                <CreditCardIcon />
-                登记入库
+                {editing ? <CheckIcon /> : <CreditCardIcon />}
+                {editing ? "保存贴签" : "登记入库"}
               </Button>
             </>
           )}
           {submitting && (
             <Button size="sm" disabled>
               <CreditCardIcon />
-              登记中…
+              {editing ? "保存中…" : "登记中…"}
             </Button>
           )}
         </DialogFooter>

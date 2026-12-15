@@ -2,7 +2,7 @@
 //!
 //! 卡只认单不认人：`card_no` 是寻卡返回的 UID（大写十六进制归一），占用真相只在
 //! `card` 表一行内，`weigh_order.card_no` 只是单据侧的展示快照。本模块提供
-//! 06 §6.2 的六个命令，全部走 [`crate::orders::write_tx`] 的会话岗位闸门 + [`crate::orders::audit`]。
+//! 06 §6.2 的命令，全部走 [`crate::orders::write_tx`] 的会话岗位闸门 + [`crate::orders::audit`]。
 //!
 //! 有意与 mock 对齐（`src/mock/api.ts` 的 `cardXxx` 同名方法）：错误一律回能给磅员看的
 //! 中文短句，前端 `onError` 原样透传；DTO 字段与 `src/mock/types.ts` 逐字一致（沿用本仓
@@ -108,6 +108,12 @@ pub struct ReleaseInput {
 
 #[derive(Debug, Deserialize)]
 pub struct RetireInput {
+    pub card_no: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteInput {
     pub card_no: String,
     pub reason: String,
 }
@@ -252,6 +258,37 @@ pub fn pool_restore(conn: &Connection, actor: &AuthProfile, card_no_raw: &str) -
     .map_err(|e| format!("恢复失败：{e}"))?;
     audit(conn, actor, "card.restore", "card", &card_no, Some("注销卡恢复回池"), None);
     load_card(conn, &card_no)?.ok_or_else(|| "恢复后读取卡信息失败".to_string())
+}
+
+/// 删除卡池里的一张卡：彻底 `DELETE` 这一行，区别于 [`pool_retire`] 的「注销」——后者把卡留在池里
+/// 标成 `retired`、随时可 [`pool_restore`] 复活，这一条是给「这张卡压根不该在册」的整行抹除
+/// （误登的公交卡 / 别的站的卡，注销只是拦下、仍占着一行）。删的只是卡池注册行：这张卡在
+/// `audit` 里的登记 / 发卡 / 退卡 / 注销历史按 `card_no` 原样留着，事后可翻账。
+///
+/// 与注销同一道闸——**在途单还挂着的卡不能删**（`current_order_id` 非空即拦），请先退卡。
+/// 删除是不可逆的，所以和注销一样要写清原因（≥4 字）留进审计，别让人随手抹掉一张正在用的卡。
+pub fn pool_delete(conn: &Connection, actor: &AuthProfile, input: DeleteInput) -> Result<(), String> {
+    let card_no = normalize_card_no(&input.card_no);
+    let reason = input.reason.trim().to_string();
+    if reason.chars().count() < 4 {
+        return Err("删除原因不得少于 4 个字（为什么把这整行抹掉要写清，留痕可查）".into());
+    }
+    let in_use: Option<i64> = conn
+        .query_row(
+            "SELECT current_order_id FROM card WHERE card_no = ?1",
+            params![card_no],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("读取卡失败：{e}"))?
+        .ok_or_else(|| "该卡未在卡池登记，无需删除".to_string())?;
+    if in_use.is_some() {
+        return Err("该卡仍挂在一张在途单上，请先退卡再删除".into());
+    }
+    conn.execute("DELETE FROM card WHERE card_no = ?1", params![card_no])
+        .map_err(|e| format!("删除失败：{e}"))?;
+    audit(conn, actor, "card.delete", "card", &card_no, Some(&reason), None);
+    Ok(())
 }
 
 // --------------------------------------------------------------------- 发卡 / 定位 / 回收
@@ -522,6 +559,11 @@ pub async fn card_pool_retire(app: AppHandle, input: RetireInput) -> Result<Card
 #[tauri::command]
 pub async fn card_pool_restore(app: AppHandle, card_no: String) -> Result<CardPoolRow, String> {
     write_tx(&app, move |conn, actor| pool_restore(conn, actor, &card_no), &["station_master"], "恢复流转卡").await
+}
+
+#[tauri::command]
+pub async fn card_pool_delete(app: AppHandle, input: DeleteInput) -> Result<(), String> {
+    write_tx(&app, move |conn, actor| pool_delete(conn, actor, input), &["station_master"], "删除流转卡").await
 }
 
 #[tauri::command]

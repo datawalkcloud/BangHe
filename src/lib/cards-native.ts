@@ -45,6 +45,10 @@ export const cardsApi = {
   cardPoolRestore: (card_no: string): Promise<CardPoolRow> =>
     runningInTauri() ? call("card_pool_restore", { cardNo: card_no }) : mock.cardPoolRestore(card_no),
 
+  /** 从卡池彻底删除一张未挂单的卡（需站长）：区别于注销——不留 retired 行，整行抹除 */
+  cardPoolDelete: (input: CardRetireInput): Promise<void> =>
+    runningInTauri() ? call("card_pool_delete", { input }) : mock.cardPoolDelete(input),
+
   /** 发卡：空闲卡 → 绑到在途单；省略 order_no 由服务端取最近一张无卡单（06 §4.1） */
   cardIssue: (input: CardIssueInput): Promise<CardIssueResult> =>
     runningInTauri() ? call("card_issue", { input }) : mock.cardIssue(input),

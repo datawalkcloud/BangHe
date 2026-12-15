@@ -1,9 +1,10 @@
 /**
  * 流转卡卡池（06 篇 §8；§9.26 `card`）。
  *
- * 卡是循环资产：**在册才能用**；一次流转内被一张磅单独占，终态即释放回池。这页管三件事——
- * 批量登记入库、看空闲/占用/注销分布、注销丢失或磨损的卡。工作台上的"发卡"是靠后台监听读到一张
- * 空闲卡自动绑单（06 §4.1），不在这里手点；这里只维护"哪些卡在池子里可用"这本账。
+ * 卡是循环资产：**在册才能用**；一次流转内被一张磅单独占，终态即释放回池。这页管几件事——
+ * 批量登记入库、看空闲/占用/注销分布、注销丢失或磨损的卡，以及把误登的卡（公交卡 / 别的站的卡）
+ * 从池子里彻底删掉。工作台上的"发卡"是靠后台监听读到一张空闲卡自动绑单（06 §4.1），不在这里手点；
+ * 这里只维护"哪些卡在池子里可用"这本账。
  *
  * 未登记的外来卡**不必先跑到这一页来登**（前提：站点参数 `card_auto_register`「允许使用未登记的流转卡」
  * 开着，默认就是开）：工作台后台常听与「制单请放流转卡」读到陌生卡号时，当场走同一条
@@ -17,9 +18,9 @@
  *
  * 空闲卡低于 `card_pool_warn_free` 时顶部黄条预警（C8）：当日在途多、池子快见底得先补登。
  */
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RotateCcwIcon, ScanLineIcon, Trash2Icon } from "lucide-react";
+import { EraserIcon, RotateCcwIcon, ScanLineIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { CardPoolRow } from "@/mock/types";
@@ -68,6 +69,18 @@ export function CardsPage() {
   const { data: all = [] } = useQuery({ queryKey: ["cards", "all", ""], queryFn: () => api.cardPoolList({}) });
   const freeCount = all.filter((c) => c.status === "in_pool").length;
 
+  /**
+   * 读卡登记弹窗用：扫到/手输的卡号若已在池子里，弹窗据此切到「编辑贴签编号」并把当前贴签带出来。
+   * 用全量 `all` 现算，`useCallback` 钉引用避免每次渲染换函数让弹窗 useMemo 空转。
+   */
+  const findExisting = useCallback(
+    (card_no: string) => {
+      const hit = all.find((c) => c.card_no === card_no);
+      return hit ? { label: hit.label ?? null } : null;
+    },
+    [all],
+  );
+
   /** 弹窗里点「登记入库」时调一次；倒计时与设备故障的提示都在弹窗自己里，不外泄 */
   const register = useMutation({
     mutationFn: (input: { card_no: string; label: string }) =>
@@ -101,6 +114,24 @@ export function CardsPage() {
     onError: (e: Error) => toast.error(`恢复失败：${e.message}`),
   });
 
+  /**
+   * 删除：把这张卡从卡池整行抹掉（区别于「注销」——注销只是标成 retired、随时可恢复）。
+   * 给的是误登的公交卡 / 别的站的卡这类「压根不该在册」的行。挂单中的卡删不了，先退卡。
+   * 不可逆，所以和注销一样要写原因，留进 `audit` 的 `card.delete`（卡号历史不受影响）。
+   */
+  const [del, setDel] = useState<CardPoolRow | null>(null);
+  const [delReason, setDelReason] = useState("");
+  const doDelete = useMutation({
+    mutationFn: () => api.cardPoolDelete({ card_no: del!.card_no, reason: delReason.trim() }),
+    onSuccess: () => {
+      toast.success("已从卡池删除该卡");
+      setDel(null);
+      setDelReason("");
+      qc.invalidateQueries({ queryKey: ["cards"] });
+    },
+    onError: (e: Error) => toast.error(`删除失败：${e.message}`),
+  });
+
   const columns = useMemo<Column<CardPoolRow>[]>(
     () => [
       { key: "card_no", header: "卡号", cell: (r) => <span className="tnum font-medium">{r.card_no}</span> },
@@ -131,27 +162,40 @@ export function CardsPage() {
         header: "操作",
         cell: (r) => {
           if (!can("device.manage")) return null;
-          return r.status === "retired" ? (
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => setRestore(r)}
-            >
-              <RotateCcwIcon />
-              恢复
-            </Button>
-          ) : (
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => {
-                setRetire(r);
-                setRetireReason("");
-              }}
-            >
-              <Trash2Icon />
-              注销
-            </Button>
+          return (
+            <div className="flex items-center gap-1">
+              {r.status === "retired" ? (
+                <Button size="xs" variant="ghost" onClick={() => setRestore(r)}>
+                  <RotateCcwIcon />
+                  恢复
+                </Button>
+              ) : (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    setRetire(r);
+                    setRetireReason("");
+                  }}
+                >
+                  <Trash2Icon />
+                  注销
+                </Button>
+              )}
+              {r.status !== "in_use" && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    setDel(r);
+                    setDelReason("");
+                  }}
+                >
+                  <EraserIcon />
+                  删除
+                </Button>
+              )}
+            </div>
           );
         },
       },
@@ -163,7 +207,7 @@ export function CardsPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="流转卡片"
-        description="批量登记贴签、注销丢失或磨损的卡；工作台刷到没登记的卡会自动入库。"
+        description="批量登记贴签、注销或彻底删除误登的卡；工作台刷到没登记的卡会自动入库。"
         actions={
           <>
             <Button size="sm" onClick={() => setScanOpen(true)} disabled={!can("order.create")}>
@@ -276,6 +320,40 @@ export function CardsPage() {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={del != null} onOpenChange={(v) => !v && setDel(null)}>
+        <DialogContent className="max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-semibold">删除流转卡 {del?.card_no}</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>删除原因（不少于 {REASON_MIN} 字）</span>
+            <ComboBox
+              aria-label="删除原因"
+              presets={retireOptions}
+              value={delReason}
+              onChange={setDelReason}
+              invalid={delReason.trim().length > 0 && delReason.trim().length < REASON_MIN}
+              placeholder="选一条常用的，或自己写…"
+              className="text-xs"
+            />
+            {delReason.trim().length > 0 && delReason.trim().length < REASON_MIN && (
+              <span className="text-destructive">删除原因太短，请写到 {REASON_MIN} 字以上</span>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            删除是把这张卡从卡池整行抹掉，不同于「注销」——删完就不再留在在册名单里，也不可通过恢复找回。挂单中的卡请先退卡再删；卡号本身的历史（登记 / 发卡 / 退卡）仍留在审计里。
+          </p>
+          <DialogFooter>
+            <Button size="sm" variant="outline" onClick={() => setDel(null)}>
+              取消
+            </Button>
+            <Button size="sm" variant="destructive" disabled={delReason.trim().length < REASON_MIN || doDelete.isPending} onClick={() => doDelete.mutate()}>
+              {doDelete.isPending ? "删除中…" : "确认删除"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <IcScanDialog
         open={scanOpen}
         onOpenChange={setScanOpen}
@@ -289,6 +367,7 @@ export function CardsPage() {
         onRegister={async ({ card_no, label }) => {
           await register.mutateAsync({ card_no, label });
         }}
+        findExisting={findExisting}
         onRegistered={() => {
           // 弹窗已关上后才 invalidate，避免点击瞬间把表里行闪一下又瞬移
           qc.invalidateQueries({ queryKey: ["cards"] });

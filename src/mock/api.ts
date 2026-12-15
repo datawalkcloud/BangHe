@@ -2567,6 +2567,18 @@ export const api = {
     return { ...row };
   },
 
+  async cardPoolDelete(input: { card_no: string; reason: string }): Promise<void> {
+    await sleep();
+    const card_no = normCard(input.card_no);
+    const reason = input.reason.trim();
+    if (reason.length < 4) throw new Error("删除原因不得少于 4 个字（为什么把这整行抹掉要写清，留痕可查）");
+    const idx = cards.findIndex((c) => c.card_no === card_no);
+    if (idx < 0) throw new Error("该卡未在卡池登记，无需删除");
+    if (cards[idx].status === "in_use") throw new Error("该卡仍挂在一张在途单上，请先退卡再删除");
+    cards.splice(idx, 1);
+    auditLogs.unshift(mkAudit("card.delete", "card", card_no, null, reason));
+  },
+
   async cardIssue(input: { order_no?: string | null; card_no: string }): Promise<CardIssueResult> {
     await sleep();
     const card_no = normCard(input.card_no);

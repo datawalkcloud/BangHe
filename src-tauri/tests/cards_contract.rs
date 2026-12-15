@@ -8,8 +8,8 @@ use rusqlite::{params, Connection};
 
 use banghe_lib::auth::AuthProfile;
 use banghe_lib::cards::{
-    issue, locate, normalize_card_no, pool_list, pool_register, pool_retire, release,
-    IssueInput, PoolListInput, RegisterInput, ReleaseInput, RetireInput,
+    issue, locate, normalize_card_no, pool_delete, pool_list, pool_register, pool_retire, release,
+    DeleteInput, IssueInput, PoolListInput, RegisterInput, ReleaseInput, RetireInput,
 };
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::orders::{create_order, void_order, CreateOrderInput, VoidOrderInput};
@@ -168,4 +168,28 @@ fn retire_only_touches_free_cards_and_lists_pool() {
     // 列表能筛出注销卡
     let retired = pool_list(&conn, &PoolListInput { status: Some("retired".into()), keyword: None }).unwrap();
     assert!(retired.iter().any(|c| c.card_no == "04A21F08"));
+}
+
+#[test]
+fn delete_purges_a_free_card_but_not_an_in_use_one() {
+    let conn = db();
+    // 未知卡：无需删除
+    assert!(pool_delete(&conn, &actor(1, "station_master"), DeleteInput { card_no: "NOCARD".into(), reason: "误登清理".into() }).is_err());
+    // 空闲卡可整行删除，删后卡池与定位都查不到
+    register(&conn, "04A21F10");
+    pool_delete(&conn, &actor(1, "station_master"), DeleteInput { card_no: "04A21F10".into(), reason: "误登的公交卡，清理出池".into() }).expect("空闲卡应能删除");
+    let still = pool_list(&conn, &PoolListInput { status: Some("all".into()), keyword: Some("04A21F10".into()) }).unwrap();
+    assert!(still.iter().all(|c| c.card_no != "04A21F10"), "删除后卡池不该再有这张卡");
+    assert!(!locate(&conn, "04A21F10").unwrap().found, "删除后定位应回落为未知卡");
+    // 短理由被拦
+    register(&conn, "04A21F11");
+    assert!(pool_delete(&conn, &actor(1, "station_master"), DeleteInput { card_no: "04A21F11".into(), reason: "删".into() }).is_err(), "删除原因不得少于 4 字");
+    // 挂在途单上的卡不能删，须先退卡
+    let (_, no) = new_order(&conn, new_party(&conn, "吴九", "410101199001011240"), "豫G7");
+    register(&conn, "04A21F12");
+    issue(&conn, &actor(2, "weigher"), IssueInput { order_no: Some(no), card_no: "04A21F12".into() }).unwrap();
+    let e = pool_delete(&conn, &actor(1, "station_master"), DeleteInput { card_no: "04A21F12".into(), reason: "在途想删".into() }).unwrap_err();
+    assert!(e.contains("退卡"), "在用的卡应被拦下要求先退卡，实际：{e}");
+    release(&conn, &actor(2, "weigher"), ReleaseInput { card_no: Some("04A21F12".into()), order_no: None }).unwrap();
+    pool_delete(&conn, &actor(1, "station_master"), DeleteInput { card_no: "04A21F12".into(), reason: "退卡后清出池".into() }).expect("退卡后应能删除");
 }
