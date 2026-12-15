@@ -48,12 +48,18 @@ import json
 import mimetypes
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 API_BASE = "https://gitee.com/api/v5"
 USER_AGENT = "banghe-release-bot"
+# Gitee v5 读接口会突发限流：实测紧接一次成功读之后再读同一 URL 会回 403 "Rate Limit
+# Exceeded"（有时是 HTML 反爬页）。附件明明在、只是回读被限，不该把已完成的发布判红，
+# 所以命中限流就退避重试。
+GET_RETRY = 4    # 重试次数
+GET_BACKOFF = 4  # 退避基数（秒）：4→8→12→16，给限流窗口降温
 
 
 def fail(msg: str) -> None:
@@ -80,11 +86,30 @@ def brief(body: bytes) -> str:
     return text[:200] if text else "(空响应)"
 
 
+def _rate_limited(status: int, text: str) -> bool:
+    return status in (403, 429) or "Rate Limit" in text or "反爬虫" in text
+
+
 def get_json(path: str, *, optional: bool = False) -> dict | list | None:
-    """GET 开放接口；optional=True 时把 404 当成"不存在"返回 None。"""
-    status, body = send("GET", f"{API_BASE}/{path.lstrip('/')}", timeout=60)
-    if status == 404 and optional:
-        return None
+    """GET 开放接口；optional=True 时把 404 当成"不存在"返回 None。
+
+    命中 Gitee 突发限流（403/429 / "Rate Limit" / 反爬页）时退避重试；重试到上限仍非
+    200 才 fail。避免「附件其实都在、只是这一读被限」把已经完成的发布误判红。
+    """
+    url = f"{API_BASE}/{path.lstrip('/')}"
+    status, body = 0, b""
+    for attempt in range(GET_RETRY + 1):
+        status, body = send("GET", url, timeout=60)
+        if status == 404 and optional:
+            return None
+        text = body.decode("utf-8", "replace")
+        if status == 200 or not _rate_limited(status, text):
+            break
+        if attempt < GET_RETRY:
+            delay = GET_BACKOFF * (attempt + 1)
+            print(f"读 {path} 被限流（HTTP {status}），等 {delay}s 后重试 {attempt + 1}/{GET_RETRY}",
+                  flush=True)
+            time.sleep(delay)
     if status != 200:
         fail(f"GET {path} 回 {status}：{brief(body)}")
     try:
@@ -155,6 +180,7 @@ def upload_assets(owner: str, repo: str, rid: int, assets: list[str], tag: str,
     base = f"repos/{owner}/{repo}/releases/{rid}/attach_files"
     existing = {} if rid < 0 else {a["name"] for a in get_json(base) or []}
     expected = []
+    uploaded = 0
     for path in assets:
         name = os.path.basename(path)
         expected.append(name)
@@ -181,10 +207,16 @@ def upload_assets(owner: str, repo: str, rid: int, assets: list[str], tag: str,
         except ValueError:
             pass
         print(f"附件已上传：{name}（{size / 1048576:.1f} MB）")
+        uploaded += 1
         if info.get("browser_download_url"):
             print(f"  直链：{info['browser_download_url']}")
 
     if dry:
+        return
+    # 重跑时附件多半全在：预检已读到齐、本次一个都没新传，就别再打一次同一只读接口——
+    # 连续两读会撞上 Gitee 限流 403，把已经完成的发布误判红（实测踩过）。真传过东西才回读。
+    if uploaded == 0 and all(n in existing for n in expected):
+        print(f"附件本就齐全（{', '.join(expected)}），跳过回读复验")
         return
     # 回读一遍发行版的附件清单，确认本次要挂的都在——「接口 200 但页面没附件」
     # 等于发版没完成，和 raw latest.json 那步的回读同一口径。

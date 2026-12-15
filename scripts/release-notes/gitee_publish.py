@@ -246,18 +246,37 @@ def raw_is_ready(man: dict | None, version: str, tag: str) -> bool:
     return f"/{OWNER}/{REPO}/releases/download/{tag}/" in (plat.get("url") or "")
 
 
+def gitee_get(url: str, tries: int = 4, wait: int = 4) -> tuple[int, bytes]:
+    """读 Gitee v5 接口，命中突发限流（403/429 / "Rate Limit" / 反爬页）时退避重试。
+
+    返回最后一次 (status, body)。用于把「附件其实都在、只是这一读被限」的权威核对
+    不至于误判成附件不全而 fail 整条已成功的发布。
+    """
+    status, body = 0, b""
+    for attempt in range(tries + 1):
+        status, body = http(url, timeout=40)
+        text = body.decode("utf-8", "replace") if isinstance(body, bytes) else ""
+        rate = status in (403, 429) or "Rate Limit" in text or "反爬虫" in text
+        if rate and attempt < tries:
+            delay = wait * (attempt + 1)
+            log(f"  Gitee 读接口限流（HTTP {status}），等 {delay}s 重试 {attempt + 1}/{tries}")
+            time.sleep(delay)
+            continue
+        break
+    return status, body
+
+
 def release_asset_names(repo: str, tag: str) -> list[str]:
     """发行版实际挂着的附件名（走 v5 接口，绕开附件直链的 CDN）；查不到回空列表。"""
     api = "https://gitee.com/api/v5"
-    status, body = http(f"{api}/repos/{OWNER}/{repo}/releases/tags/{urllib.parse.quote(tag)}",
-                        timeout=30)
+    status, body = gitee_get(f"{api}/repos/{OWNER}/{repo}/releases/tags/{urllib.parse.quote(tag)}")
     if status != 200:
         return []
     try:
         rid = int(json.loads(body).get("id"))
     except (ValueError, TypeError):
         return []
-    status, body = http(f"{api}/repos/{OWNER}/{repo}/releases/{rid}/attach_files", timeout=30)
+    status, body = gitee_get(f"{api}/repos/{OWNER}/{repo}/releases/{rid}/attach_files")
     if status != 200:
         return []
     try:
