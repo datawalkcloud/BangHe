@@ -348,7 +348,8 @@ function VarietiesSection() {
       <DataTable columns={columns} rows={rows} rowKey={(v) => v.id} empty={<EmptyState title="还没有品种" description="先建品种才能制单。" />} />
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-[640px]">
+        {/* 品种表单同样挂站长自定义字段，字段多时会被顶出屏幕（与 PartyFormDialog 同一修复口径） */}
+        <DialogContent className="max-h-[90vh] max-w-[640px] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-sm">{form.id == null ? "新增品种" : `编辑品种 ${form.name}`}</DialogTitle>
             <DialogDescription className="text-xs">

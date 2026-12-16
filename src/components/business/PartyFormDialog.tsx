@@ -517,7 +517,8 @@ export function PartyFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[680px]">
+      {/* 自定义字段是站长无代码加的，可多可少；不给滚动上限，字段一多建档按钮就被顶出屏幕（同 PaymentMethodDialog 口径） */}
+      <DialogContent className="max-h-[90vh] max-w-[680px] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-sm">{form.id == null ? `新建${subject}档案` : `修改档案 ${form.name}`}</DialogTitle>
           <DialogDescription className="text-xs">

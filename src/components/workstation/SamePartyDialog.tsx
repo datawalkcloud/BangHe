@@ -103,7 +103,8 @@ export function SamePartyDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <ul className="flex flex-col gap-1.5">
+        {/* 同名未绑证档案可能一长串（早年手工建档），不给上限就把底部按钮顶出屏幕 */}
+        <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
           {candidates.map((p) => (
             <li key={p.id} className="flex items-end gap-2 border bg-muted/30 p-1.5">
               <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs">
