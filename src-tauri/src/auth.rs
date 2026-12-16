@@ -947,6 +947,18 @@ pub async fn auth_reset_password(app: AppHandle, target: i64) -> Result<ActionOu
         .map_err(|e| format!("重置任务失败：{e}"))
 }
 
+/// 装机初始密码明文：仅供站长重置成功后回显，把首次登录密码告知员工。
+/// 值仍取 [`bootstrap_password`] 唯一来源——前端不复制字面量，日后改装机密码时提示不会说假话。
+/// 只要求有已解锁会话才回（重置动作本身已在 [`reset_password`] 里限站长），避免无登录态直接取。
+#[tauri::command]
+pub fn auth_bootstrap_password(app: AppHandle) -> Result<String, String> {
+    let (_conn, store) = handles(&app)?;
+    if unlocked(&store).is_none() {
+        return Err("登录已失效或处于锁屏，请先处理后再试".into());
+    }
+    Ok(bootstrap_password().to_string())
+}
+
 /// 破坏性操作的站长授权（作废 / 红冲 / 补打，05 §10-7）。
 /// 只回答"这个密码是不是某个在职站长的"，**不发会话**，也不动最后登录时间。
 #[tauri::command]

@@ -26,7 +26,7 @@ import { dateTime, fileSize, money, orDash, shiftDay, sinceText, todayISO, weigh
 import { csvName } from "@/lib/csv";
 import { exportCsvFile } from "@/lib/export-csv";
 import { runningInTauri } from "@/lib/native";
-import { resetPassword } from "@/lib/auth";
+import { resetPassword, bootstrapPassword } from "@/lib/auth";
 import { RESTORE_CONFIRM_TEXT, systemApi, type AuditRow, type BackupFile, type HealthReport, type Preflight, type RestoreResult, type VerifyReport } from "@/lib/system-native";
 import { searchKeyword } from "@/lib/ticket-code";
 import { SETTLEMENT_SCAN_LIMIT } from "@/lib/reports-native";
@@ -247,8 +247,14 @@ function StaffSection() {
       if (!r.data?.ok) throw new Error(r.data?.error ?? "重置失败");
       return u;
     },
-    onSuccess: (u) => {
-      toast.success(`「${u.display_name}」的密码已重置为待设置，下次登录须改密`);
+    onSuccess: async (u) => {
+      // 重置回的是全站点共用的装机初始密码，回显明文站长才知道该把什么密码告诉员工
+      const boot = await bootstrapPassword();
+      toast.success(
+        boot
+          ? `「${u.display_name}」已重置，装机初始密码 ${boot}，下次登录须改密`
+          : `「${u.display_name}」的密码已重置为待设置，下次登录须改密`,
+      );
       setResetTarget(null);
     },
     onError: (e: Error) => toast.error(`重置失败：${e.message}`),

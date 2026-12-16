@@ -175,6 +175,14 @@ export async function resetPassword(target: number): Promise<AuthCall<ActionOutc
   return invoke<ActionOutcome>("auth_reset_password", { target });
 }
 
+/** 取装机初始密码明文，供重置成功后回显给站长（唯一来源在 Rust，前端不复制字面量）。
+ *  浏览器演示无真实密码，返回 null，上层据此回落为不带明文的提示。 */
+export async function bootstrapPassword(): Promise<string | null> {
+  if (!runningInTauri()) return null;
+  const r = await invoke<string>("auth_bootstrap_password");
+  return r.data ?? null;
+}
+
 /** 破坏性操作的站长授权（作废 / 红冲 / 补打 / 皮重越权，05 §10-7） */
 export async function verifySupervisor(username: string, password: string): Promise<AuthCall<ActionOutcome>> {
   if (!runningInTauri()) return demoUnsupported();

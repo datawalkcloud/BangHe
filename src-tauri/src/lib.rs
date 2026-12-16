@@ -172,6 +172,7 @@ pub fn run() {
             auth::auth_logout,
             auth::auth_change_password,
             auth::auth_reset_password,
+            auth::auth_bootstrap_password,
             auth::auth_verify_supervisor,
             masters::master_station,
             masters::master_varieties,
