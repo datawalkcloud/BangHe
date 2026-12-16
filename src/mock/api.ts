@@ -2085,11 +2085,20 @@ export const api = {
     if (target != null && !v) throw new Error("所选品种不存在或已停用，请重新选择");
     const o = orderOf(input.order_no);
     if (!o) return null;
+    // 与 Rust `orders.rs::set_variety` 同口径：PRE_SETTLE 照旧放行；已结算但一分未付（unpaid）
+    // 放开、仅限站长——改后按新品种现行价重算货款并平移结算单；付过款仍只走红冲。
+    const postSettleEditable = o.status === "settled" && o.payment_status === "unpaid";
     if (["voided", "rejected"].includes(o.status)) {
       throw new Error(`本单已${o.status === "voided" ? "作废" : "化验拒收"}，不能再调整品种`);
     }
-    if (["settled", "paid", "archived", "reversed"].includes(o.status)) {
-      throw new Error(`本单当前为「${o.status}」，已结算的单改品种请先由站长红冲`);
+    if (["paid", "archived", "reversed"].includes(o.status) || (o.status === "settled" && o.payment_status !== "unpaid")) {
+      throw new Error("本单已付款，改品种请先由站长红冲");
+    }
+    if (postSettleEditable && users.find((u) => u.id === input.operator_id)?.role !== "station_master") {
+      throw new Error("本单已结算，改品种仅限站长");
+    }
+    if (postSettleEditable && target == null) {
+      throw new Error("已结算的单改品种必须指定新品种：清除品种后价对不回价目表，请走红冲");
     }
     if (o.variety_id === target) return o;
     const now = localIso(new Date());
@@ -2099,6 +2108,37 @@ export const api = {
     o.variety_category = v?.category ?? null;
     o.variety_name = v?.name ?? null;
     o.updated_at = now;
+    let repriceNote = "";
+    if (postSettleEditable && target != null) {
+      const live = lookupPrice(priceLists, target, o.grade, o.business_date);
+      if (!live) throw new Error("新品种在结算日没有现行价目，请先到价目表补价，或走红冲处理");
+      const wt = o.settlement_weight_01kg;
+      if (wt == null) throw new Error("本单缺少结算重量，无法重算货款");
+      const newGoods = amountFen(wt, live.price_fen_per_ton);
+      const newPayable = newGoods - o.deduction_fee_fen;
+      if (newPayable < 0) throw new Error("按新品种现行价重算后货款小于扣款，应付金额不得为负，请先调整扣款或走红冲");
+      const oldGoods = o.goods_amount_fen ?? 0;
+      o.price_fen_per_ton = live.price_fen_per_ton;
+      o.price_list_id = live.id;
+      o.price_override_reason = null;
+      o.goods_amount_fen = newGoods;
+      o.payable_amount_fen = newPayable;
+      o.payment_status = newPayable === 0 ? "paid" : "unpaid";
+      if (newPayable === 0) o.paid_at = now;
+      const st = settlements.find((s) => s.orders.some((r) => r.order_id === o.id));
+      if (st) {
+        const row = st.orders.find((r) => r.order_id === o.id);
+        if (row) {
+          row.goods_amount_fen = newGoods;
+          row.price_fen_per_ton = live.price_fen_per_ton;
+        }
+        const delta = newGoods - oldGoods;
+        st.total_goods_fen += delta;
+        st.payable_fen += delta;
+        st.payment_status = st.paid_fen >= st.payable_fen ? "paid" : "unpaid";
+      }
+      repriceNote = `，货款按新品种现行价重算 ${(oldGoods / 100).toFixed(2)}元 → ${(newGoods / 100).toFixed(2)}元`;
+    }
     auditLogs.unshift({
       id: o.id,
       at: now,
@@ -2107,7 +2147,7 @@ export const api = {
       action: "order.variety",
       entity: "weigh_order",
       entity_no: o.order_no,
-      reason: `品种 ${before} → ${v?.name ?? "未定品种"}：${input.reason.trim() || "未填写"}`,
+      reason: `品种 ${before} → ${v?.name ?? "未定品种"}：${input.reason.trim() || "未填写"}${repriceNote}`,
       authorized_by: null,
       result: "ok",
     });

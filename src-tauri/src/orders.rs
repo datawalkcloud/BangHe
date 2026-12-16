@@ -4011,12 +4011,25 @@ pub fn set_variety(conn: &Connection, actor: &AuthProfile, input: VarietyAdjustI
         .optional()
         .map_err(|e| format!("读取磅单失败：{e}"))?;
     let Some(order) = order else { return Ok(None) };
-    if !PRE_SETTLE.contains(&order.status.as_str()) {
+    // 闸门与 `set_price` 同口径：PRE_SETTLE 照旧放行；**已结算但一分未付（payment_status = 'unpaid'）**
+    // 的单也放开——品种是单价与化验基准的锚，挂账之后、付款之前发现定错了种，改品种连带按新品种
+    // 现行价重算货款与结算单，不必走红冲。一旦付过款（partial / paid），钱已动过，仍只走红冲。
+    let post_settle_editable = order.status == "settled" && order.payment_status == "unpaid";
+    if !PRE_SETTLE.contains(&order.status.as_str()) && !post_settle_editable {
         return Err(match order.status.as_str() {
             "voided" => "本单已作废，不能再调整品种".into(),
             "rejected" => "本单化验拒收，不能再调整品种".into(),
-            other => format!("本单当前为「{other}」，已结算的单改品种请先由站长红冲（02 §F6.3）"),
+            "settled" => "本单已付款，改品种请先由站长红冲（02 §F6.3）".into(),
+            other => format!("本单当前为「{other}」，已结算并付款的单改品种请先由站长红冲"),
         });
+    }
+    // 结算后改品种＝改一笔已入账的货款，只交给站长（与结算后改价同一道岗）。
+    if post_settle_editable && actor.role != "station_master" {
+        return Err("本单已结算，改品种仅限站长（02 §F6.3）".into());
+    }
+    // 已结算的单品种是计价锚：必须指定新品种（清除品种等于把价对不回价目表）。
+    if post_settle_editable && input.variety_id.is_none() {
+        return Err("已结算的单改品种必须指定新品种：清除品种后价对不回价目表，请走红冲".into());
     }
     if order.variety_id == input.variety_id {
         // 没变就是没变：既不写库也不留痕，审计表里不该有"改了个寂寞"的噪音
@@ -4028,6 +4041,62 @@ pub fn set_variety(conn: &Connection, actor: &AuthProfile, input: VarietyAdjustI
         params![order.id, input.variety_id, now, actor.id],
     )
     .map_err(|e| format!("调整品种失败：{e}"))?;
+    // 已结算的单改品种：按新品种现行价目重算货款并平移结算单（与 `set_price` 的结算后重算同一套式）。
+    // 结算重量与扣款不变，应付 = 新货款 − 扣款；未付款 ⇒ 已付恒 0。
+    let mut reprice_note = String::new();
+    if post_settle_editable {
+        let new_variety_id = input.variety_id.expect("上面已拦 None");
+        let (live_id, new_price) = lookup_price(conn, new_variety_id, order.grade.as_deref(), &order.business_date)?
+            .ok_or_else(|| "新品种在结算日没有现行价目，请先到价目表补价，或走红冲处理".to_string())?;
+        let settle_weight = order
+            .settlement_weight_01kg
+            .ok_or_else(|| "本单缺少结算重量，无法重算货款".to_string())?;
+        let new_goods = amount_fen(settle_weight, new_price);
+        let new_payable = new_goods - order.deduction_fee_fen;
+        if new_payable < 0 {
+            return Err(format!(
+                "按新品种现行价重算后货款（{:.2}元）小于扣款（{:.2}元），应付金额不得为负，请先调整扣款或走红冲",
+                new_goods as f64 / 100.0,
+                order.deduction_fee_fen as f64 / 100.0,
+            ));
+        }
+        // 价照新品种现行价目执行：price_list_id 记那一行，偏离旧价的事由在审计里说清（reason 字段不占）。
+        conn.execute(
+            "UPDATE weigh_order SET price_fen_per_ton = ?2, price_list_id = ?3, price_override_reason = NULL,
+                    goods_amount_fen = ?4, payable_amount_fen = ?5, payment_status = ?6,
+                    paid_at = CASE WHEN ?6 = 'paid' THEN ?7 ELSE paid_at END,
+                    updated_at = ?7, updated_by = ?8
+             WHERE id = ?1",
+            params![order.id, new_price, live_id, new_goods, new_payable,
+                    if new_payable == 0 { "paid" } else { "unpaid" }, now, actor.id],
+        )
+        .map_err(|e| format!("按新品种重算货款失败：{e}"))?;
+        conn.execute(
+            "UPDATE settlement_order SET goods_amount_fen = ?2, price_fen_per_ton = ?3 WHERE order_id = ?1",
+            params![order.id, new_goods, new_price],
+        )
+        .map_err(|e| format!("回写结算明细失败：{e}"))?;
+        let delta = new_goods - order.goods_amount_fen.unwrap_or(0);
+        conn.execute(
+            "UPDATE settlement SET total_goods_fen = total_goods_fen + ?2, payable_fen = payable_fen + ?2,
+                    payment_status = CASE
+                        WHEN payable_fen + ?2 <= paid_fen THEN 'paid'
+                        WHEN paid_fen > 0 THEN 'partial'
+                        ELSE 'unpaid' END,
+                    updated_at = ?3
+             WHERE id = (SELECT settlement_id FROM settlement_order WHERE order_id = ?1)",
+            params![order.id, delta, now],
+        )
+        .map_err(|e| format!("回写结算单失败：{e}"))?;
+        // 库存账 in 投影同步（与 set_price 同一条幂等重放）。
+        crate::stock::sync_in_movement(conn, order.id)?;
+        reprice_note = format!(
+            "，货款按新品种现行价 {:.2} 元/吨重算 {} → {}",
+            new_price as f64 / 100.0,
+            order.goods_amount_fen.map(|g| format!("{:.2}元", g as f64 / 100.0)).unwrap_or_else(|| "—".into()),
+            format!("{:.2}元", new_goods as f64 / 100.0),
+        );
+    }
     audit(
         conn,
         actor,
@@ -4035,10 +4104,11 @@ pub fn set_variety(conn: &Connection, actor: &AuthProfile, input: VarietyAdjustI
         "weigh_order",
         &order.order_no,
         Some(&format!(
-            "品种 {} → {}：{}",
+            "品种 {} → {}：{}{}",
             order.variety_name.as_deref().unwrap_or("未定品种"),
             target_name.as_deref().unwrap_or("未定品种"),
-            reason_label
+            reason_label,
+            reprice_note,
         )),
         None,
     );

@@ -3,30 +3,31 @@
  *
  * 这张页面的存在理由只有一个：迎检与纠纷。所以它不做任何"美化"，
  * 而是把 谁在什么时间以什么来源留下了什么数字 完整摊开：
- *   概览（基本信息 / 重量与扣重 / 化验结果 / 结算与付款）/ 称重轨迹（含被弃用的读数）/ 现场附件 /
+ *   概览（基本信息 / 化验结果 / 结算与付款 / 重量与扣重，双列各自成摞）/ 称重轨迹（含被弃用的读数）/ 现场附件 /
  *   打印记录 / 全链路时间轴，全部按标签页收纳；迎检时按主题一点就到，数据一样不删，
  *   异常与人工干预提示仍在页顶常驻，不随标签页切走。
  *
- * 页面上只有四处写操作：「作废」**任何状态都能点**、不需要授权、只需填明事由留痕
+ * 页面上的写操作：「作废」**任何状态都能点**、不需要授权、只需填明事由留痕
  *  （已结算的单作废时会连带撤销它那张结算单，弹窗里提前说破，见 02 §F2.3）；「定价 / 改价」
  *  改的是本单结算价（票面按它出票，偏离价目表须写清事由，02 §F1.4）；「入仓去向」由值仓事后
  *  补录（制单时选填，见 03 §9.9），改派写 order.destination 审计、署名进 keeper_id；
  *  「补绑流转卡」把当时走「无卡制单」（06 §4.0 的现场退路）缺的那张卡补上，走的是发卡那条命令
- *  （06 §4.1，闸门与磅房里现场发卡一字不差）。
+ *  （06 §4.1，闸门与磅房里现场发卡一字不差）；「调整等级 / 改品种」走 set_grade / set_variety，
+ *  已结算即闭闸只留红冲；「改车牌」走 order_update，过磅与结算期间都允许。
  * 红冲（reversals）在库里只有表和词表、没有命令，因此这里只给出跳转与说明，
  * 绝不伪装成已完成的操作（02 §F6.3 要求红冲另立新单，接口未实现）。
  */
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, useRef, type ReactNode } from "react";
 import { Link, useParams } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangleIcon, ArrowLeftIcon, BadgeCheckIcon, BanknoteIcon, CreditCardIcon, FlaskConicalIcon, MapPinIcon, PrinterIcon, ShieldAlertIcon, TagIcon } from "lucide-react";
+import { AlertTriangleIcon, ArrowLeftIcon, BadgeCheckIcon, BanknoteIcon, CreditCardIcon, FlaskConicalIcon, MapPinIcon, PencilIcon, PrinterIcon, ShieldAlertIcon, TagIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { WeighRecord } from "@/mock/types";
 import { INDICATORS, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_STATUS, TEST_METHOD, VOID_REASON_MIN } from "@/lib/constants";
 import { dateTime, money, orDash, percent, price as fmtPrice, density, weight, varietyLabel } from "@/lib/format";
 import { awaitingPayment, creditPayGate, unpaidFen } from "@/lib/settle-gate";
-import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useWarehouses, useSlots, customFieldsQueryOptions, usePaymentMethodLabel } from "@/hooks/useLookups";
+import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useVarieties, useWarehouses, useSlots, customFieldsQueryOptions, usePaymentMethodLabel } from "@/hooks/useLookups";
 import { actorId, useActor, useSession } from "@/store/session";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ import { DataTable, type Column } from "@/components/ui/data-table";
 import { Choose } from "@/components/business/Choose";
 import { VoidReasonField } from "@/components/business/VoidReasonField";
 import { ComboBox } from "@/components/business/ComboBox";
+import { PlateField } from "@/components/business/PlateField";
 import { IdCardText } from "@/components/business/IdCardText";
 import { PriceDialog } from "@/components/business/PriceDialog";
 import { CardBindDialog } from "@/components/workstation/CardBindDialog";
@@ -134,8 +136,9 @@ export function OrderDetailBody({
     queryKey: ["order", orderNo],
     queryFn: () => api.getOrder(orderNo),
   });
-  // 改判等级下拉按本单品种的等级字典取数（§9.29）
+  // 改判等级下拉按本单品种的等级字典取数（§9.29）；改品种下拉取全量在册品种
   const { options: gradeOptions } = useGradesForVariety(order?.variety_id);
+  const { data: varieties = [] } = useVarieties();
   const { data: qcRows = [] } = useQuery({
     queryKey: ["qc-of-order", orderNo],
     queryFn: () => api.listQc({ keyword: orderNo }),
@@ -273,6 +276,64 @@ export function OrderDetailBody({
     onError: (e: Error) => toast.error(e.message || "调整等级失败，请重试"),
   });
 
+  /** 原地编辑：点品种/车牌那格就地进编辑态，选中/回车即保存，Esc 放弃；不再走按钮+弹框 */
+  const [editField, setEditField] = useState<"variety" | "vehicle" | null>(null);
+  const [varietyValue, setVarietyValue] = useState("");
+  const [vehicleValue, setVehicleValue] = useState("");
+  const [vehicleRemark, setVehicleRemark] = useState("");
+  /** Esc 放弃后紧接着的 focusout 不再当「点别处」落库 */
+  const escRef = useRef(false);
+
+  const varietyMut = useMutation({
+    mutationFn: (v: string) =>
+      api.setOrderVariety({
+        order_no: orderNo,
+        variety_id: v ? Number(v) : null,
+        reason: "",
+        operator_id: actorId(),
+      }),
+    onSuccess: (o) => {
+      if (!o) {
+        toast.error("调整失败：未找到该磅单");
+        return;
+      }
+      toast.success(`本单品种已改为 ${o.variety_name ?? "未定品种"}，已记入审计日志`);
+      setEditField(null);
+      invalidate();
+    },
+    onError: (e: Error) => toast.error(e.message || "调整品种失败，请重试"),
+  });
+
+  /** remark 在进入编辑态那一刻抄下原样回传——真库 update_meta 是整格重写，漏传会把备注清空 */
+  const vehicleMut = useMutation({
+    mutationFn: (v: string) =>
+      api.updateOrder({
+        order_no: orderNo,
+        vehicle_no: v.trim() || null,
+        remark: vehicleRemark,
+        operator_id: actorId(),
+      }),
+    onSuccess: (o) => {
+      if (!o) {
+        toast.error("修改失败：未找到该磅单");
+        return;
+      }
+      toast.success("车牌已更新，改动已记入审计日志");
+      setEditField(null);
+      invalidate();
+    },
+    onError: (e: Error) => toast.error(e.message || "修改车牌失败，请重试"),
+  });
+
+  /** 进编辑态时以本单现状为准（品种选完即存，事由留空记「未填写」） */
+  const startEdit = (field: "variety" | "vehicle") => {
+    if (!order) return;
+    setVarietyValue(String(order.variety_id ?? ""));
+    setVehicleValue(order.vehicle_no ?? "");
+    setVehicleRemark(order.remark ?? "");
+    setEditField(field);
+  };
+
   if (isLoading) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -378,9 +439,28 @@ export function OrderDetailBody({
       ? "作废/拒收的单不能再调整等级"
       : ["settled", "paid", "archived", "reversed"].includes(order.status)
         ? "本单已结算，改等级请先由站长红冲"
-        : !can("order.grade")
-          ? "当前岗位无权调整等级（需化验员、出纳或站长）"
-          : null;
+          : !can("order.grade")
+            ? "当前岗位无权调整等级（需化验员、出纳或站长）"
+            : null;
+  /**
+   * 品种的闸门与真库 `set_variety` 同口径：作废/拒收/已付款不能改；**已结算但未付款**放开、
+   * 仅限站长（改后按新品种现行价重算货款与结算单，与改价同一套式）。岗位走 `order.variety`。
+   */
+  const varietyBlocked =
+    locked
+      ? "作废/拒收的单不能再调整品种"
+      : ["paid", "archived", "reversed"].includes(order.status) ||
+          (order.status === "settled" && order.payment_status !== "unpaid")
+        ? "本单已付款，改品种请先由站长红冲"
+        : order.status === "settled" && actor?.role !== "station_master"
+          ? "本单已结算，改品种仅限站长"
+          : !can("order.variety")
+            ? "当前岗位无权调整品种（需磅员、登记员、化验员、出纳或站长）"
+            : null;
+  /** 车牌走真库 `order_update`（FLOOR_ROLES），过磅与结算期间都允许改，只拦岗位 */
+  const vehicleBlocked = !can("order.create")
+    ? "当前岗位无权修改磅单信息（需磅员、登记员或站长）"
+    : null;
   /**
    * 价的闸门：结算前的现场议价磅员就能定；**已结算但未付款（payment_status = unpaid）的单也放开改价，
    * 只交给站长**——改价会连带重算货款与结算单，比结算前重一档。一旦付过款（partial / paid）或进入
@@ -558,6 +638,7 @@ export function OrderDetailBody({
             </TabsList>
             <TabsContent value="overview" className="flex flex-col gap-4">
           <div className="grid items-start gap-4 xl:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-4">
             <Card size="sm">
               <CardHeader>
                 <CardTitle className="text-sm">基本信息</CardTitle>
@@ -646,9 +727,78 @@ export function OrderDetailBody({
                         : "未登记（只能现金或当场扫码）",
                       span: 2,
                     },
-                    { label: "品种", value: order.variety_id == null ? varietyLabel(null) : `${varietyLabel(order.variety_name)}（${order.variety_code}）` },
+                    {
+                      label: "品种",
+                      value: editField === "variety" ? (
+                        <Choose
+                          aria-label="品种"
+                          value={varietyValue}
+                          onChange={(v) => varietyMut.mutate(v)}
+                          options={[{ value: "", label: "未定品种" }, ...varieties.filter((v) => v.is_active !== 0).map((v) => ({ value: String(v.id), label: `${v.name}（${v.code}）` }))]}
+                        />
+                      ) : varietyBlocked ? (
+                        // 闸门落下（已结算/作废/无权）就还原成纯文本，不给一支点不动的铅笔
+                        order.variety_id == null ? varietyLabel(null) : `${varietyLabel(order.variety_name)}（${order.variety_code}）`
+                      ) : (
+                        <button
+                          type="button"
+                          title="点一下就地改品种（价随品种走，已记审计）"
+                          onClick={() => startEdit("variety")}
+                          className="group inline-flex max-w-full items-center gap-1 rounded px-0.5 text-left hover:bg-muted"
+                        >
+                          <span className="truncate underline decoration-dashed decoration-border underline-offset-4">
+                            {order.variety_id == null ? varietyLabel(null) : `${varietyLabel(order.variety_name)}（${order.variety_code}）`}
+                          </span>
+                          <PencilIcon className="size-3 shrink-0 text-muted-foreground group-hover:text-foreground" />
+                        </button>
+                      ),
+                    },
                     { label: "等级", value: orDash(order.grade) },
-                    { label: "车牌", value: <span className="tnum">{orDash(order.vehicle_no)}</span> },
+                    {
+                      label: "车牌",
+                      value: editField === "vehicle" ? (
+                        // PlateField 不透传键盘/焦点事件，包一层借 DOM 冒泡：Enter 存、Esc 弃、
+                        // 焦点真离开（relatedTarget 不在层内）才落库——点车牌键阵不算离开。
+                        <div
+                          ref={(el) => el?.querySelector("input")?.focus()}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") vehicleMut.mutate(vehicleValue);
+                            if (e.key === "Escape") {
+                              escRef.current = true;
+                              setEditField(null);
+                            }
+                          }}
+                          onBlur={(e) => {
+                            if (escRef.current) {
+                              escRef.current = false;
+                              return;
+                            }
+                            if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+                            if ((vehicleValue.trim() || null) !== (order.vehicle_no ?? null)) vehicleMut.mutate(vehicleValue);
+                            else setEditField(null);
+                          }}
+                        >
+                          <PlateField
+                            aria-label="车牌"
+                            value={vehicleValue}
+                            onChange={setVehicleValue}
+                            inputClassName="tnum text-sm"
+                          />
+                        </div>
+                      ) : vehicleBlocked ? (
+                        <span className="tnum">{orDash(order.vehicle_no)}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          title="点一下就地改车牌（过磅与结算期间都允许，已记审计）"
+                          onClick={() => startEdit("vehicle")}
+                          className="group inline-flex max-w-full items-center gap-1 rounded px-0.5 text-left hover:bg-muted"
+                        >
+                          <span className="tnum truncate underline decoration-dashed decoration-border underline-offset-4">{orDash(order.vehicle_no)}</span>
+                          <PencilIcon className="size-3 shrink-0 text-muted-foreground group-hover:text-foreground" />
+                        </button>
+                      ),
+                    },
                     { label: "驾驶员", value: orDash(order.driver_name) },
                     { label: "入仓房", value: orDash(order.warehouse_name) },
                     { label: "货位", value: orDash(order.slot_label) },
@@ -662,52 +812,6 @@ export function OrderDetailBody({
               </CardContent>
             </Card>
 
-            <Card size="sm">
-              <CardHeader>
-                <CardTitle className="text-sm flex items-center gap-2">
-                  重量与扣重
-                  <WeightSourceBadge source={order.weight_source} />
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-3">
-                <InfoGrid
-                  cols={2}
-                  items={[
-                    { label: "毛重", value: <span className="tnum">{weight(order.gross_weight_01kg)}</span> },
-                    { label: "皮重", value: <span className="tnum">{weight(order.tare_weight_01kg)}</span> },
-                    { label: "净重", value: <span className="tnum font-semibold">{weight(order.net_weight_01kg)}</span> },
-                    { label: "默认扣包", value: <span className="tnum">{weight(order.package_deduct_01kg)}{order.package_count > 0 ? ` × ${order.package_count} 件` : ""}</span> },
-                    { label: "扣水（磅单值）", value: <span className="tnum">{weight(order.moisture_deduct_01kg)}</span> },
-                    { label: "扣杂（磅单值）", value: <span className="tnum">{weight(order.impurity_deduct_01kg)}</span> },
-                    { label: "其他扣重", value: <span className="tnum">{weight(order.other_deduct_01kg)}</span> },
-                    { label: "扣重合计", value: <span className="tnum">{weight(order.deduct_total_01kg)}</span> },
-                    {
-                      label: "结算重量",
-                      value: <span className="tnum text-sm font-semibold">{weight(order.settlement_weight_01kg)}</span>,
-                      span: 2,
-                    },
-                  ]}
-                />
-                {/* 化验单上还有一组同名的扣水/扣杂（化验给出的建议）。两个数不等不是错，
-                    是"现场按实际情况改过"，但页面必须替人说清哪一份算了钱——否则迎检时
-                    两张卡上的同名数字会被当成录入重复。 */}
-                {qc && (qc.moisture_deduct_01kg !== order.moisture_deduct_01kg || qc.impurity_deduct_01kg !== order.impurity_deduct_01kg) && (
-                  <p className="text-xs text-warning">
-                    化验给出的建议扣量是 扣水 <span className="tnum">{weight(qc.moisture_deduct_01kg)}</span>／扣杂{" "}
-                    <span className="tnum">{weight(qc.impurity_deduct_01kg)}</span>，
-                    本单按上表（扣水 <span className="tnum">{weight(order.moisture_deduct_01kg)}</span>／扣杂{" "}
-                    <span className="tnum">{weight(order.impurity_deduct_01kg)}</span>）结算，结算重量与出票以此为准。
-                  </p>
-                )}
-                <p className="text-xs text-muted-foreground">
-                  净重 = 毛重 − 皮重；结算重量 = 净重 − 扣重合计。
-                  上表扣重为人工录入，扣水/扣杂以<span className="text-foreground">结算时确认的磅单值</span>为准。
-                </p>
-              </CardContent>
-            </Card>
-          </div>
-
-          <div className="grid items-start gap-4 xl:grid-cols-2">
             <Card size="sm">
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-sm">
@@ -795,7 +899,9 @@ export function OrderDetailBody({
                 )}
               </CardContent>
             </Card>
+            </div>
 
+            <div className="flex min-w-0 flex-col gap-4">
             <Card size="sm" className="relative">
               <CardHeader>
                 <CardTitle className="text-sm">结算与付款</CardTitle>
@@ -895,6 +1001,51 @@ export function OrderDetailBody({
                 <PaidStamp label={order.agency_payee_name ? "已代付" : PAYMENT_STATUS.paid.label} paidFen={order.paid_amount_fen} paidAt={order.paid_at} />
               )}
             </Card>
+
+            <Card size="sm">
+              <CardHeader>
+                <CardTitle className="text-sm flex items-center gap-2">
+                  重量与扣重
+                  <WeightSourceBadge source={order.weight_source} />
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-3">
+                <InfoGrid
+                  cols={2}
+                  items={[
+                    { label: "毛重", value: <span className="tnum">{weight(order.gross_weight_01kg)}</span> },
+                    { label: "皮重", value: <span className="tnum">{weight(order.tare_weight_01kg)}</span> },
+                    { label: "净重", value: <span className="tnum font-semibold">{weight(order.net_weight_01kg)}</span> },
+                    { label: "默认扣包", value: <span className="tnum">{weight(order.package_deduct_01kg)}{order.package_count > 0 ? ` × ${order.package_count} 件` : ""}</span> },
+                    { label: "扣水（磅单值）", value: <span className="tnum">{weight(order.moisture_deduct_01kg)}</span> },
+                    { label: "扣杂（磅单值）", value: <span className="tnum">{weight(order.impurity_deduct_01kg)}</span> },
+                    { label: "其他扣重", value: <span className="tnum">{weight(order.other_deduct_01kg)}</span> },
+                    { label: "扣重合计", value: <span className="tnum">{weight(order.deduct_total_01kg)}</span> },
+                    {
+                      label: "结算重量",
+                      value: <span className="tnum text-sm font-semibold">{weight(order.settlement_weight_01kg)}</span>,
+                      span: 2,
+                    },
+                  ]}
+                />
+                {/* 化验单上还有一组同名的扣水/扣杂（化验给出的建议）。两个数不等不是错，
+                    是"现场按实际情况改过"，但页面必须替人说清哪一份算了钱——否则迎检时
+                    两张卡上的同名数字会被当成录入重复。 */}
+                {qc && (qc.moisture_deduct_01kg !== order.moisture_deduct_01kg || qc.impurity_deduct_01kg !== order.impurity_deduct_01kg) && (
+                  <p className="text-xs text-warning">
+                    化验给出的建议扣量是 扣水 <span className="tnum">{weight(qc.moisture_deduct_01kg)}</span>／扣杂{" "}
+                    <span className="tnum">{weight(qc.impurity_deduct_01kg)}</span>，
+                    本单按上表（扣水 <span className="tnum">{weight(order.moisture_deduct_01kg)}</span>／扣杂{" "}
+                    <span className="tnum">{weight(order.impurity_deduct_01kg)}</span>）结算，结算重量与出票以此为准。
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  净重 = 毛重 − 皮重；结算重量 = 净重 − 扣重合计。
+                  上表扣重为人工录入，扣水/扣杂以<span className="text-foreground">结算时确认的磅单值</span>为准。
+                </p>
+              </CardContent>
+            </Card>
+            </div>
           </div>
             </TabsContent>
 
