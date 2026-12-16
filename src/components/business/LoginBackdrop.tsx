@@ -4,9 +4,7 @@ import { toast } from "sonner";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 
 const backgrounds = [
-  { id: "winter", label: "雪原暖阳", src: "/login/winter.webp" },
-  { id: "moon", label: "月夜粮站", src: "/login/moon.webp" },
-  { id: "ink", label: "梯田鹭影", src: "/login/ink.webp" },
+  { id: "classic", label: "经典粮站", src: "/login/classic.svg" },
   { id: "none", label: "无背景", src: "" },
 ];
 const storageKey = "banghe.login.background";
@@ -16,11 +14,11 @@ function loadBackground() {
     const id = localStorage.getItem(storageKey);
     const custom = localStorage.getItem(storageKey + ".custom") ?? "";
     return {
-      id: backgrounds.some((item) => item.id === id) || (id === "custom" && custom) ? id : "winter",
+      id: backgrounds.some((item) => item.id === id) || (id === "custom" && custom) ? id : "classic",
       custom,
     };
   } catch {
-    return { id: "winter", custom: "" };
+    return { id: "classic", custom: "" };
   }
 }
 
@@ -86,7 +84,9 @@ export function LoginBackdrop() {
       {active.src && (
         <div aria-hidden className="pointer-events-none fixed inset-0">
           <img src={active.src} alt="" className="size-full object-cover" />
-          <div className="absolute inset-0 bg-black/10 dark:bg-black/40" />
+          <div className={active.id === "classic"
+            ? "absolute inset-0 bg-black/20 dark:bg-black/55"
+            : "absolute inset-0 bg-black/10 dark:bg-black/40"} />
         </div>
       )}
       <Popover open={open} onOpenChange={setOpen}>

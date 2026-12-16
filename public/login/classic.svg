@@ -1,0 +1,460 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" aria-hidden="true" class="block" preserveAspectRatio="xMidYMid slice" viewBox="0 0 1440 900" role="presentation">
+<defs>
+<linearGradient id="bk-sky" x1="0" x2="0" y1="0" y2="1">
+<stop offset="0" stop-color="#052a1c">
+</stop>
+<stop offset="0.5" stop-color="#0a4531">
+</stop>
+<stop offset="0.82" stop-color="#12674a">
+</stop>
+<stop offset="1" stop-color="#1c7f5b">
+</stop>
+</linearGradient>
+<linearGradient id="bk-ground" x1="0" x2="0" y1="0" y2="1">
+<stop offset="0" stop-color="#136a4b">
+</stop>
+<stop offset="1" stop-color="#0a3d2b">
+</stop>
+</linearGradient>
+<linearGradient id="bk-field" x1="0" x2="0" y1="0" y2="1">
+<stop offset="0" stop-color="#0b4530">
+</stop>
+<stop offset="1" stop-color="#04201a">
+</stop>
+</linearGradient>
+<linearGradient id="bk-silo" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#54d69b">
+</stop>
+<stop offset="0.45" stop-color="#1f9163">
+</stop>
+<stop offset="1" stop-color="#0a4531">
+</stop>
+</linearGradient>
+<linearGradient id="bk-gold" x1="0" x2="0" y1="0" y2="1">
+<stop offset="0" stop-color="#ffe3a0">
+</stop>
+<stop offset="0.5" stop-color="#f2be57">
+</stop>
+<stop offset="1" stop-color="#dd941c">
+</stop>
+</linearGradient>
+<linearGradient id="bk-pile" x1="0" x2="1" y1="0" y2="0">
+<stop offset="0" stop-color="#f2be57">
+</stop>
+<stop offset="0.62" stop-color="#c9871d">
+</stop>
+<stop offset="1" stop-color="#8a5a12">
+</stop>
+</linearGradient>
+<radialGradient id="bk-sun">
+<stop offset="0" stop-color="#fff0c2">
+</stop>
+<stop offset="0.6" stop-color="#f7c95e">
+</stop>
+<stop offset="1" stop-color="#e0951d">
+</stop>
+</radialGradient>
+<radialGradient id="bk-halo">
+<stop offset="0" stop-color="#fbd77a" stop-opacity="0.5">
+</stop>
+<stop offset="0.45" stop-color="#fbd77a" stop-opacity="0.16">
+</stop>
+<stop offset="1" stop-color="#fbd77a" stop-opacity="0">
+</stop>
+</radialGradient>
+<linearGradient id="bk-band" x1="0" x2="0" y1="0" y2="1">
+<stop offset="0" stop-color="#f2be57" stop-opacity="0">
+</stop>
+<stop offset="0.5" stop-color="#f2be57" stop-opacity="0.22">
+</stop>
+<stop offset="1" stop-color="#f2be57" stop-opacity="0">
+</stop>
+</linearGradient>
+<linearGradient id="bk-vignette" x1="0" x2="0" y1="0" y2="1">
+<stop offset="0" stop-color="#03150f" stop-opacity="0">
+</stop>
+<stop offset="1" stop-color="#03150f" stop-opacity="0.75">
+</stop>
+</linearGradient>
+<g id="bk-wheat">
+<path d="M0 4V36" fill="none" stroke="url(#bk-gold)" stroke-linecap="round" stroke-width="2.2">
+</path>
+<ellipse cx="0" cy="1" rx="2.1" ry="4.8" fill="url(#bk-gold)">
+</ellipse>
+<g fill="url(#bk-gold)">
+<ellipse cx="-3.5" cy="6.5" rx="2.2" ry="3.9" transform="rotate(-30 -3.5 6.5)">
+</ellipse>
+<ellipse cx="3.5" cy="6.5" rx="2.2" ry="3.9" transform="rotate(30 3.5 6.5)">
+</ellipse>
+</g>
+<g fill="url(#bk-gold)">
+<ellipse cx="-3.5" cy="11" rx="2.2" ry="3.9" transform="rotate(-30 -3.5 11)">
+</ellipse>
+<ellipse cx="3.5" cy="11" rx="2.2" ry="3.9" transform="rotate(30 3.5 11)">
+</ellipse>
+</g>
+<g fill="url(#bk-gold)">
+<ellipse cx="-3.5" cy="15.5" rx="2.2" ry="3.9" transform="rotate(-30 -3.5 15.5)">
+</ellipse>
+<ellipse cx="3.5" cy="15.5" rx="2.2" ry="3.9" transform="rotate(30 3.5 15.5)">
+</ellipse>
+</g>
+<g fill="url(#bk-gold)">
+<ellipse cx="-3.5" cy="20" rx="2.2" ry="3.9" transform="rotate(-30 -3.5 20)">
+</ellipse>
+<ellipse cx="3.5" cy="20" rx="2.2" ry="3.9" transform="rotate(30 3.5 20)">
+</ellipse>
+</g>
+<g fill="url(#bk-gold)">
+<ellipse cx="-3.5" cy="24.5" rx="2.2" ry="3.9" transform="rotate(-30 -3.5 24.5)">
+</ellipse>
+<ellipse cx="3.5" cy="24.5" rx="2.2" ry="3.9" transform="rotate(30 3.5 24.5)">
+</ellipse>
+</g>
+</g>
+<rect id="bk-sack" width="62" height="22" rx="9">
+</rect>
+</defs>
+<rect width="1440" height="900" fill="url(#bk-sky)">
+</rect>
+<g fill="#ffffff">
+<rect x="90" y="132" width="470" height="9" rx="4.5" opacity="0.05">
+</rect>
+<rect x="230" y="186" width="360" height="7" rx="3.5" opacity="0.045">
+</rect>
+<rect x="820" y="150" width="420" height="8" rx="4" opacity="0.05">
+</rect>
+<rect x="960" y="206" width="300" height="6" rx="3" opacity="0.04">
+</rect>
+</g>
+<g fill="none" stroke="#d8efe2" stroke-width="3" opacity="0.32" stroke-linecap="round">
+<path d="M470 214q16-15 32 0q16-15 32 0">
+</path>
+<path d="M556 262q12-11 24 0q12-11 24 0">
+</path>
+<path d="M420 288q10-9 20 0q10-9 20 0">
+</path>
+<path d="M1236 176q12-11 24 0q12-11 24 0">
+</path>
+</g>
+<circle cx="1120" cy="430" r="300" fill="url(#bk-halo)">
+</circle>
+<circle cx="1120" cy="430" r="104" fill="url(#bk-sun)" opacity="0.95">
+</circle>
+<path d="M0 546c190-18 330 10 520-4 170-12 320 8 470-2 150-10 280 8 450 0v60H0z" fill="#0d4a33" opacity="0.5">
+</path>
+<path d="M0 572c210-14 360 16 560 2 180-12 320 10 500 0 160-8 260 8 380 2v46H0z" fill="#0a3d2b" opacity="0.62">
+</path>
+<g fill="#083526" opacity="0.8">
+<path d="M12 600l9 -22 9 22z">
+</path>
+<path d="M68 600l12 -35 12 35z">
+</path>
+<path d="M124 600l15 -32 15 32z">
+</path>
+<path d="M180 600l9 -29 9 29z">
+</path>
+<path d="M236 600l12 -26 12 26z">
+</path>
+<path d="M292 600l15 -23 15 23z">
+</path>
+<path d="M348 600l9 -36 9 36z">
+</path>
+<path d="M404 600l12 -33 12 33z">
+</path>
+<path d="M460 600l15 -30 15 30z">
+</path>
+<path d="M516 600l9 -27 9 27z">
+</path>
+<path d="M572 600l12 -24 12 24z">
+</path>
+<path d="M628 600l15 -37 15 37z">
+</path>
+<path d="M684 600l9 -34 9 34z">
+</path>
+<path d="M740 600l12 -31 12 31z">
+</path>
+<path d="M796 600l15 -28 15 28z">
+</path>
+<path d="M852 600l9 -25 9 25z">
+</path>
+<path d="M908 600l12 -22 12 22z">
+</path>
+<path d="M964 600l15 -35 15 35z">
+</path>
+<path d="M1020 600l9 -32 9 32z">
+</path>
+<path d="M1076 600l12 -29 12 29z">
+</path>
+<path d="M1132 600l15 -26 15 26z">
+</path>
+<path d="M1188 600l9 -23 9 23z">
+</path>
+<path d="M1244 600l12 -36 12 36z">
+</path>
+<path d="M1300 600l15 -33 15 33z">
+</path>
+<path d="M1356 600l9 -30 9 30z">
+</path>
+<path d="M1412 600l12 -27 12 27z">
+</path>
+</g>
+<g stroke="#0a3d2b" stroke-width="5" fill="none" opacity="0.85">
+<path d="M452 600V262M424 274h56M432 292h40">
+</path>
+</g>
+<g stroke="#d8efe2" stroke-width="2.4" fill="none" opacity="0.22">
+<path d="M0 232q226 62 448 34M0 254q226 66 448 50M456 266q400 112 984 46">
+</path>
+</g>
+<rect x="0" y="540" width="1440" height="120" fill="url(#bk-band)">
+</rect>
+<g fill="#0a3d2b" opacity="0.9">
+<rect x="470" y="556" width="150" height="44">
+</rect>
+<path d="M462 556l83-26 83 26z">
+</path>
+<rect x="650" y="568" width="96" height="32">
+</rect>
+</g>
+<rect x="0" y="600" width="1440" height="300" fill="url(#bk-ground)">
+</rect>
+<g>
+<path d="M26 300l53-36 53 36z" fill="#54d69b">
+</path>
+<rect x="36" y="300" width="86" height="300" fill="url(#bk-silo)">
+</rect>
+<g fill="#0a3323" opacity="0.5">
+<rect x="52" y="326" width="24" height="20">
+</rect>
+<rect x="52" y="368" width="24" height="20">
+</rect>
+<rect x="52" y="410" width="24" height="20">
+</rect>
+<rect x="52" y="452" width="24" height="20">
+</rect>
+</g>
+<path d="M110 300v300" stroke="#04241a" stroke-width="3" opacity="0.3">
+</path>
+<path d="M122 380l42-42 42 42z" fill="#3ab77f">
+</path>
+<rect x="130" y="380" width="68" height="220" fill="url(#bk-silo)">
+</rect>
+<path d="M196 330l50-50 50 50z" fill="#54d69b">
+</path>
+<rect x="204" y="330" width="84" height="270" fill="url(#bk-silo)">
+</rect>
+<path d="M286 404l37-38 37 38z" fill="#3ab77f">
+</path>
+<rect x="294" y="404" width="58" height="196" fill="url(#bk-silo)">
+</rect>
+<path d="M350 352l47-46 47 46z" fill="#54d69b">
+</path>
+<rect x="358" y="352" width="78" height="248" fill="url(#bk-silo)">
+</rect>
+<g stroke="#04241a" stroke-width="3" opacity="0.32">
+<path d="M130 436h68M130 492h68M130 548h68M204 396h84M204 462h84M204 528h84M294 460h58M294 520h58M294 578h58M358 414h78M358 476h78M358 538h78">
+</path>
+</g>
+<g stroke="#ffffff" stroke-width="2.4" opacity="0.26">
+<path d="M268 336v264M280 336v264M268 354h12M268 386h12M268 418h12M268 450h12M268 482h12M268 514h12M268 546h12M268 578h12">
+</path>
+<path d="M414 358v242M426 358v242M414 376h12M414 408h12M414 440h12M414 472h12M414 504h12M414 536h12M414 568h12">
+</path>
+</g>
+<path d="M122 392l314-54 0 24-314 54z" fill="#1f9163" opacity="0.92">
+</path>
+<path d="M122 392l314-54" stroke="#54d69b" stroke-width="3" opacity="0.5" fill="none">
+</path>
+<rect x="492" y="236" width="14" height="88" fill="#3ab77f" opacity="0.85">
+</rect>
+<rect x="444" y="318" width="64" height="238" fill="url(#bk-silo)">
+</rect>
+<path d="M444 556h64l-20 48h-24z" fill="#12684a">
+</path>
+<g stroke="#04241a" stroke-width="3" opacity="0.3">
+<path d="M444 356h64M444 398h64M444 440h64M444 482h64">
+</path>
+</g>
+<g fill="#0a3323" opacity="0.5">
+<rect x="456" y="332" width="16" height="14">
+</rect>
+<rect x="480" y="332" width="16" height="14">
+</rect>
+</g>
+</g>
+<g>
+<ellipse cx="1100" cy="672" rx="250" ry="20" fill="#04201a" opacity="0.35">
+</ellipse>
+<rect x="880" y="655" width="440" height="22" rx="3" fill="url(#bk-gold)" opacity="0.85">
+</rect>
+<rect x="940" y="677" width="34" height="30" fill="#05241a">
+</rect>
+<rect x="1236" y="677" width="34" height="30" fill="#05241a">
+</rect>
+<rect x="856" y="600" width="20" height="56" rx="2" fill="#12684a">
+</rect>
+<path d="M866 604l6-84 14 1-6 83z" fill="#d8efe2" opacity="0.9">
+</path>
+<g fill="#0a4531" opacity="0.75">
+<rect x="872" y="540" width="14" height="9" transform="rotate(4 872 540)">
+</rect>
+<rect x="870" y="566" width="14" height="9" transform="rotate(4 870 566)">
+</rect>
+<rect x="868" y="592" width="14" height="9" transform="rotate(4 868 592)">
+</rect>
+</g>
+<path d="M952 546q138-152 268 0z" fill="url(#bk-gold)" opacity="0.95">
+</path>
+<rect x="946" y="546" width="284" height="58" rx="6" fill="#1f9163">
+</rect>
+<g stroke="#0a4531" stroke-width="3" opacity="0.4">
+<path d="M1016 546v58M1088 546v58M1160 546v58">
+</path>
+</g>
+<rect x="946" y="600" width="330" height="12" fill="#0a3323">
+</rect>
+<path d="M1226 560h44l26 40v12h-70z" fill="#54d69b">
+</path>
+<rect x="1236" y="572" width="34" height="18" rx="2" fill="#0a3323" opacity="0.55">
+</rect>
+<g fill="#05241a">
+<circle cx="1000" cy="629" r="26">
+</circle>
+<circle cx="1058" cy="629" r="26">
+</circle>
+<circle cx="1160" cy="629" r="26">
+</circle>
+<circle cx="1244" cy="629" r="26">
+</circle>
+</g>
+<g fill="#54d69b">
+<circle cx="1000" cy="629" r="9">
+</circle>
+<circle cx="1058" cy="629" r="9">
+</circle>
+<circle cx="1160" cy="629" r="9">
+</circle>
+<circle cx="1244" cy="629" r="9">
+</circle>
+</g>
+</g>
+<g>
+<path d="M1318 560l58-38 58 38z" fill="#54d69b" opacity="0.9">
+</path>
+<rect x="1330" y="560" width="92" height="95" fill="#12684a">
+</rect>
+<rect x="1348" y="586" width="34" height="30" fill="url(#bk-gold)" opacity="0.92">
+</rect>
+<rect x="1392" y="606" width="22" height="49" fill="#0a3323" opacity="0.6">
+</rect>
+</g>
+<g>
+<path d="M1300 706V404" stroke="#0a4531" stroke-width="9">
+</path>
+<path d="M1300 470v-66" stroke="#12684a" stroke-width="14">
+</path>
+<rect x="1262" y="386" width="76" height="18" rx="4" fill="#12684a">
+</rect>
+<g fill="url(#bk-gold)">
+<rect x="1268" y="404" width="16" height="9" rx="2">
+</rect>
+<rect x="1292" y="404" width="16" height="9" rx="2">
+</rect>
+<rect x="1316" y="404" width="16" height="9" rx="2">
+</rect>
+</g>
+</g>
+<path d="M0 700c240-42 520 22 760-2 240-24 480 22 680-10v212H0z" fill="url(#bk-field)">
+</path>
+<g fill="none" stroke="#54d69b" stroke-width="2" opacity="0.1">
+<path d="M0 742c260-34 560 20 820-6 220-22 420 12 620-14M0 790c300-30 620 24 900-4 200-22 380 8 540-10">
+</path>
+</g>
+<path d="M470 880l280-140" stroke="#d8efe2" stroke-width="6" stroke-dasharray="46 34" opacity="0.1" fill="none">
+</path>
+<rect x="0" y="740" width="1440" height="160" fill="url(#bk-vignette)">
+</rect>
+<g>
+<path d="M158 706q62-96 124 0z" fill="url(#bk-pile)">
+</path>
+<path d="M170 690q50-58 100 0" fill="none" stroke="#ffe3a0" stroke-width="4" opacity="0.35">
+</path>
+<path d="M282 716q52-80 104 0z" fill="url(#bk-pile)" opacity="0.9">
+</path>
+<path d="M292 702q42-48 84 0" fill="none" stroke="#ffe3a0" stroke-width="4" opacity="0.3">
+</path>
+</g>
+<g fill="url(#bk-pile)">
+<use href="#bk-sack" x="1298" y="782">
+</use>
+<use href="#bk-sack" x="1366" y="782">
+</use>
+<use href="#bk-sack" x="1330" y="758">
+</use>
+<use href="#bk-sack" x="1398" y="758">
+</use>
+<use href="#bk-sack" x="1364" y="734">
+</use>
+</g>
+<g stroke="#04201a" stroke-width="2" opacity="0.35" fill="none">
+<path d="M1298 793h130M1330 769h130M1364 745h62">
+</path>
+</g>
+<g fill="#05241a">
+<circle cx="1244" cy="712" r="11">
+</circle>
+<path d="M1233 726h22l6 46h-10l-4-24-4 24h-10z">
+</path>
+<circle cx="1420" cy="654" r="10">
+</circle>
+<path d="M1410 666h20l5 42h-9l-3-22-4 22h-9z">
+</path>
+</g>
+<g fill="#f2be57" opacity="0.9">
+<rect x="1234" y="730" width="20" height="14" rx="2">
+</rect>
+<rect x="1411" y="670" width="18" height="13" rx="2">
+</rect>
+</g>
+<g>
+<path d="M1006 728q58-46 116 0z" fill="url(#bk-gold)" opacity="0.95">
+</path>
+<rect x="1000" y="728" width="130" height="30" rx="4" fill="#1f9163">
+</rect>
+<path d="M1130 714h26l16 26v18h-42z" fill="#54d69b">
+</path>
+<rect x="1136" y="722" width="18" height="12" rx="2" fill="#0a3323" opacity="0.55">
+</rect>
+<circle cx="1146" cy="706" r="10" fill="#05241a">
+</circle>
+<path d="M1136 718h20l4 22h-9l-3-12-4 12h-8z" fill="#05241a">
+</path>
+<g fill="#05241a">
+<circle cx="1030" cy="770" r="20">
+</circle>
+<circle cx="1104" cy="770" r="20">
+</circle>
+<circle cx="1160" cy="774" r="14">
+</circle>
+</g>
+<g fill="#54d69b">
+<circle cx="1030" cy="770" r="7">
+</circle>
+<circle cx="1104" cy="770" r="7">
+</circle>
+<circle cx="1160" cy="774" r="5">
+</circle>
+</g>
+</g>
+<use href="#bk-wheat" transform="translate(30 726) rotate(-18) scale(6.2)">
+</use>
+<use href="#bk-wheat" transform="translate(96 636) rotate(-8) scale(5.4)">
+</use>
+<use href="#bk-wheat" transform="translate(410 786) rotate(9) scale(3.6)">
+</use>
+<use href="#bk-wheat" transform="translate(1276 796) rotate(-9) scale(5.4)">
+</use>
+<use href="#bk-wheat" transform="translate(1408 828) rotate(7) scale(4.6)">
+</use>
+</svg>
