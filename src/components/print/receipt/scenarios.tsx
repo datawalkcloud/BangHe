@@ -131,6 +131,11 @@ const SAMPLE_ORDER: WeighOrder = {
   keeper_id: null,
   remark: "农户自带编织袋，已当面点清。",
   created_at: "2026-09-12T08:42:10+08:00",
+  // 站长自建的两栏磅单字段（字典见下面 SAMPLE_ORDER_FIELDS）：id 11/12，票面预览要看得出 cf: 确实取了磅单值
+  custom_fields: [
+    { field_id: 11, value_text: "代农收购" },
+    { field_id: 12, value_text: "1" },
+  ],
 };
 
 /** 收购凭证几格印的是售粮人档案真值，样例也走档案形状（与 SAMPLE_ORDER.party_id 同人） */
@@ -176,6 +181,19 @@ const SAMPLE_PARTY_FIELDS: CustomField[] = [
   // 第三条故意留空说明、且档案里没填值：预览里要看得出「没提示」与「没填」是两件事
   { id: 3, entity: "party", label: "是否示范户", data_type: "bool", unit: null, dict_values: [], scope_values: ["farmer"], required: 0, sort_order: 30, is_active: 1, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: null },
   { id: 4, entity: "party", label: "旧版粮号", data_type: "text", unit: null, dict_values: [], scope_values: ["farmer"], required: 0, sort_order: 40, is_active: 0, created_by: null, created_at: "2026-11-20T09:00:00+08:00", description: null },
+];
+
+/**
+ * 磅单自身的自定义字段样例（03 §9.31，本轮接通 `weigh_order`）。
+ *
+ * 与农户那组同理：带上一个停用项（id 13）证明「停用不等于消失」，id 12 故意在 SAMPLE_ORDER 里填了值
+ * （是），id 11 是文本。`scope_values` 一律空数组——磅单本轮没有子集维度。编辑器与预览把这两组合并
+ * 进「档案字段」目录，`cf:<id>` 按字段所属 entity 分别去农户/磅单值里取（见 readCustomFieldBinding）。
+ */
+const SAMPLE_ORDER_FIELDS: CustomField[] = [
+  { id: 11, entity: "weigh_order", label: "收购类别", data_type: "text", unit: null, dict_values: [], scope_values: [], required: 0, sort_order: 10, is_active: 1, created_by: null, created_at: "2026-12-01T09:00:00+08:00", description: "本车是代农收购还是自营收购" },
+  { id: 12, entity: "weigh_order", label: "是否加急", data_type: "bool", unit: null, dict_values: [], scope_values: [], required: 0, sort_order: 20, is_active: 1, created_by: null, created_at: "2026-12-01T09:00:00+08:00", description: null },
+  { id: 13, entity: "weigh_order", label: "旧版磅单号", data_type: "text", unit: null, dict_values: [], scope_values: [], required: 0, sort_order: 30, is_active: 0, created_by: null, created_at: "2026-12-01T09:00:00+08:00", description: null },
 ];
 
 const SAMPLE_QC: QcReport = {
@@ -229,6 +247,11 @@ const SAMPLE_SETTLEMENT: Settlement = {
   payment_status: "paid",
   main_method: "cash",
   payee_name: "周建国",
+  // 样例走"付给本人"那一档：编辑器预览里收款方与售粮人同名，代发的差别由站点自己的纸体现
+  payee_choice: "self",
+  payee_party_id: 88,
+  payee_party_name: "周建国",
+  contract_id: null,
   signed_by_party: 1,
   status: "normal",
   settled_at: "2026-09-12T17:20:09+08:00",
@@ -253,6 +276,8 @@ const SAMPLE_PAYMENT: PaymentRecord = {
   method: "cash",
   trade_no: null,
   payee_name: "周建国",
+  payee_party_id: 88,
+  payee_purpose: "self",
   paid_at: "2026-09-12T17:21:33+08:00",
   operator_id: 5,
   voucher_no: "PZ-20260912-121",
@@ -590,7 +615,8 @@ const QC_TABLES: ScenarioSpec["tables"] = [
 /* ------------------------------------------------------- 场景 3：结算凭证 */
 
 const SETTLE_FIELDS: FieldDef[] = [
-  mk("payee_name", "收款人", "基本信息", "text"),
+  mk("seller_name", "售粮人", "基本信息", "text"),
+  mk("payee_name", "收款方", "基本信息", "text"),
   mk("period", "覆盖期间", "基本信息", "text"),
   mk("order_count", "磅单数", "基本信息", "enum"),
   mk("status_label", "状态", "基本信息", "enum"),
@@ -628,8 +654,10 @@ const SETTLE_TABLES: ScenarioSpec["tables"] = [
 const PAY_FIELDS: FieldDef[] = [
   mk("pay_no", "付款流水号", "基本信息", "text"),
   mk("paid_at", "付款时间", "基本信息", "datetime"),
-  mk("party_name", "收款人", "基本信息", "text"),
-  mk("method_label", "付款方式", "基本信息", "enum"),
+  mk("party_name", "售粮人", "基本信息", "text"),
+  mk("payee_name", "实际收款方", "基本信息", "text"),
+  mk("payee_purpose_label", "收款性质", "基本信息", "enum"),
+  mk("method_label", "支付方式", "基本信息", "enum"),
   mk("trade_no", "交易流水", "关联", "text"),
   mk("voucher_no", "凭证号", "关联", "text"),
   mk("settle_no", "结算单号", "关联", "text"),
@@ -783,7 +811,7 @@ const WEIGH_SPEC: ScenarioSpec = {
   entry: "工作台过磅完成 / 磅单详情 / 快捷详情",
   fields: WEIGH_FIELDS,
   groups: WEIGH_GROUPS,
-  sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, order: SAMPLE_ORDER, qc: SAMPLE_QC, party: SAMPLE_PARTY, customFields: SAMPLE_PARTY_FIELDS, printNumber: 1 }),
+  sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, order: SAMPLE_ORDER, qc: SAMPLE_QC, party: SAMPLE_PARTY, customFields: [...SAMPLE_PARTY_FIELDS, ...SAMPLE_ORDER_FIELDS], printNumber: 1 }),
   resolveField: (key, ctx) => {
     const o = ctx.order;
     if (!o) return "—";
@@ -941,10 +969,15 @@ const SETTLE_SPEC: ScenarioSpec = {
     const s = ctx.settlement;
     if (!s) return "—";
     switch (key) {
-      case "payee_name": return s.agency_method_code ? s.payee_name + "（代付给" + s.party_name + "）" : s.payee_name;
+      /**
+       * 售粮人与收款方分开印：代发那张纸上「收款方」是三桥村，粮仍是张三卖的。
+       * 判据先读新列 `payee_choice`（0053），再兜旧 `agency_method_code`——存量未清单据只有后者。
+       */
+      case "seller_name": return s.party_name;
+      case "payee_name": return s.payee_choice === "org" || (!s.payee_choice && s.agency_method_code) ? `${s.payee_name}（代${s.party_name}领粮款）` : s.payee_name;
       case "period": return `${s.period_from} 至 ${s.period_to}`;
       case "order_count": return `${s.order_count}`;
-      case "status_label": return s.agency_method_code ? (s.payment_status === "paid" ? "已代付" : "待代付") : s.payment_status === "paid" ? "已付清" : s.payment_status === "partial" ? "部分付款" : "未付款";
+      case "status_label": return s.payee_choice === "org" || (!s.payee_choice && s.agency_method_code) ? (s.payment_status === "paid" ? "已代付" : "待代付") : s.payment_status === "paid" ? "已付清" : s.payment_status === "partial" ? "部分付款" : "未付款";
       // 结算凭证不再打码（02 §F1.4：磅房只认磅单码），号本体照旧由票头明文印一行。
       // 从前这里是 `settle_code`：把种类写进载荷第 2 位给窗口分"来结算的"与"来付尾款的"——
       // 那条扫码核销的路撤了，载荷里就没有种类可写，留着只会打出一串与磅单同形的废码
@@ -985,7 +1018,16 @@ const PAY_SPEC: ScenarioSpec = {
     switch (key) {
       case "pay_no": return p.pay_no;
       case "paid_at": return dateTime(p.paid_at);
-      case "party_name": return p.batch_no?.startsWith("DF") ? p.payee_name : p.party_name;
+      /**
+       * 售粮人与实际收款方**分两列印**（规划文档 §页面与操作 末段）：这张纸可能记的是
+       * "粮站付给三桥村"，而粮是张三的——把「农户本人已收款」印在付给组织的凭证上就是假凭证。
+       * 从前这一格靠 `batch_no` 是不是 DF 开头来猜主体，批次实体 0049 已撤，如今读的是
+       * `payment_record.payee_purpose`（0053）。
+       */
+      case "party_name": return p.party_name;
+      case "payee_name": return p.payee_name || p.party_name;
+      case "payee_purpose_label":
+        return p.payee_purpose === "agency" ? "代付粮款（由代发组织领取）" : p.payee_purpose === "self" ? "付给售粮人本人" : "历史代收，渠道未记录";
       case "method_label": return PAYMENT_METHOD[p.method];
       case "trade_no": return p.trade_no ?? "—";
       case "voucher_no": return p.voucher_no ?? "—";

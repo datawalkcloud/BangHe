@@ -78,12 +78,13 @@ const DEFAULT_SETTLEMENT_LIMIT: i64 = 200;
 /// 与 `orders.rs` 一致的硬上限：一次取回整月挂账也够，且不会把内存拉爆
 const MAX_SETTLEMENT_LIMIT: i64 = 2000;
 
-/// `settlement` 列表行的列清单（`Settlement` 的 24 个头字段，`orders` 明细另取一趟）
+/// `settlement` 列表行的列清单（`Settlement` 的头字段，`orders` 明细另取一趟）
 const SETTLE_HEAD_SQL: &str = "SELECT s.id, s.settle_no, s.party_id, p.name, s.business_date, s.period_from, s.period_to,
        s.order_count, s.total_net_01kg, s.total_deduct_01kg, s.total_settle_01kg,
        s.total_goods_fen, s.total_deduction_fen, s.total_advance_fen,
        s.payable_fen, s.paid_fen, s.payment_status, s.main_method,
-         COALESCE(s.payee_name, p.name), s.signed_by_party, s.status, s.settled_at, s.settler_id, s.remark, s.agency_method_code
+         COALESCE(s.payee_name, p.name), s.signed_by_party, s.status, s.settled_at, s.settler_id, s.remark, s.agency_method_code,
+         s.payee_choice, s.payee_party_id, s.contract_id
 FROM settlement s JOIN party p ON p.id = s.party_id";
 
 fn pool_of(app: &AppHandle) -> Result<Pool, String> {
@@ -232,6 +233,14 @@ pub struct Settlement {
     pub main_method: Option<String>,
     pub payee_name: String,
     pub agency_method_code: Option<String>,
+    /// 收款选择（03 §9.16，0053）：`unset` 待确认 / `self` 付本人 / `org` 由组织代发。
+    /// 台账列表据此显示「付款路径」，并把「按组织汇总付款」的入口指对家。
+    pub payee_choice: String,
+    /// 拟收款方档案 id（`org` 时＝那家组织；`unset` 为 NULL）
+    pub payee_party_id: Option<i64>,
+    /// 归属依据的签约记录（§9.38）。NULL＝旧数据回填或付款时现指定，即"缺依据"。
+    /// 台账列表也必须带上它：付款框在台账里点开时若读不到这一列，会把有约的单说成缺依据。
+    pub contract_id: Option<i64>,
     pub signed_by_party: i64,
     /// normal | revoked
     pub status: String,
@@ -484,6 +493,9 @@ pub fn list_settlements(conn: &Connection, f: &SettlementFilters) -> Result<Vec<
                 main_method: r.get(17)?,
                 payee_name: r.get(18)?,
                 agency_method_code: r.get(24)?,
+                payee_choice: r.get(25)?,
+                payee_party_id: r.get(26)?,
+                contract_id: r.get(27)?,
                 signed_by_party: r.get(19)?,
                 status: r.get(20)?,
                 settled_at: r.get(21)?,

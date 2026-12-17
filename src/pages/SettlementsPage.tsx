@@ -18,7 +18,8 @@ import type { Settlement } from "@/mock/types";
 import { PAYMENT_STATUS } from "@/lib/constants";
 import { dateTime, money, rmbUpper, weight } from "@/lib/format";
 import { searchKeyword } from "@/lib/ticket-code";
-import { unpaidFen } from "@/lib/settle-gate";
+import { useSession } from "@/store/session";
+import { toOrg, unpaidFen } from "@/lib/settle-gate";
 import { usePaymentMethodLabel, useSettlementMethods, useSetting, useStaffNames } from "@/hooks/useLookups";
 import { ALL, Choose } from "@/components/business/Choose";
 import { DataTable, type Column } from "@/components/ui/data-table";
@@ -88,7 +89,7 @@ export function SettlementsPage() {
   const visibleRows = useMemo(
     () =>
       rows.filter((s) => {
-        if (method && (s.agency_method_code ?? s.main_method) !== method) return false;
+        if (method && (s.main_method ?? s.agency_method_code) !== method) return false;
         const d = s.settled_at.slice(0, 10);
         if (dateFrom && d < dateFrom) return false;
         if (dateTo && d > dateTo) return false;
@@ -123,7 +124,8 @@ export function SettlementsPage() {
   /** 这张票可勾进批量付款：未撤销、未结清、还没归入代收付——代付票在「付款挂账」核销，payBatch 也拒收。
    *  必须 useCallback 钉死引用：它同时喂 DataTable 的 enableRowSelection 与 columns/pickedRows 的依赖，
    *  每次渲染换新函数会让表格选项整包失效，勾一下就全表重算——那正是勾选发卡的来源。 */
-  const canPay = useCallback((s: Settlement) => s.status === "normal" && !s.agency_method_code && unpaidFen(s) > 0, []);
+  const mayRecord = useSession((s) => s.can("pay.record"));
+  const canPay = useCallback((s: Settlement) => s.status === "normal" && !toOrg(s) && unpaidFen(s) > 0, []);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** 勾选集合∩可付票：不可付的票即使被表头全选带上，也不进本次付款 */
   const pickedRows = useMemo(() => visibleRows.filter((s) => selected.has(s.settle_no) && canPay(s)), [visibleRows, selected, canPay]);
@@ -211,22 +213,26 @@ export function SettlementsPage() {
         sortValue: (s) => s.payable_fen - s.paid_fen,
         footer: () => <span className="tnum">{money(totals.unpaid)}</span>,
       },
-      { key: "method", header: "付款方式", cell: (s) => methodLabel(s.agency_method_code ?? s.main_method) },
-      { key: "route", header: "付款路径", cell: (s) => s.agency_method_code ? <span>代收付 · {s.payee_name}</span> : "直付" },
-      { key: "status", header: "付款状态", cell: (s) => s.agency_method_code ? <ToneBadge tone={s.payment_status === "paid" ? "success" : "warning"}>{s.payment_status === "paid" ? "已代付" : "待代付"}</ToneBadge> : <PaymentStatusBadge status={s.payment_status} />, sortValue: (s) => s.payment_status },
+      { key: "method", header: "付款方式", cell: (s) => methodLabel(s.main_method ?? s.agency_method_code) },
+      /**
+       * 付款路径两问分两列（规划文档 §对现有实现的调整 末行）：钱进谁的账户 = 收款方，
+       * 走哪个渠道 = 上面那列。历史单据还原不出渠道时如实说"渠道未记录"，不猜。
+       */
+      { key: "route", header: "收款方", cell: (s) => (toOrg(s) ? <span>代发 · {s.payee_name}</span> : <span>{s.payee_choice === "unset" ? "付款时再定" : s.payee_name || s.party_name}</span>) },
+      { key: "status", header: "付款状态", cell: (s) => toOrg(s) ? <ToneBadge tone={s.payment_status === "paid" ? "success" : "warning"}>{s.payment_status === "paid" ? "已代付" : "待代付"}</ToneBadge> : <PaymentStatusBadge status={s.payment_status} />, sortValue: (s) => s.payment_status },
       // 「签收」列暂不在系统展示——签字流程当前不走系统，故整列隐藏。
       { key: "settler", header: "结算人", cell: (s) => <span className="text-xs">{names(s.settler_id)}</span> },
       { key: "at", header: "结算时间", cell: (s) => <span className="tnum text-xs">{dateTime(s.settled_at)}</span>, sortValue: (s) => s.settled_at },
       {
         // 操作列固定钉在右缘：付款 + 详情。可付的票就地登记付款（PayForm 与详情页/工作台补付框共用一份校验与出票口径）；
-        // 已付清 / 已撤销 / 代收付的票不给付款入口——代付票的核销在「付款挂账」按支付方式做。详情永远给。
+        // 组织单可逐票付款，按人批付仍排除组织单。
         key: "__actions",
         header: "操作",
         align: "right",
         pinRight: true,
         cell: (s) => (
           <div className="flex items-center justify-end gap-1">
-            {canPay(s) && (
+            {mayRecord && s.status === "normal" && unpaidFen(s) > 0 && (
               <Button
                 type="button"
                 variant="ghost"
@@ -257,7 +263,7 @@ export function SettlementsPage() {
         ),
       },
     ],
-    [names, totals, methodLabel, canPay],
+    [names, totals, methodLabel, mayRecord],
   );
 
   return (
@@ -469,7 +475,7 @@ export function SettlementsPage() {
 
       {/* 行内单笔付款：同一份 PayForm（与详情页右栏、工作台补付框共用），登记成功即关 */}
       <Dialog open={!!payOne} onOpenChange={(v) => !v && setPayOne(null)}>
-        <DialogContent className="max-w-[420px]">
+        <DialogContent className="max-h-[90vh] max-w-[440px] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-sm font-semibold">登记付款 {payOne?.settle_no ?? ""}</DialogTitle>
           </DialogHeader>

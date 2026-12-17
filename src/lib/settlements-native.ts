@@ -38,8 +38,10 @@ export const settlementsApi = {
 
   credits: (): Promise<CreditRow[]> => runningInTauri() ? call("settlement_credits") : mock.credits(),
 
-  recordPayment: (input: RecordPaymentInput): Promise<Settlement | null> =>
-    runningInTauri() ? call("payment_add", { input }) : mock.recordPayment(input),
+  recordPayment: (request: RecordPaymentInput): Promise<Settlement | null> => {
+    const { target, ...input } = request;
+    return runningInTauri() ? call("payment_add_targeted", { input, target }) : mock.recordPayment(request);
+  },
 
   /**
    * 批量付款：同一个售粮人的若干张结算单汇总核销，共享一个 HZ 汇总付款单号。

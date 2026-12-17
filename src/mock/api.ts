@@ -53,6 +53,24 @@ import type {
   VarietyGrade,
   Warehouse,
   WeighOrder,
+  ContractSaveInput,
+  ContractTerminateInput,
+  DesignateInput,
+  DisbursementContract,
+  DisbursementOrg,
+  OrgBreakdownRow,
+  OrgEnableInput,
+  OrgOption,
+  OrgPayInput,
+  OrgPendingResult,
+  OrgPendingRow,
+  OrgPaymentBatch,
+  OrgRegionRow,
+  OrgStatusInput,
+  OrgUpdateInput,
+  ReconcileConfirmInput,
+  ReconcileResult,
+  ReconcileRow,
 } from "./types";
 import type { CardStatus, DeviceStatus, OrderStatus, PaperKind, PaymentMethod, PrintChannel } from "@/lib/constants";
 import { DEFAULT_GRADE_TEMPLATE, PARTY_TYPE, VOID_REASON_MIN } from "@/lib/constants";
@@ -81,6 +99,7 @@ import {
   gradesForVariety,
   valuesOfEntity,
   valuesOfParty,
+  visibleFieldsFor,
   warehouses,
   devices,
   DEMO_ALIGN,
@@ -228,6 +247,160 @@ export interface PartyPhotoImage {
   size: number;
   capturedAt: string;
 }
+
+/* ===================== 农户签约与粮款代发（浏览器预览侧的同一份口径） =====================
+ * 后端 `src-tauri/src/disbursement.rs` + `settlements::pay_org_batch` 是判据的唯一出处；
+ * 这里把同一套规则在内存数组上再实现一遍，让浏览器预览能演完"签约 → 指定 → 按组织付款 →
+ * 分户清单"整条链。演示关系只在**第一次访问时**铺：拿两家已有银行账号的在营单位当代发组织，
+ * 给若干农户签上约、把他们的未清单据归到该组织名下——与站长在桌面端手工做完同样操作的结果同形。
+ * 铺的是**归属**不是金额：结算单的应付/已付数值不因代发而改变（§业务规则 6 两段账）。
+ */
+type OrgRec = {
+  party_id: number;
+  township: string | null;
+  village: string | null;
+  status: "active" | "disabled";
+  remark: string | null;
+  created_at: string;
+};
+const disOrgs: OrgRec[] = [];
+const disContracts: DisbursementContract[] = [];
+let disSeq = 0;
+let disContractSeq = 0;
+let disSeeded = false;
+
+function disToday(): string {
+  return localIso(new Date()).slice(0, 10);
+}
+
+/** 与真库 `contract_state` 同一条：到期只改这一档，不改 `status`。 */
+function disState(status: string, effective: string, expiry: string | null, day: string): DisbursementContract["state"] {
+  if (status === "terminated") return "terminated";
+  if (effective > day) return "pending";
+  if (expiry && expiry < day) return "expired";
+  return "active";
+}
+
+function disAccountTail(raw: string | null | undefined): string | null {
+  const d = (raw ?? "").replace(/[\s-]/g, "");
+  return d ? d.slice(-4) : null;
+}
+
+function disParty(id: number | null | undefined): Party | undefined {
+  return parties.find((p) => p.id === id);
+}
+
+/** 有效（今天落在区间内）签约。全模块只此一处判据，与真库 `CONTRACT_EFFECTIVE_ON` 同形。 */
+function disEffective(farmerId: number, day: string): DisbursementContract | undefined {
+  return disContracts
+    .filter((c) => c.farmer_party_id === farmerId && disState(c.status, c.effective_date, c.expiry_date, day) === "active")
+    .sort((a, b) => b.effective_date.localeCompare(a.effective_date))[0];
+}
+
+function disOrgRow(o: OrgRec, paidFrom?: string | null, paidTo?: string | null): DisbursementOrg {
+  const p = disParty(o.party_id);
+  const day = disToday();
+  const contracts = disContracts.filter((c) => c.org_party_id === o.party_id);
+  const open = settlements.filter((s) => s.status === "normal" && s.payment_status !== "paid" && s.payee_choice === "org" && s.payee_party_id === o.party_id);
+  const paid = payments.filter(
+    (r) => r.reversed === 0 && r.payee_party_id === o.party_id && (!paidFrom || r.paid_at.slice(0, 10) >= paidFrom) && (!paidTo || r.paid_at.slice(0, 10) <= paidTo),
+  );
+  return {
+    id: o.party_id,
+    party_id: o.party_id,
+    name: p?.name ?? "（档案已删除）",
+    code: p?.code ?? "",
+    party_type: p?.party_type ?? "company",
+    township: o.township,
+    village: o.village,
+    bank_name: p?.bank_name ?? null,
+    bank_account_name: p?.bank_account_name ?? p?.name ?? null,
+    account_tail: disAccountTail(p?.bank_account),
+    status: o.status,
+    remark: o.remark,
+    created_at: o.created_at,
+    contract_count: new Set(contracts.filter((c) => disState(c.status, c.effective_date, c.expiry_date, day) === "active").map((c) => c.farmer_party_id)).size,
+    pending_review_count: new Set(
+      contracts.filter((c) => c.status === "active" && disParty(c.farmer_party_id)?.default_agency_method_code != null).map((c) => c.farmer_party_id),
+    ).size,
+    pending_fen: open.reduce((a, s) => a + (s.payable_fen - s.paid_fen), 0),
+    pending_count: open.length,
+    paid_fen: paid.reduce((a, r) => a + r.amount_fen, 0),
+    paid_count: paid.length,
+    own_unpaid_fen: settlements
+      .filter((s) => s.status === "normal" && s.payment_status !== "paid" && s.party_id === o.party_id && s.payee_choice !== "org")
+      .reduce((a, s) => a + (s.payable_fen - s.paid_fen), 0),
+  };
+}
+
+/** 铺一次演示关系：两家组织 + 若干签约 + 把对应未清单据归到组织名下。 */
+function disSeed(): void {
+  if (disSeeded) return;
+  disSeeded = true;
+  const basis = parties.filter((p) => p.status === "active" && p.bank_account).slice(-2);
+  if (basis.length === 0) return;
+  const day = disToday();
+  for (const [i, p] of basis.entries()) {
+    disSeq += 1;
+    disOrgs.push({
+      party_id: p.id,
+      township: ["西华街道", "皮营街道"][i % 2],
+      village: p.name.slice(0, 3),
+      status: "active",
+      remark: i === 0 ? "演示：村集体统代发给粮农户" : null,
+      created_at: day,
+    });
+  }
+  const orgId = disOrgs[0].party_id;
+  const orgName = disParty(orgId)?.name ?? "";
+  const farmers = parties.filter((p) => p.status === "active" && p.party_type === "farmer").slice(0, 5);
+  for (const [i, f] of farmers.entries()) {
+    disContractSeq += 1;
+    // 最后一份故意给个已过去的到期日，好让「已过期要复核」那一档在预览里也看得见
+    const expiry = i === farmers.length - 1 ? `${day.slice(0, 4)}-01-05` : null;
+    const effective = `${day.slice(0, 4)}-01-01`;
+    disContracts.push({
+      id: disContractSeq,
+      farmer_party_id: f.id,
+      farmer_name: f.name,
+      farmer_code: f.code,
+      org_party_id: orgId,
+      org_name: orgName,
+      effective_date: effective,
+      expiry_date: expiry,
+      agreement_no: `XY-${day.slice(0, 4)}-${String(i + 1).padStart(2, "0")}`,
+      status: "active",
+      state: disState("active", effective, expiry, day),
+      terminated_at: null,
+      terminate_reason: null,
+      remark: null,
+      created_at: day,
+      created_by_name: users[0]?.display_name ?? "站长",
+      pending_fen: 0,
+    });
+  }
+  // 已签约农户的未清单据归到组织名下（等同结算时选了「由该组织代发」）
+  for (const s of settlements) {
+    if (s.status !== "normal" || s.payment_status === "paid" || s.agency_method_code || s.payee_choice) continue;
+    const c = disEffective(s.party_id, day);
+    if (!c) continue;
+    s.payee_choice = "org";
+    s.payee_party_id = c.org_party_id;
+    s.payee_party_name = c.org_name;
+    s.contract_id = c.id;
+    s.payee_name = c.org_name;
+  }
+  // 还没结算的在途单也带上推荐（真库由 ORDER_SELECT 那段 CASE 现算，界面上是同一个名字）
+  for (const o of orders) {
+    if (o.settled_at || o.status === "voided" || o.status === "archived") continue;
+    const c = disEffective(o.party_id, day);
+    if (c) o.agency_payee_name = c.org_name;
+  }
+}
+
+// 载入即铺演示关系：工作台结算框要当场就看到「由某组织代发」的推荐，
+// 不能等用户先点进代发组织页才有数据（真库那边由站长建好资格与签约，形状一致）。
+disSeed();
 
 export const api = {
   /* ------------------------------------------------------------ 元信息 */
@@ -849,7 +1022,12 @@ export const api = {
     return (Object.keys(CUSTOM_FIELD_ENTITY) as CustomFieldEntity[]).map((code) => ({
       code,
       label: CUSTOM_FIELD_ENTITY[code].label,
-      scope_hint: code === "party" ? "出现在哪些身份的档案上" : "",
+      scope_hint:
+        code === "party"
+          ? "出现在哪些身份的档案上"
+          : code === "weigh_order"
+            ? "出现在哪些磅单上（本轮不限子集）"
+            : "",
       enabled: CUSTOM_FIELD_ENTITY[code].enabled,
     }));
   },
@@ -1561,6 +1739,8 @@ export const api = {
     allow_no_card?: boolean;
     registered_by: number;
     weight_source: "scale" | "manual";
+    /** 磅单自定义字段值（03 §9.32，entity="weigh_order"）。缺省＝这次不碰值表。与 Rust `CreateOrderInput::custom_values` 同口径 */
+    custom_values?: CustomFieldValue[];
   }): Promise<WeighOrder> {
     await sleep(120);
     const p = parties.find((x) => x.id === input.party_id)!;
@@ -1594,6 +1774,8 @@ export const api = {
     // 化验定级后由磅员/站长用 `setOrderPrice` 按实际等级修正。
     // 该品种在价目表里没有现行价时**不拦制单**：价是后头补得上的，号取不出来才是真卡住现场。
     const listed = lookupPrice(priceLists, v.id, null, date);
+    // 先算后写：必填/形状不过即整次制单作废（真库靠 write_tx 回滚，mock 靠这步在改任何状态前抛错）
+    const pending = input.custom_values ? planCustomFieldValues("weigh_order", null, input.custom_values) : null;
     const o: WeighOrder = {
       id: orders.length + 1000,
       order_no: previewOrderNo(date),
@@ -1657,8 +1839,12 @@ export const api = {
       created_at: now.toISOString(),
       updated_at: now.toISOString(),
       records: [],
+      custom_fields: [],
     };
     orders.unshift(o);
+    // 制单当场填的磅单自定义字段：号取成、单落下之后才挂值，再回读带出（与 Rust create_order 事务后 load_order_full 同形）
+    if (pending) commitCustomFieldValues("weigh_order", o.id, null, pending);
+    o.custom_fields = valuesOfEntity("weigh_order", o.id);
     auditLogs.unshift({
       id: o.id, at: o.registered_at, actor_id: input.registered_by, actor_name: users.find((u) => u.id === input.registered_by)?.display_name ?? "—",
       // 无卡制单必须在审计这一行看得见（与 Rust `create_order` 的 detail 同一条口径）：
@@ -1857,6 +2043,12 @@ export const api = {
     party_signed?: boolean;
     /** 结算时确认的业务等级；不传/空串＝沿用磅单现值（与 Rust `settle` 同口径，COALESCE） */
     grade?: string | null;
+    /**
+     * 本单粮款付给谁（03 §9.16，迁移 0053）。null＝没选，由服务端按「有效签约 → 旧默认代收 → 待确认」
+     * 推荐（判据只此一处：`disbursement::plan_settlement_payee`）。
+     */
+    expected_org_party_id?: number | null;
+    payee_choice?: "self" | "org" | "unset" | null;
   }): Promise<{ order: WeighOrder; settlement: Settlement } | null> {
     await sleep(160);
     // 改价事由：**选填**，与 Rust `orders.rs::settle`、本文件 `setOrderPrice` 同一套判据。
@@ -1956,6 +2148,48 @@ export const api = {
       }
     }
     const date = o.business_date;
+    /**
+     * 收款归属（与 `disbursement::plan_settlement_payee` 同一套判据，mock 不许更宽松）：
+     * 界面明确选了就先听人的；否则有有效签约归组织、当场付掉归本人、剩下进「付款时再定」。
+     * 指定组织的单**只进待付清单、不记支出**，所以这里连流水都不该有。
+     */
+    disSeed();
+    const day = disToday();
+    const signed = disEffective(o.party_id, day);
+    const explicit = input.payee_choice ?? null;
+    if (explicit === "org" && input.expected_org_party_id && signed?.org_party_id !== input.expected_org_party_id) throw new Error("签约组织已变化，请刷新后重新确认");
+    if (explicit === "org" && !signed) {
+      throw new Error(`「${o.party_name}」在 ${date} 没有生效中的代发协议，请先签约或改选「付款时再定」`);
+    }
+    let payeeChoice: Settlement["payee_choice"];
+    let payeePartyId: number | null;
+    let payeeContractId: number | null;
+    // 与真库 `plan_settlement_payee` 同一口径：**签约不自动决定任何一张单**（规划文档业务规则 1）。
+    //  只有界面明确选了才落档：org＝挂给该签约组织（不能当场付）；self＝本人；unset＝付款时再定。
+    //  没明确选：当场付掉＝本人，挂账＝付款时再定（进组织「待确认」，不计入待付）。
+    if (explicit === "self") {
+      payeeChoice = "self";
+      payeePartyId = o.party_id;
+      payeeContractId = null;
+    } else if (explicit === "unset" && !input.pay_now) {
+      payeeChoice = "unset";
+      payeePartyId = null;
+      payeeContractId = null;
+    } else if (explicit === "org") {
+      payeeChoice = "org";
+      payeePartyId = signed!.org_party_id;
+      payeeContractId = signed!.id;
+      if (input.pay_now) throw new Error(`本单由「${signed!.org_name}」代发，不能当场付款，请到「付款挂账」按组织汇总后登记已付`);
+    } else if (input.pay_now) {
+      payeeChoice = "self";
+      payeePartyId = o.party_id;
+      payeeContractId = null;
+    } else {
+      payeeChoice = "unset";
+      payeePartyId = null;
+      payeeContractId = null;
+    }
+    const payeeName = payeeChoice === "org" ? (signed?.org_name ?? o.party_name) : o.party_name;
     const settlement: Settlement = {
       id: settlements.length + 1,
       settle_no: `JS${station.code}${date.replace(/-/g, "")}${String(settlements.length + 1).padStart(6, "0")}`,
@@ -1975,7 +2209,11 @@ export const api = {
       paid_fen: o.paid_amount_fen,
       payment_status: payStatus,
       main_method: payMethod,
-      payee_name: o.party_name,
+      payee_name: payeeName,
+      payee_choice: payeeChoice,
+      payee_party_id: payeePartyId,
+      payee_party_name: payeeChoice === "org" ? payeeName : o.party_name,
+      contract_id: payeeContractId,
       signed_by_party: input.party_signed ? 1 : 0,
       status: "normal",
       settled_at: now,
@@ -2000,7 +2238,9 @@ export const api = {
         amount_fen: paidFen,
         method: payMethod,
         trade_no: null,
-        payee_name: o.party_name,
+        payee_name: payeeName,
+        payee_party_id: payeePartyId ?? o.party_id,
+        payee_purpose: payeeChoice === "org" ? "agency" : "self",
         paid_at: now,
         operator_id: input.settler_id,
         voucher_no: null,
@@ -2268,20 +2508,41 @@ export const api = {
     vehicle_no: string | null;
     remark: string | null;
     operator_id: number;
+    /** 磅单自定义字段值（03 §9.32）。缺省＝这次不碰值表。与 Rust `UpdateOrderInput::custom_values` 同口径 */
+    custom_values?: CustomFieldValue[];
   }): Promise<WeighOrder | null> {
     await sleep(120);
     const o = orderOf(input.order_no);
     if (!o) return null;
     const vehicle_no = input.vehicle_no?.trim() || null;
     const remark = input.remark?.trim() || null;
-    if (o.vehicle_no === vehicle_no && o.remark === remark) return o;
+    // 先算自定义字段（含必填/形状校验，plan 抛错即整次补改作废，与后端同一条），再判是否真的动了
+    const pending = input.custom_values ? planCustomFieldValues("weigh_order", null, input.custom_values) : null;
+    let customChanged = false;
+    if (pending) {
+      const visible = new Set(visibleFieldsFor("weigh_order", null).map((f) => f.id));
+      const cur = new Map(valuesOfEntity("weigh_order", o.id).filter((v) => visible.has(v.field_id)).map((v) => [v.field_id, v.value_text.trim()]));
+      const next = new Map(pending.map((r) => [r.field_id, r.value_text]));
+      for (const fid of visible) {
+        if ((cur.get(fid) ?? "") !== (next.get(fid) ?? "")) {
+          customChanged = true;
+          break;
+        }
+      }
+    }
+    if (o.vehicle_no === vehicle_no && o.remark === remark && !customChanged) return o;
     const changes: string[] = [];
     if (o.vehicle_no !== vehicle_no) changes.push(`车牌 ${o.vehicle_no || "—"} → ${vehicle_no || "—"}`);
     if (o.remark !== remark) changes.push(`备注 ${o.remark || "—"} → ${remark || "—"}`);
+    if (customChanged) changes.push("更新自定义字段");
     const now = localIso(new Date());
     o.vehicle_no = vehicle_no;
     o.remark = remark;
     o.updated_at = now;
+    if (pending) {
+      commitCustomFieldValues("weigh_order", o.id, null, pending);
+      o.custom_fields = valuesOfEntity("weigh_order", o.id);
+    }
     auditLogs.unshift({
       id: o.id, at: now, actor_id: input.operator_id,
       actor_name: users.find((u) => u.id === input.operator_id)?.display_name ?? "—",
@@ -2392,10 +2653,38 @@ export const api = {
   },
 
   /** 登记付款：已结算单转 paid */
-  async recordPayment(input: { settle_no: string; amount_fen: number; method: PaymentMethod; operator_id: number; trade_no?: string | null; account?: string | null }): Promise<Settlement | null> {
+  async recordPayment(input: { settle_no: string; amount_fen: number; method: PaymentMethod; operator_id: number; trade_no?: string | null; account?: string | null; confirm_terminated?: boolean; expected_account_tail?: string | null; remark?: string | null; target: { original_choice: string; party_id: number; contract_id: number | null; reason?: string } }): Promise<Settlement | null> {
     await sleep(120);
     const s = settlements.find((x) => x.settle_no === input.settle_no);
     if (!s) return null;
+    if (input.amount_fen <= 0) throw new Error("本次付款金额必须大于 0");
+    const unpaidNow = Math.max(0, s.payable_fen - s.paid_fen);
+    if (input.amount_fen > unpaidNow) throw new Error(`结算单 ${s.settle_no}：本次付款超出未付余额`);
+    if (input.method !== "cash" && !input.trade_no?.trim()) throw new Error("非现金付款请填交易流水号");
+    const target = input.target;
+    const original = s.payee_choice ?? "unset";
+    const toOrg = target.party_id !== s.party_id;
+    const current = disEffective(s.party_id, disToday());
+    const stale = "收款方或签约依据已变更，请刷新结算单后重新确认";
+    if (original !== target.original_choice ||
+        (original === "org" && (s.payee_party_id !== target.party_id || (s.contract_id ?? null) !== target.contract_id)) ||
+        ((original === "unset" || (original === "self" && toOrg)) && (s.paid_fen > 0 || s.agency_method_code ||
+          (toOrg && (current?.id !== target.contract_id || current?.org_party_id !== target.party_id))))) throw new Error(stale);
+    const payeePartyId = target.party_id;
+    const payeePurpose = toOrg ? "agency" : "self";
+    let payeeAccount = input.account?.trim() || null;
+    if (toOrg) {
+      const org = disParty(payeePartyId);
+      if (!org || org.status !== "active" || !disOrgs.some((o) => o.party_id === payeePartyId && o.status === "active")) throw new Error("代发组织不可用");
+      payeeAccount = input.method === "cash" ? null : org.bank_account?.trim() || null;
+      if (input.method !== "cash" && !payeeAccount) throw new Error("组织档案缺少收款账户");
+      if (input.expected_account_tail && payeeAccount?.slice(-4) !== input.expected_account_tail) throw new Error("组织账户已变更，请重新确认");
+      if ((!target.contract_id || current?.id !== target.contract_id) && !input.confirm_terminated) throw new Error("请复核原签约依据");
+      if (original !== "org") s.payee_name = org.name;
+    }
+    s.payee_choice = toOrg ? "org" : "self";
+    s.payee_party_id = payeePartyId;
+    s.contract_id = target.contract_id;
     const now = localIso(new Date());
     s.paid_fen += input.amount_fen;
     s.payment_status = s.paid_fen >= s.payable_fen ? "paid" : "partial";
@@ -2414,12 +2703,14 @@ export const api = {
       method: input.method,
       trade_no: input.trade_no ?? null,
       payee_name: s.payee_name,
-      account: input.account?.trim() || null,
+      account: payeeAccount,
+      payee_party_id: payeePartyId,
+      payee_purpose: payeePurpose,
       paid_at: now,
       operator_id: input.operator_id,
       voucher_no: null,
       reversed: 0,
-      remark: null,
+      remark: input.remark?.trim() || null,
     });
     for (const row of s.orders) {
       const o = orderById(row.order_id);
@@ -2738,6 +3029,499 @@ export const api = {
   async stockMovements(f: MovementFilters): Promise<MovementPage> {
     await sleep(0);
     return stockMovements(f);
+  },
+
+  /* ---------------------------------------------------- 农户签约与粮款代发（03 §9.37/§9.38） */
+
+  async disbursementOrgs(keyword = "", township?: string | null, village?: string | null, status?: string | null, dateFrom?: string | null, dateTo?: string | null): Promise<DisbursementOrg[]> {
+    await sleep(120);
+    disSeed();
+    const kw = keyword.trim().toLowerCase();
+    return disOrgs
+      .filter((o) => (status === "all" ? true : status ? o.status === status : o.status === "active"))
+      .filter((o) => (!township || township === "all" ? true : o.township === township))
+      .filter((o) => (!village || village === "all" ? true : o.village === village))
+      .map((o) => disOrgRow(o, dateFrom, dateTo))
+      .filter((r) => !kw || [r.name, r.code, r.township ?? "", r.village ?? ""].join(" ").toLowerCase().includes(kw))
+      .sort((a, b) => (a.township ?? "").localeCompare(b.township ?? "") || (a.village ?? "").localeCompare(b.village ?? "") || a.name.localeCompare(b.name));
+  },
+
+  async disbursementOrgGet(partyId: number): Promise<DisbursementOrg | null> {
+    await sleep(80);
+    disSeed();
+    const o = disOrgs.find((x) => x.party_id === partyId);
+    return o ? disOrgRow(o) : null;
+  },
+
+  async disbursementOrgRegions(): Promise<OrgRegionRow[]> {
+    await sleep(60);
+    disSeed();
+    const map = new Map<string, OrgRegionRow>();
+    for (const o of disOrgs) {
+      if (!o.township) continue;
+      const key = `${o.township}\u0000${o.village ?? ""}`;
+      const hit = map.get(key);
+      if (hit) hit.org_count += 1;
+      else map.set(key, { township: o.township, village: o.village, org_count: 1 });
+    }
+    return [...map.values()];
+  },
+
+  async disbursementOrgOptions(): Promise<OrgOption[]> {
+    await sleep(60);
+    disSeed();
+    return disOrgs
+      .filter((o) => o.status === "active" && disParty(o.party_id)?.status === "active")
+      .map((o) => {
+        const p = disParty(o.party_id)!;
+        return { party_id: p.id, name: p.name, township: o.township, village: o.village, account_tail: disAccountTail(p.bank_account), bank_name: p.bank_name ?? null };
+      });
+  },
+
+  async disbursementOrgContracts(partyId: number, includeTerminated = false): Promise<DisbursementContract[]> {
+    await sleep(120);
+    disSeed();
+    const day = disToday();
+    return disContracts
+      .filter((c) => c.org_party_id === partyId && (includeTerminated || c.status === "active"))
+      .map((c) => ({
+        ...c,
+        state: disState(c.status, c.effective_date, c.expiry_date, day),
+        pending_fen: settlements
+          .filter((s) => s.status === "normal" && s.payment_status !== "paid" && s.party_id === c.farmer_party_id && s.payee_choice === "org" && s.payee_party_id === partyId)
+          .reduce((a, s) => a + (s.payable_fen - s.paid_fen), 0),
+      }))
+      .sort((a, b) => Number(a.status !== "active") - Number(b.status !== "active") || b.effective_date.localeCompare(a.effective_date));
+  },
+
+  async partyContracts(partyId: number): Promise<DisbursementContract[]> {
+    await sleep(80);
+    disSeed();
+    const day = disToday();
+    return disContracts
+      .filter((c) => c.farmer_party_id === partyId)
+      .map((c) => ({ ...c, state: disState(c.status, c.effective_date, c.expiry_date, day) }))
+      .sort((a, b) => b.effective_date.localeCompare(a.effective_date));
+  },
+
+  async partyEffectiveContract(partyId: number): Promise<DisbursementContract | null> {
+    await sleep(60);
+    disSeed();
+    return disEffective(partyId, disToday()) ?? null;
+  },
+
+  async disbursementOrgPending(partyId: number): Promise<OrgPendingResult> {
+    await sleep(120);
+    disSeed();
+    const day = disToday();
+    const org = disOrgRow(disOrgs.find((o) => o.party_id === partyId) ?? { party_id: partyId, township: null, village: null, status: "active", remark: null, created_at: day });
+    const toRow = (s: Settlement, designated: boolean): OrgPendingRow => {
+      const c = designated ? disContracts.find((x) => x.id === s.contract_id) : disEffective(s.party_id, day);
+      const st = c ? disState(c.status, c.effective_date, c.expiry_date, day) : null;
+      // 与真库 `build_pending` 同一套档：未生效叫 notstarted，指定了却没签约行的叫 legacy/none
+      const basis: OrgPendingRow["basis"] = !designated
+        ? "active"
+        : s.payee_choice !== "org"
+          ? "legacy"
+          : st === "active"
+            ? "designated"
+            : st === "pending"
+              ? "notstarted"
+              : st === "expired" || st === "terminated"
+                ? st
+                : c
+                  ? "active"
+                  : s.contract_id
+                    ? "none"
+                    : "legacy";
+      return {
+        settlement_id: s.id,
+        settle_no: s.settle_no,
+        party_id: s.party_id,
+        party_name: s.party_name,
+        party_code: disParty(s.party_id)?.code ?? "",
+        business_date: s.business_date,
+        settled_at: s.settled_at,
+        order_count: s.order_count,
+        payable_fen: s.payable_fen,
+        paid_fen: s.paid_fen,
+        unpaid_fen: s.payable_fen - s.paid_fen,
+        designated,
+        basis,
+        legacy: !!s.agency_method_code && s.payee_choice !== "org",
+      };
+    };
+    const open = settlements.filter((s) => s.status === "normal" && s.payment_status !== "paid");
+    return {
+      org,
+      designated: open.filter((s) => s.payee_choice === "org" && s.payee_party_id === partyId).map((s) => toRow(s, true)),
+      // 待确认：有约但单上还没定收款方——不计入任何组织的待付（§业务规则 6）
+      suggest: open.filter((s) => s.payee_choice === "unset" && disEffective(s.party_id, day)?.org_party_id === partyId).map((s) => toRow(s, false)),
+    };
+  },
+
+  async disbursementOrgBatches(partyId: number, dateFrom?: string | null, dateTo?: string | null): Promise<OrgPaymentBatch[]> {
+    await sleep(120);
+    disSeed();
+    const rows = payments.filter(
+      (r) => r.payee_party_id === partyId && (!dateFrom || r.paid_at.slice(0, 10) >= dateFrom) && (!dateTo || r.paid_at.slice(0, 10) <= dateTo),
+    );
+    const groups = new Map<string, PaymentRecord[]>();
+    for (const r of rows) {
+      const key = r.batch_no ?? r.pay_no;
+      (groups.get(key) ?? groups.set(key, []).get(key)!).push(r);
+    }
+    return [...groups.values()]
+      .map((list) => ({
+        batch_no: list[0].batch_no ?? null,
+        paid_at: list.map((r) => r.paid_at).sort()[0],
+        method: list[0].method,
+        method_name: String(list[0].method),
+        trade_no: list[0].trade_no ?? null,
+        pay_no_first: list.map((r) => r.pay_no).sort()[0],
+        total_fen: list.filter((r) => r.reversed === 0).reduce((a, r) => a + r.amount_fen, 0),
+        party_count: new Set(list.map((r) => r.party_id)).size,
+        settle_count: list.length,
+        account_tail: disAccountTail(list[0].account),
+        reversed: list.some((r) => r.reversed === 1) ? 1 : 0,
+      }))
+      .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
+  },
+
+  async disbursementBreakdown(no: string, isBatch: boolean): Promise<OrgBreakdownRow[]> {
+    await sleep(120);
+    disSeed();
+    return payments
+      .filter((r) => (isBatch ? r.batch_no === no : r.batch_no == null && r.pay_no === no))
+      .map((r) => {
+        const s = settlements.find((x) => x.id === r.settlement_id);
+        return {
+          pay_no: r.pay_no,
+          batch_no: r.batch_no ?? null,
+          paid_at: r.paid_at,
+          party_id: r.party_id,
+          party_name: r.party_name,
+          party_code: disParty(r.party_id)?.code ?? "",
+          settle_no: r.settle_no ?? "",
+          order_no_first: s?.orders[0]?.order_no ?? null,
+          amount_fen: r.amount_fen,
+          remaining_fen: s ? s.payable_fen - s.paid_fen : 0,
+          method: r.method,
+          method_name: String(r.method),
+          trade_no: r.trade_no ?? null,
+          payee_name: r.payee_name,
+        };
+      });
+  },
+
+  /** 存量待核对：旧默认代收码还在、却没有在册签约 */
+  async contractReconcilePending(): Promise<ReconcileRow[]> {
+    await sleep(120);
+    disSeed();
+    return parties
+      .filter((p) => p.status === "active" && p.default_agency_method_code)
+      .filter((p) => !disContracts.some((c) => c.farmer_party_id === p.id && c.status === "active"))
+      .map((p) => {
+        const open = settlements.filter((s) => s.party_id === p.id && s.status === "normal" && s.payment_status !== "paid");
+        return {
+          party_id: p.id,
+          name: p.name,
+          code: p.code,
+          org_party_id: 0,
+          org_name: "旧代收方式",
+          method_code: p.default_agency_method_code ?? "",
+          method_name: p.default_agency_method_code ?? "",
+          unpaid_fen: open.reduce((a, s) => a + (s.payable_fen - s.paid_fen), 0),
+          unpaid_count: open.length,
+        };
+      });
+  },
+
+  async contractReviewUnbacked(): Promise<OrgPendingRow[]> {
+    await sleep(120);
+    disSeed();
+    const day = disToday();
+    return settlements
+      .filter((s) => s.status === "normal" && s.payment_status !== "paid" && s.payee_choice === "org" && !s.contract_id)
+      .map((s) => ({
+        settlement_id: s.id,
+        settle_no: s.settle_no,
+        party_id: s.party_id,
+        party_name: s.party_name,
+        party_code: disParty(s.party_id)?.code ?? "",
+        business_date: s.business_date,
+        settled_at: s.settled_at,
+        order_count: s.order_count,
+        payable_fen: s.payable_fen,
+        paid_fen: s.paid_fen,
+        unpaid_fen: s.payable_fen - s.paid_fen,
+        designated: true,
+        basis: disEffective(s.party_id, day) ? ("active" as const) : ("none" as const),
+        legacy: !!s.agency_method_code,
+      }));
+  },
+
+  async disbursementOrgEnable(input: OrgEnableInput): Promise<DisbursementOrg> {
+    await sleep(120);
+    disSeed();
+    const p = disParty(input.party_id);
+    if (!p) throw new Error("该档案不存在或已删除，请先刷新");
+    if (p.status !== "active") throw new Error(`「${p.name}」已停用，请先在农户单位档案里启用`);
+    if (disOrgs.some((o) => o.party_id === input.party_id)) throw new Error(`「${p.name}」已启用代发资格，请直接修改地区或备注`);
+    disSeq += 1;
+    disOrgs.push({ party_id: p.id, township: input.township?.trim() || null, village: input.village?.trim() || null, status: "active", remark: input.remark?.trim() || null, created_at: disToday() });
+    return disOrgRow(disOrgs[disOrgs.length - 1]);
+  },
+
+  async disbursementOrgUpdate(input: OrgUpdateInput): Promise<DisbursementOrg> {
+    await sleep(120);
+    disSeed();
+    const o = disOrgs.find((x) => x.party_id === input.party_id);
+    if (!o) throw new Error(`「${disParty(input.party_id)?.name ?? "该单位"}」未启用代发资格，请先启用`);
+    o.township = input.township?.trim() || null;
+    o.village = input.village?.trim() || null;
+    o.remark = input.remark?.trim() || null;
+    return disOrgRow(o);
+  },
+
+  async setDisbursementOrgStatus(input: OrgStatusInput): Promise<DisbursementOrg> {
+    await sleep(120);
+    disSeed();
+    const o = disOrgs.find((x) => x.party_id === input.party_id);
+    const name = disParty(input.party_id)?.name ?? "该单位";
+    if (!o) throw new Error(`「${name}」未启用代发资格`);
+    if (input.status === "disabled") {
+      const before = disOrgRow(o);
+      const contracts = before.contract_count;
+      const open = before.pending_count;
+      const fen = before.pending_fen;
+      if (contracts + open > 0 && !input.force) {
+        throw new Error(`「${name}」还有 ${contracts} 户有效签约、${open} 张未清单据（${(fen / 100).toFixed(2)} 元）。先处理完或改签到其他组织再停用；确需停用请勾选强制停用并填写原因`);
+      }
+      if (contracts + open > 0 && !(input.reason ?? "").trim()) throw new Error("强制停用必须填写原因");
+    }
+    o.status = input.status;
+    return disOrgRow(o);
+  },
+
+  /** 保存签约：重叠即拒（不带 replace 不许覆盖），换签保留旧行并终止 */
+  async saveContract(input: ContractSaveInput): Promise<DisbursementContract> {
+    await sleep(150);
+    disSeed();
+    const org = disOrgs.find((o) => o.party_id === input.org_party_id);
+    if (!org || org.status !== "active") throw new Error("该单位还没有启用代发资格，请先到「代发组织」启用");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.effective_date)) throw new Error("生效日请按 2026-01-05 这种年月日格式填写");
+    const expiry = input.expiry_date?.trim() || null;
+    if (expiry && expiry < input.effective_date) throw new Error("到期日不能早于生效日");
+    const farmer = disParty(input.farmer_party_id);
+    if (!farmer) throw new Error("农户档案不存在或已删除，请先刷新");
+    const hi = expiry ?? "9999-12-31";
+    const clash = disContracts.filter(
+      (c) => c.farmer_party_id === input.farmer_party_id && c.status === "active" && c.effective_date <= hi && (c.expiry_date ?? "9999-12-31") >= input.effective_date,
+    );
+    if (clash.length && !input.replace) {
+      const f = clash[0];
+      throw new Error(`「${farmer.name}」在 ${f.effective_date} 至 ${f.expiry_date ?? "长期"} 期间已由「${f.org_name}」代发（${clash.length} 份在册协议）。要换签请勾选「换签」，旧协议会保留并终止`);
+    }
+    const day = disToday();
+    if (input.replace) {
+      for (const c of clash) {
+        c.status = "terminated";
+        c.state = "terminated";
+        c.terminated_at = day;
+        c.terminate_reason = `换签给「${org.village ?? disParty(org.party_id)?.name ?? ""}」`;
+      }
+    }
+    disContractSeq += 1;
+    const row: DisbursementContract = {
+      id: disContractSeq,
+      farmer_party_id: farmer.id,
+      farmer_name: farmer.name,
+      farmer_code: farmer.code,
+      org_party_id: org.party_id,
+      org_name: disParty(org.party_id)?.name ?? "",
+      effective_date: input.effective_date,
+      expiry_date: expiry,
+      agreement_no: input.agreement_no?.trim() || null,
+      status: "active",
+      state: disState("active", input.effective_date, expiry, day),
+      terminated_at: null,
+      terminate_reason: null,
+      remark: input.remark?.trim() || null,
+      created_at: day,
+      created_by_name: users[0]?.display_name ?? "站长",
+      pending_fen: 0,
+    };
+    disContracts.push(row);
+    return row;
+  },
+
+  async terminateContract(input: ContractTerminateInput): Promise<DisbursementContract> {
+    await sleep(120);
+    disSeed();
+    const c = disContracts.find((x) => x.id === input.id);
+    if (!c) throw new Error("该签约记录不存在，请刷新");
+    if (c.status !== "active") throw new Error("这份协议已经终止，不需要再次解约");
+    if (!(input.reason ?? "").trim()) throw new Error("解约必须填写原因，否则事后无从核对");
+    c.status = "terminated";
+    c.state = "terminated";
+    c.terminated_at = disToday();
+    c.terminate_reason = input.reason.trim();
+    return c;
+  },
+
+  async reconcileConfirm(input: ReconcileConfirmInput): Promise<ReconcileResult> {
+    await sleep(200);
+    disSeed();
+    let created = 0;
+    const skipped: ReconcileResult["skipped"] = [];
+    for (const it of input.items) {
+      const f = disParty(it.farmer_party_id);
+      if (!f) {
+        skipped.push({ farmer_party_id: it.farmer_party_id, farmer_name: "（档案不存在）", reason: "档案不存在或已删除" });
+        continue;
+      }
+      try {
+        await api.saveContract({ farmer_party_id: it.farmer_party_id, org_party_id: it.org_party_id, effective_date: it.effective_date, replace: false });
+        created += 1;
+      } catch (e) {
+        skipped.push({ farmer_party_id: it.farmer_party_id, farmer_name: f.name, reason: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    // 确认后把归到该组织的未清单据一起指定上，避免"签了约、旧票还挂着待确认"
+    const day = disToday();
+    for (const s of settlements) {
+      if (s.status !== "normal" || s.payment_status === "paid" || s.payee_choice) continue;
+      const c = disEffective(s.party_id, day);
+      if (!c) continue;
+      s.payee_choice = "org";
+      s.payee_party_id = c.org_party_id;
+      s.payee_party_name = c.org_name;
+      s.contract_id = c.id;
+      s.payee_name = c.org_name;
+    }
+    return { created, skipped, remaining: (await api.contractReconcilePending()).length };
+  },
+
+  async designatePayee(input: DesignateInput): Promise<Settlement> {
+    await sleep(120);
+    disSeed();
+    const s = settlements.find((x) => x.settle_no === input.settle_no);
+    if (!s) throw new Error(`结算单 ${input.settle_no} 查无此单，请刷新`);
+    if (s.status === "revoked") throw new Error("结算单已撤销，不能变更收款方");
+    if (s.paid_fen > 0 || s.paid_fen >= s.payable_fen) {
+      throw new Error(`结算单 ${input.settle_no} 已付款 ${(s.paid_fen / 100).toFixed(2)} 元（${s.paid_fen >= s.payable_fen ? "已付清" : "部分付款"}），收款主体已锁定。付错主体请走受控冲销后重开单据`);
+    }
+    const day = disToday();
+    if (input.payee_choice === "self") {
+      s.payee_choice = "self";
+      s.payee_party_id = s.party_id;
+      s.payee_party_name = s.party_name;
+      s.contract_id = null;
+      s.payee_name = s.party_name;
+      return s;
+    }
+    const c = disEffective(s.party_id, day);
+    if (!c || (input.org_party_id != null && c.org_party_id !== input.org_party_id)) {
+      throw new Error(`「${s.party_name}」今天没有生效中的代发协议，不能指定由该组织收款`);
+    }
+    s.payee_choice = "org";
+    s.payee_party_id = c.org_party_id;
+    s.payee_party_name = c.org_name;
+    s.contract_id = c.id;
+    s.payee_name = c.org_name;
+    return s;
+  },
+
+  /**
+   * 按组织汇总登记已付。整批一视同仁地过同一套校验（§业务规则 5）：
+   * 收款主体唯一、明细合计必须等于实付、逐票不超余额、非现金必填流水号；
+   * 不过就抛中文短句，**且不写任何一行**（与真库同事务回滚同形）。
+   */
+  async payOrgBatch(input: OrgPayInput): Promise<BatchPayResult> {
+    await sleep(220);
+    disSeed();
+    if (!input.lines.length) throw new Error("请至少勾选一张要付款的结算单");
+    if (new Set(input.lines.map((l) => l.settle_no)).size !== input.lines.length) throw new Error("清单里有重复票号，请检查勾选");
+    const sum = input.lines.reduce((a, l) => a + l.amount_fen, 0);
+    if (input.total_fen <= 0) throw new Error("本次登记金额必须大于 0");
+    if (sum !== input.total_fen) throw new Error(`分户明细合计 ${(sum / 100).toFixed(2)} 元与本次登记金额 ${(input.total_fen / 100).toFixed(2)} 元不一致，请核对后重新提交`);
+    if (input.method !== "cash" && !(input.trade_no ?? "").trim()) throw new Error("银行转账等非现金付款必须填交易流水号，代发也不例外");
+    const org = disOrgs.find((o) => o.party_id === input.org_party_id);
+    if (!org || org.status !== "active") throw new Error(`「${disParty(input.org_party_id)?.name ?? "该组织"}」的代发资格已停用，请到「代发组织」重新启用或改付本人`);
+    const orgParty = disParty(input.org_party_id)!;
+    if (input.method !== "cash" && !orgParty.bank_account) throw new Error(`「${orgParty.name}」档案里没有登记银行账号，请先补全档案或改用现金登记`);
+    const day = disToday();
+    // 先整体复核，任一票不过就一行都不写
+    const targets: { s: Settlement; fen: number }[] = [];
+    for (const line of input.lines) {
+      const s = settlements.find((x) => x.settle_no === line.settle_no);
+      if (!s) throw new Error(`结算单 ${line.settle_no} 查无此单，请刷新后重新勾选`);
+      if (s.status === "revoked") throw new Error(`结算单 ${line.settle_no} 已撤销，不能再登记付款`);
+      if (s.payee_choice === "self") throw new Error(`结算单 ${line.settle_no} 已明确「付给本人」，不能夹进付给「${orgParty.name}」的这笔汇款里`);
+      if (s.payee_choice === "org" && s.payee_party_id !== input.org_party_id) {
+        throw new Error(`结算单 ${line.settle_no} 已指定由「${disParty(s.payee_party_id ?? 0)?.name ?? "其他单位"}」代发，不能与「${orgParty.name}」合并成一次汇款，请分开登记`);
+      }
+      if (s.payee_choice === "unset") {
+        const c = disEffective(s.party_id, day);
+        if (!c || c.org_party_id !== input.org_party_id) throw new Error(`结算单 ${line.settle_no}（${s.party_name}）没有指定收款方，且该户今天没有生效中的「${orgParty.name}」协议，请先补签或改选收款方`);
+        s.payee_choice = "org";
+        s.payee_party_id = c.org_party_id;
+        s.payee_party_name = c.org_name;
+        s.contract_id = c.id;
+        s.payee_name = c.org_name;
+      }
+      const unpaid = s.payable_fen - s.paid_fen;
+      if (line.amount_fen <= 0) throw new Error(`结算单 ${line.settle_no} 的本次付款金额必须大于 0`);
+      if (line.amount_fen > unpaid) throw new Error(`结算单 ${line.settle_no}：本次付款 ${(line.amount_fen / 100).toFixed(2)} 元超出未付余额 ${(unpaid / 100).toFixed(2)} 元`);
+      targets.push({ s, fen: line.amount_fen });
+    }
+    disSeq += 1;
+    const batchNo = `HZ${station.code}${day.replace(/-/g, "").slice(0, 6)}${String(disSeq).padStart(6, "0")}`;
+    const now = localIso(new Date());
+    const changed: Settlement[] = [];
+    for (const { s, fen } of targets) {
+      s.paid_fen += fen;
+      s.payment_status = s.paid_fen >= s.payable_fen ? "paid" : "partial";
+      s.main_method = input.method;
+      payments.push({
+        id: payments.length + 1,
+        pay_no: `FK${station.code}${day.replace(/-/g, "").slice(0, 6)}${String(payments.length + 1).padStart(6, "0")}`,
+        batch_no: batchNo,
+        settlement_id: s.id,
+        settle_no: s.settle_no,
+        order_id: null,
+        order_no: null,
+        party_id: s.party_id,
+        party_name: s.party_name,
+        amount_fen: fen,
+        method: input.method,
+        trade_no: input.trade_no?.trim() || null,
+        payee_name: orgParty.name,
+        account: orgParty.bank_account ?? null,
+        payee_party_id: orgParty.id,
+        payee_purpose: "agency",
+        paid_at: now,
+        operator_id: users[0]?.id ?? 1,
+        voucher_no: null,
+        reversed: 0,
+        remark: input.remark?.trim() || null,
+      });
+      changed.push(s);
+    }
+    auditLogs.unshift({
+      id: auditLogs.length + 1,
+      at: now,
+      actor_id: users[0]?.id ?? 1,
+      actor_name: users[0]?.display_name ?? "站长",
+      action: "pay.org_batch",
+      entity: "disbursement_org",
+      entity_no: orgParty.name,
+      reason: `登记已付「${orgParty.name}」${(input.total_fen / 100).toFixed(2)} 元，代发粮款：${new Set(changed.map((s) => s.party_id)).size} 户 ${changed.length} 张单`,
+      authorized_by: null,
+      result: "ok",
+    });
+    return { batch_no: batchNo, total_fen: input.total_fen, settlements: changed };
   },
 };
 

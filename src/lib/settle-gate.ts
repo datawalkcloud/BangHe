@@ -113,6 +113,18 @@ export function unpaidFen(bill: Settlement): number {
 }
 
 /**
+ * 这张结算单是不是"由某家组织代领粮款"（03 §9.16 `payee_choice='org'`，迁移 0053）。
+ *
+ * 判据先读新列，再兜旧 `agency_method_code`：0053 之前结的存量未清单只带旧码，
+ * 没有新列可读（回填会把能解析出主体的那批一起标上，解析不出的留 `unset`）。
+ * 台账的可勾闸门、付款路径列、这里的补付闸门必须共用同一个函数——
+ * 三处各写一份，就会出现"列表说能付、点开被拦"这种查半天的事。
+ */
+export function toOrg(bill: Settlement): boolean {
+  return bill.payee_choice === "org" || (!bill.payee_choice && !!bill.agency_method_code);
+}
+
+/**
  * 要收钱的那张**结算单**（来自一张已经算过钱、钱没付完的磅单）能不能进补付框。
  *
  * 返回 null 表示放行进补付框（`PayForm`）；否则给出语气 + 一句人话。四条拦事的顺序
@@ -137,15 +149,11 @@ export function creditPayGate(bill: Settlement | null, mayPay: boolean): SettleG
       body: "它名下那张磅单作废时，这张结算单同步撤销。要重做这一笔，请在磅房另开一张磅单重新过磅结算。",
     };
   }
-  if (bill.agency_method_code) {
-    return { tone: "info", title: bill.payment_status === "paid" ? `本单已由${bill.payee_name}代付` : "本单走代收付",
-      body: `${bill.payee_name} 代收，请在「付款挂账」按支付方式筛选后登记付款。` };
-  }
   if (unpaidFen(bill) <= 0) {
     return {
       tone: "info",
       title: "这张结算单已经付清了",
-      body: `应付 ${money(bill.payable_fen)} 已全额付清（售粮人 ${bill.payee_name}）。客户要再拿一张纸，到「结算台账」按这个单号补打结算凭证或付款小票即可。`,
+      body: `应付 ${money(bill.payable_fen)} 已全额付清（收款方 ${bill.payee_name}）。客户要再拿一张纸，到「结算台账」按这个单号补打结算凭证或付款小票即可。`,
     };
   }
   if (!mayPay) {

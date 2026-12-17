@@ -219,10 +219,10 @@ export function SettlementDetailBody({
                       { label: "结算单号", value: <span className="tnum">{s.settle_no}</span> },
                       { label: "业务日期", value: <span className="tnum">{s.business_date}</span> },
                       { label: "售粮人", value: s.party_name },
-                       ...(s.agency_method_code ? [{ label: "代收主体", value: s.payee_name }, { label: "代收方式", value: methodLabel(s.agency_method_code) }] : []),
+                      { label: "收款方", value: s.payee_choice === "org" ? "组织代发 · " + s.payee_name : s.payee_choice === "unset" ? "付款时再定" : s.party_name },
                       { label: "售粮人编号", value: <span className="tnum">#{s.party_id}</span> },
                       { label: "覆盖期间", value: <span className="tnum">{`${s.period_from} ~ ${s.period_to}`}</span> },
-                      { label: "主付款方式", value: methodLabel(s.agency_method_code ?? s.main_method) },
+                      { label: "主付款方式", value: methodLabel(s.main_method ?? s.agency_method_code) },
                        { label: "结算重量", value: <span className="tnum">{weight(s.total_settle_01kg)}</span> },
                        { label: "扣重合计", value: <span className="tnum">{weight(s.total_deduct_01kg)}</span> },
                        // 「售粮人签字」暂不在系统展示——签字流程当前不走系统。

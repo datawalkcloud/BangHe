@@ -392,6 +392,46 @@ crate::db_enum! {
     }
 }
 
+crate::db_enum! {
+    /// 结算单的收款选择（§9.16，迁移 0053）。三档互斥且都必须**看得见**：
+    /// `unset`＝付款时再定（进待付但不算任何组织的待付，见规划文档 §业务规则 6）、
+    /// `self`＝本单付售粮人本人（不解除签约）、`org`＝由签约组织代发（只进待付清单，不记支出）。
+    SettlementPayeeChoice {
+        Unset => "unset",
+        SelfPayee => "self",
+        OrgPayee => "org",
+    }
+}
+
+crate::db_enum! {
+    /// 付款流水的收款用途（§9.18，迁移 0053）。`agency` 那一行印的是**组织**收款，
+    /// 凭证上绝不写"农户本人已收款"（规划文档 §页面与操作 末段）。
+    PayeePurpose {
+        SelfPayee => "self",
+        AgencyPayee => "agency",
+    }
+}
+
+crate::db_enum! {
+    /// 代发组织资格的启停（§9.37，迁移 0052）。与 `PartyStatus` 同字面但**不是同一件事**：
+    /// 这一列停的是"这家组织还能不能被指定为收款方"，档案停用停的是"这人还收不收粮"。
+    /// 停用前要先看有效签约与未清单据（`disbursement::set_org_status`）。
+    DisbursementOrgStatus {
+        Active => "active",
+        Disabled => "disabled",
+    }
+}
+
+crate::db_enum! {
+    /// 代发签约的在册状态（§9.38，迁移 0052）。
+    /// `active`＝协议在册（**今天是否有效由生效日/到期日现算**，到期不翻这一列，
+    /// 否则"到期的旧约"和"解约的旧约"在履历里就分不开了）；`terminated`＝人为终止（解约或换签）。
+    DisbursementContractStatus {
+        Active => "active",
+        Terminated => "terminated",
+    }
+}
+
 /// 一个枚举在系统中的落点，供契约测试比对。
 #[derive(Debug, Clone, Copy)]
 pub struct EnumSpec {
@@ -449,4 +489,9 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "OrderPaymentStatus", values: OrderPaymentStatus::VALUES, table: Some("outbound_order"), column: "payment_status", ts: Some("PaymentStatus"), ts_strict: true },
     EnumSpec { rust: "SettingValueType", values: SettingValueType::VALUES, table: Some("app_setting"), column: "value_type", ts: None, ts_strict: false },
     EnumSpec { rust: "CustomFieldType", values: CustomFieldType::VALUES, table: Some("custom_field"), column: "data_type", ts: Some("CustomFieldType"), ts_strict: true },
+    // 农户签约与粮款代发（0052/0053）：收款归属从"支付方式"里拆出来，值域同样四处同源。
+    EnumSpec { rust: "SettlementPayeeChoice", values: SettlementPayeeChoice::VALUES, table: Some("settlement"), column: "payee_choice", ts: Some("SettlementPayeeChoice"), ts_strict: true },
+    EnumSpec { rust: "PayeePurpose", values: PayeePurpose::VALUES, table: Some("payment_record"), column: "payee_purpose", ts: Some("PayeePurpose"), ts_strict: true },
+    EnumSpec { rust: "DisbursementOrgStatus", values: DisbursementOrgStatus::VALUES, table: Some("disbursement_org"), column: "status", ts: Some("DisbursementOrgStatus"), ts_strict: true },
+    EnumSpec { rust: "DisbursementContractStatus", values: DisbursementContractStatus::VALUES, table: Some("party_disbursement_contract"), column: "status", ts: Some("DisbursementContractStatus"), ts_strict: true },
 ];

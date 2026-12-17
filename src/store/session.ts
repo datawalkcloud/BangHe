@@ -75,6 +75,11 @@ export const PERMISSIONS: Record<string, Role[]> = {
   "reprint": ["station_master"],
   "setting.write": ["station_master"],
   "data.export": ["station_master", "cashier", "viewer", "keeper"],
+  // 代发三把钥匙与后端命令层一一对应（disbursement.rs）：资格维护＝站长；签约/解约/批量确认＝站长+登记员；
+  // 指定收款方＝站长+出纳。原来只用一个未登记的 `party.manage`，导致登记员看后端有权、界面却点不到（P1-21）。
+  "disburse.org": ["station_master"],
+  "disburse.contract": ["station_master", "registrar"],
+  "disburse.designate": ["station_master", "cashier"],
   "backup.manage": ["station_master", "cashier"],
   "backup.restore": ["station_master"],
   "device.manage": ["station_master"],

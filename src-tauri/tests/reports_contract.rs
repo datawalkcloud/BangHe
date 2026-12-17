@@ -510,7 +510,7 @@ fn serde_keys_match_frontend_contract() {
         "id", "settle_no", "party_id", "party_name", "business_date", "period_from", "period_to",
         "order_count", "total_net_01kg", "total_deduct_01kg", "total_settle_01kg", "total_goods_fen",
         "total_deduction_fen", "total_advance_fen", "payable_fen", "paid_fen", "payment_status",
-        "main_method", "payee_name", "agency_method_code", "signed_by_party", "status", "settled_at", "settler_id", "orders", "remark",
+        "main_method", "payee_name", "agency_method_code", "payee_choice", "payee_party_id", "contract_id", "signed_by_party", "status", "settled_at", "settler_id", "orders", "remark",
     ]));
     assert_eq!(keys(&s[0]["orders"][0]), sorted(&[
         "order_id", "order_no", "goods_amount_fen", "price_fen_per_ton", "settlement_weight_01kg", "seq",

@@ -274,6 +274,18 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0051_method_def_group_tree.sql",
         sql: include_str!("migrations/0051_method_def_group_tree.sql"),
     },
+    Migration {
+        name: "0052_disbursement_org.sql",
+        sql: include_str!("migrations/0052_disbursement_org.sql"),
+    },
+    Migration {
+        name: "0053_payee_attribution.sql",
+        sql: include_str!("migrations/0053_payee_attribution.sql"),
+    },
+    Migration {
+        name: "0054_payee_snapshot.sql",
+        sql: include_str!("migrations/0054_payee_snapshot.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。

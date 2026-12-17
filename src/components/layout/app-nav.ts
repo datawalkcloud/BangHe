@@ -12,6 +12,7 @@ import {
   BarChart3Icon,
   BookOpenIcon,
   BoxesIcon,
+  Building2Icon,
   ClipboardListIcon,
   CreditCardIcon,
    FlaskConicalIcon,
@@ -67,6 +68,7 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     label: "往来结算",
     items: [
       item("农户单位", "/parties", UsersIcon, "售粮人档案与履历"),
+      item("代发组织", "/disbursement", Building2Icon, "启用代发资格、签约与分户清单"),
       item("结算中心", "/settlements", WalletIcon, "合并结算与结算单"),
       item("付款挂账", "/payments", CreditCardIcon, "付款登记、挂账超期"),
       item("支付方式", "/payment-methods", CreditCardIcon, "内置渠道与自定义代收方式"),

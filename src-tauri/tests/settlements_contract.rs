@@ -1,4 +1,4 @@
-//! 结算台账的行为守卫（05 §3 /settlements；01 §F5.2 分次付款）
+﻿//! 结算台账的行为守卫（05 §3 /settlements；01 §F5.2 分次付款）
 //!
 //! 台账列表走 `settlement_list`（归 tests/reports_contract.rs），这里守的是
 //! `settlements.rs` 的四件事：
@@ -107,6 +107,7 @@ fn settle_unpaid(conn: &Connection, party: i64, variety: i64, method: &str) -> S
             allow_no_card: false,
             registered_by: None,
             weight_source: "scale".into(),
+            custom_values: None,
         },
     )
     .expect("制单应成功")
@@ -136,7 +137,7 @@ fn settle_unpaid(conn: &Connection, party: i64, variety: i64, method: &str) -> S
     let r = settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput {
+        SettleInput { expected_org_party_id: None,
             order_no: no,
             price_fen_per_ton: 240000,
             package_deduct_01kg: 0,
@@ -152,6 +153,7 @@ fn settle_unpaid(conn: &Connection, party: i64, variety: i64, method: &str) -> S
             price_override_reason: None,
             party_signed: Some(true),
             grade: None,
+            payee_choice: None,
         },
     )
     .unwrap()
@@ -167,7 +169,8 @@ fn pay(conn: &Connection, settle_no: &str, amount_fen: i64, method: &str, trade_
     record_payment(
         conn,
         &actor(4, "cashier"),
-        RecordPaymentInput { settle_no: settle_no.into(), amount_fen, method: method.into(), trade_no: trade_no.map(str::to_string), account: None, operator_id: None },
+        RecordPaymentInput { expected_account_tail: None,
+        confirm_terminated: false, settle_no: settle_no.into(), amount_fen, method: method.into(), trade_no: trade_no.map(str::to_string), account: None, remark: None, operator_id: None },
     )
 }
 
@@ -226,6 +229,7 @@ fn settle_to_create(conn: &Connection, party: i64, variety: i64) -> String {
             allow_no_card: false,
             registered_by: None,
             weight_source: "scale".into(),
+            custom_values: None,
         },
     )
     .expect("制单应成功")
@@ -345,7 +349,8 @@ fn record_payment_stores_selected_transfer_account_only_when_given() {
     record_payment(
         &conn,
         &actor(4, "cashier"),
-        RecordPaymentInput { settle_no: no.clone(), amount_fen: 600_000, method: "bank".into(), trade_no: Some("BI-7".into()), account: Some(" 6222 0200 1234 5678 ".into()), operator_id: None },
+        RecordPaymentInput { expected_account_tail: None,
+        confirm_terminated: false, settle_no: no.clone(), amount_fen: 600_000, method: "bank".into(), trade_no: Some("BI-7".into()), account: Some(" 6222 0200 1234 5678 ".into()), remark: None, operator_id: None },
     )
     .unwrap()
     .unwrap();
@@ -540,8 +545,10 @@ fn pay_batch_merges_cross_party_tickets_under_one_batch_no() {
 }
 
 #[test]
-fn pay_batch_accepts_agency_method_without_trade_no() {
-    // 选代收方式批量付款 = 直接支付成功：agency 渠道放行，且不要求交易流水号
+fn pay_batch_rejects_agency_method_and_keeps_self_only() {
+    // P0-03：按人批付＝把钱付给售粮人本人，只认实际渠道。旧「代收方式」码（收款主体而非渠道）
+    // 一律拒绝——否则同一批里本人单记 self、未指定单被旧码指到组织，一笔钱出现两个收款主体。
+    // 要代发请走「付款挂账 › 按组织」（pay_org_batch）。
     let conn = db();
     ensure_users(&conn);
     let xm = wheat(&conn);
@@ -555,18 +562,15 @@ fn pay_batch_accepts_agency_method_without_trade_no() {
     )
     .unwrap();
 
-    let r = batch(&conn, vec![(&t, 2_400_000)], "TVILLAGE1", None).expect("代收方式批量付款应放行且免流水号");
+    let e = batch(&conn, vec![(&t, 2_400_000)], "TVILLAGE1", None).expect_err("代收方式码不该能在按人批付里出现");
+    assert!(e.contains("实际渠道") || e.contains("按组织"), "要指路到代发入口：{e}");
+    // 现金（实际渠道）仍放行，本人批付业务不受影响
+    let r = batch(&conn, vec![(&t, 2_400_000)], "cash", None).expect("现金按人批付应放行");
     assert_eq!(r.total_fen, 2_400_000);
-    assert!(r.settlements.iter().all(|s| s.payment_status == "paid"), "登记即支付成功");
-    let method: String = conn
-        .query_row("SELECT method FROM payment_record LIMIT 1", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(method, "TVILLAGE1");
-    // P1：代收付款的流水收款人必须是代收单位（村集体A），不能沿用结算单上的农户
     let payee_name: String = conn
         .query_row("SELECT payee_name FROM payment_record LIMIT 1", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(payee_name, "村集体A", "代收流水收款人须取代收单位，而非售粮人");
+    assert_eq!(payee_name, "吴一", "本人批付收款人是售粮人");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! 化验单读的行为守卫（05 §3 `/qc` 与 `/qc/$reportNo`；02 §F3；01 §F3.4）
+﻿//! 化验单读的行为守卫（05 §3 `/qc` 与 `/qc/$reportNo`；02 §F3；01 §F3.4）
 //!
 //! 守的是把质检页两块 mock 换成真库后才会暴露的错：
 //!  1. **队列只认「无有效化验单」**：出单即退出；被复检替换掉的留档单（`is_effective=0`）
@@ -107,6 +107,7 @@ fn new_order(conn: &Connection, party: i64, no_hint: &str) -> String {
             allow_no_card: false,
             registered_by: None,
             weight_source: "scale".into(),
+            custom_values: None,
         },
     )
     .expect("制单应成功")
@@ -439,7 +440,7 @@ fn queue_excludes_terminal_orders() {
     settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput {
+        SettleInput { expected_org_party_id: None,
             order_no: settled.clone(),
             price_fen_per_ton: 240_000,
             package_deduct_01kg: 0,
@@ -455,6 +456,7 @@ fn queue_excludes_terminal_orders() {
             price_override_reason: Some("测试结算：本轮不建价目行".into()),
             party_signed: Some(true),
             grade: None,
+            payee_choice: None,
         },
     )
     .unwrap()

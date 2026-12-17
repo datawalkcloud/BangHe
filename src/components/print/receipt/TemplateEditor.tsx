@@ -103,10 +103,16 @@ const SCENARIO_LIST = (Object.values(SCENARIOS) as { id: ReceiptScenario; label:
  * 档案，列进目录就等于让人选一个纸上必定印「—」的格子。
  */
 function useCatalogSpec(scenario: ReceiptScenario): ScenarioSpec {
-  const { data } = useCustomFields("party");
+  const { data: partyData } = useCustomFields("party");
+  // 磅单场景还要并入「磅单自身」的字段字典（本轮接通 weigh_order），让编辑器的「档案字段」目录两种对象都可选
+  const { data: orderData } = useCustomFields("weigh_order");
   return useMemo(
-    () => withCustomFields(SCENARIOS[scenario], customFieldsInScope(scenario) ? data : undefined),
-    [scenario, data],
+    () => {
+      if (!customFieldsInScope(scenario)) return SCENARIOS[scenario];
+      const dict = [...(partyData ?? []), ...(orderData ?? [])];
+      return withCustomFields(SCENARIOS[scenario], dict);
+    },
+    [scenario, partyData, orderData],
   );
 }
 
@@ -183,8 +189,10 @@ export function ReceiptTemplateEditor() {
   const freshLayout = useMemo(() => newerFactoryLayoutFor(draft), [draft]);
   const [refreshDismissals, setRefreshDismissals] = useState<string[]>(readRefreshDismissals);
   const showRefreshHint = !!freshLayout && !refreshDismissals.includes(refreshHintKey(freshLayout));
-  /** 字典本体：子组件走 `useCatalogSpec` 各自取，这里只要一份用于算「已删除的引用」 */
-  const { data: customFieldDict } = useCustomFields("party");
+  /** 字典本体：子组件走 `useCatalogSpec` 各自取，这里只要一份用于算「已删除的引用」——农户 + 磅单合并，否则有效的磅单 cf: 会被误判为已删除 */
+  const { data: partyDict } = useCustomFields("party");
+  const { data: orderDict } = useCustomFields("weigh_order");
+  const customFieldDict = useMemo(() => [...(partyDict ?? []), ...(orderDict ?? [])], [partyDict, orderDict]);
   /**
    * 这张模板还在引用哪些已被删除的档案字段（03 §9.31）。
    *

@@ -427,16 +427,20 @@ export interface ReceiptContext {
   /** 售粮人档案（收购凭证的卖方电话 / 银行 / 地址几格印真值，磅单本身没存这些） */
   party?: Party | null;
   /**
-   * 站长自建的档案字段字典（03 §9.31），只在带 `party` 的场景里给（见
-   * `scenarios.tsx::CUSTOM_FIELD_SCENARIOS`）。
+   * 站长自建的档案字段字典（03 §9.31），只在带档案上下文的场景里给（见
+   * `scenarios.tsx::CUSTOM_FIELD_SCENARIOS`）。磅单场景给的是**农户 + 磅单两份合并字典**
+   * （本轮 `weigh_order` 已接通），id 全局唯一不撞。
    *
-   * 为什么值已经在 `party.custom_fields` 里、还要额外带这份字典：模板里存的是 `cf:<id>` 绑定，
-   * 出票时要按 id 现取**字段名**当那一行的标签。标签若跟着模板存死，站长把「种植面积」改名之后
+   * 为什么值已经在 `party.custom_fields` / `order.custom_fields` 里、还要额外带这份字典：模板里存的是
+   * `cf:<id>` 绑定，出票时要按 id 现取**字段名**当那一行的标签。标签若跟着模板存死，站长把「种植面积」改名之后
    * 台账、详情、列表都换成新名、票面却还印旧名——正是一处静默分叉。
+   *
+   * 取值按字段 `entity` 分路（见 `lib/custom-fields.ts::readCustomFieldBinding`）：`party` 字段读
+   * `ctx.party.custom_fields`，`weigh_order` 字段读 `ctx.order.custom_fields`。老模板绑的农户字段一字不变。
    *
    * `undefined` 与空数组是两件事：`undefined`＝这个入口压根不提供档案字段（其余七种票），
    * 空数组＝提供了、但站长还没建过字段。渲染侧据此把「字段被删了」与「这场合不该有档案字段」
-   * 分开处理（见 `lib/party-fields.ts::readCustomFieldBinding`）。
+   * 分开处理（见 `lib/custom-fields.ts::readCustomFieldBinding`）。
    */
   customFields?: CustomField[];
   settlement?: Settlement;

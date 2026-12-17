@@ -11,7 +11,7 @@
  */
 import { useMemo, useState, type ReactNode } from "react";
 import { Link, useParams } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon, ScanLineIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
@@ -30,6 +30,8 @@ import { DataTable, type Column } from "@/components/ui/data-table";
 import { PartyPortrait } from "@/components/business/PartyPortrait";
 import { OrderStatusBadge, PaymentStatusBadge, ToneBadge, WeightSourceBadge } from "@/components/business/badges";
 import { CallOut, EmptyState, InfoGrid, PageHeader, SectionTitle } from "@/components/business/layout";
+import { useSession } from "@/store/session";
+import { ContractDialog } from "@/components/business/DisbursementContractDialog";
 import { StatCard, StatCardGrid } from "@/components/business/StatCard";
 import { detailColumn, QuickDetailLink } from "@/components/business/quickDetail";
 import { Button } from "@/components/ui/button";
@@ -84,6 +86,35 @@ export function PartyDetailBody({
     () => credits.filter((c) => c.settlement.party_id === partyId),
     [credits, partyId],
   );
+
+  /* ---- 粮款代发（03 §9.37/§9.38）：农户端与组织端改的是同一条签约记录 ---- */
+  const canContract = useSession((s) => s.can("disburse.contract"));
+  const [contractOpen, setContractOpen] = useState(false);
+  const { data: contracts = [] } = useQuery({
+    queryKey: ["party-contracts", partyId],
+    queryFn: () => api.partyContracts(partyId),
+    enabled: Number.isFinite(partyId),
+  });
+  const liveContract = contracts.find((c) => c.state === "active");
+  /** 挂在代发组织名下的未清粮款（已指定该组织的单）——农户履历要说"已付谁、还欠多少" */
+  const agencyUnpaid = myCredits
+    .filter((c) => c.settlement.payee_choice === "org")
+    .reduce((n, c) => n + c.unpaid_fen, 0);
+  const terminate = useMutation({
+    mutationFn: (id: number) => {
+      const reason = window.prompt("解约原因（必填，事后要翻得到）")?.trim();
+      if (!reason) return Promise.reject(new Error("解约必须填写原因，否则事后无从核对"));
+      return api.terminateContract({ id, reason });
+    },
+    onSuccess: (c) => {
+      toast.success(`已解约：${c.farmer_name} → ${c.org_name}`);
+      void qc.invalidateQueries({ queryKey: ["party-contracts", partyId] });
+      void qc.invalidateQueries({ queryKey: ["disbursement-orgs"] });
+      void qc.invalidateQueries({ queryKey: ["disbursement-org-contracts"] });
+      void qc.invalidateQueries({ queryKey: ["audits"] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
 
   const tareList = detail?.tareHistory ?? detail?.tare_history ?? [];
   /**
@@ -327,6 +358,27 @@ export function PartyDetailBody({
                     { label: "默认车牌", value: <span className="tnum">{orDash(detail.default_vehicle_no)}</span> },
                     { label: "住址", value: orDash(detail.address), span: 2 },
                     { label: "默认代收方式", value: detail.default_agency_method_code ? methodLabel(detail.default_agency_method_code) : "直接付款" },
+                    /**
+                     * 粮款代发组织（03 §9.38）。没有协议时如实写"未签约"——
+                     * 旧默认代收码、同名自定义字段都不能当成签过约（规划文档 §存量升级）。
+                     */
+                    {
+                      label: "粮款代发组织",
+                      value: liveContract ? (
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <QuickDetailLink type="party" id={liveContract.org_party_id}>{liveContract.org_name}</QuickDetailLink>
+                          <span className="tnum text-xs text-muted-foreground">
+                            {liveContract.effective_date} ~ {liveContract.expiry_date ?? "长期"}
+                          </span>
+                          {liveContract.agreement_no ? <span className="text-xs text-muted-foreground">{liveContract.agreement_no}</span> : null}
+                        </span>
+                      ) : detail.default_agency_method_code ? (
+                        <ToneBadge tone="warning">旧代收配置，待核对</ToneBadge>
+                      ) : (
+                        <span className="text-muted-foreground">未签约，粮款直接付本人</span>
+                      ),
+                      span: 2,
+                    },
                     { label: "银行户名", value: detail.bank_account_name || detail.name },
                     { label: "开户行", value: orDash(detail.bank_name) },
                     { label: "银行账号", value: <span className="tnum">{orDash(detail.bank_account)}</span> },
@@ -406,6 +458,58 @@ export function PartyDetailBody({
             />
           </Card2>
 
+          <Card2
+            title="粮款代发"
+            extra={<span className="text-xs text-muted-foreground">组织端与农户端改的是同一条记录</span>}
+          >
+            <div className="flex flex-col gap-3">
+              {liveContract ? (
+                <p className="text-sm">
+                  由 <b>{liveContract.org_name}</b> 代发，协议有效期{" "}
+                  <span className="tnum">
+                    {liveContract.effective_date} ~ {liveContract.expiry_date ?? "长期"}
+                  </span>
+                  {liveContract.agreement_no ? <>，编号 {liveContract.agreement_no}</> : null}。
+                  {agencyUnpaid > 0 ? <> 挂在组织名下的未清粮款 <span className="tnum">{money(agencyUnpaid)}</span>。</> : null}
+                </p>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  未签约（或协议已到期/已终止）。未签约不影响收粮结算，粮款仍直接付本人。
+                  {detail.default_agency_method_code ? " 这张档案上留着旧的「默认代收方式」，付款前请先核对并补签协议。" : ""}
+                </p>
+              )}
+              {contracts.length > 0 && (
+                <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  {contracts.map((c) => (
+                    <li key={c.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="tnum">{c.effective_date}</span>
+                      → <span className="text-foreground">{c.org_name}</span>
+                      <ToneBadge tone={c.state === "active" ? "success" : c.state === "expired" ? "danger" : "neutral"}>
+                        {c.state === "active" ? "生效中" : c.state === "expired" ? "已过期" : c.state === "terminated" ? "已终止" : "未生效"}
+                      </ToneBadge>
+                      {c.terminate_reason ? <span>{c.terminate_reason}</span> : null}
+                      {c.state === "active" && canContract ? (
+                        <Button size="xs" variant="ghost" disabled={terminate.isPending} onClick={() => terminate.mutate(c.id)}>
+                          解约
+                        </Button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {canContract ? (
+                <div>
+                  <Button size="sm" variant="outline" onClick={() => setContractOpen(true)}>
+                    {liveContract ? "换签 / 续约" : "新增代发签约"}
+                  </Button>
+                </div>
+              ) : null}
+              <p className="text-xs text-muted-foreground">
+                组织是否已把粮款发到户，要等发放回执登记后才有记录；现在这里只说明粮站付给了谁、还欠多少。
+              </p>
+            </div>
+          </Card2>
+
           <Card2 title="挂账与结算单" extra={<span className="text-xs text-muted-foreground">未付清的结算单，按到期日排序</span>}>
             {myCredits.length === 0 ? (
               <p className="text-sm text-muted-foreground">没有未付清的结算单。</p>
@@ -440,6 +544,9 @@ export function PartyDetailBody({
 
       {/* 连续寻卡：读到即交回 verifyAgainstCard 比对，读不出来与设备故障的原因就显示在弹窗里 */}
       <CardScanDialog open={scanOpen} onOpenChange={setScanOpen} scene="verify" onCardRead={verifyAgainstCard} />
+      {contractOpen && (
+        <ContractDialog farmerPartyId={partyId} onClose={() => setContractOpen(false)} onDone={() => void qc.invalidateQueries({ queryKey: ["party", partyId] })} />
+      )}
     </div>
   );
 }

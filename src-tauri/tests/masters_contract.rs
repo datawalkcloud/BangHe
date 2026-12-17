@@ -1603,7 +1603,7 @@ fn variety_field_input(label: &str) -> CustomFieldInput {
 #[test]
 fn only_wired_entities_are_offered_and_enabled() {
     let codes: Vec<&str> = CUSTOM_FIELD_ENTITIES.iter().map(|e| e.code).collect();
-    assert_eq!(codes, vec!["party", "grain_variety"], "对象清单变了要同步 docs §9.31 与前端 CUSTOM_FIELD_ENTITY");
+    assert_eq!(codes, vec!["party", "grain_variety", "weigh_order"], "对象清单变了要同步 docs §9.31 与前端 CUSTOM_FIELD_ENTITY");
     assert!(CUSTOM_FIELD_ENTITIES.iter().all(|e| e.enabled), "灰显项不该留在清单里");
 }
 

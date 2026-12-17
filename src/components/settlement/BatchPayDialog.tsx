@@ -36,13 +36,15 @@ import { Input } from "@/components/ui/input";
 import { KeypadInput, alnumKeys } from "@/components/ui/keypad";
 import { Label } from "@/components/ui/label";
 import { useSilentReceiptPrint } from "@/components/print/receipt/useSilentPrint";
-import { unpaidFen } from "@/lib/settle-gate";
+import { toOrg, unpaidFen } from "@/lib/settle-gate";
 
-/** 按人归组：同一 party_id 的未付票聚成一团（party_id 是"同一个人"的权威口径） */
+/** 按人归组：同一 party_id 的未付票聚成一团（party_id 是"同一个人"的权威口径）。
+ *  已指定代发组织的票**不进这一条路**（§业务规则 5：一次汇款只有一个收款主体），
+ *  它们走「付款挂账 › 按组织汇总付款」——命令层 `pay_batch` 同样会拒收，这里先不给人勾。 */
 function groupByParty(rows: Settlement[]) {
   const map = new Map<number, { partyId: number; name: string; rows: Settlement[] }>();
   for (const s of rows) {
-    if (s.agency_method_code) continue;
+    if (toOrg(s)) continue;
     const g = map.get(s.party_id);
     if (g) g.rows.push(s);
     else map.set(s.party_id, { partyId: s.party_id, name: s.party_name, rows: [s] });
@@ -67,8 +69,7 @@ export function BatchPayDialog({
   const queryClient = useQueryClient();
   const { print: printReceipt, preview: printFallback } = useSilentReceiptPrint();
   const methodLabel = usePaymentMethodLabel();
-  // 候选与 PayForm/SettleForm 同源：直付 + 代收方式都可选，选代收方式付款即直接记支付成功——
-  // 不再有"批量只能直付"的半个口径。级联按分组树点选。
+  // 按人汇总只付给本人，组织代发走按组织汇总。
   const { data: methods = [] } = usePaymentMethods();
 
   // 第一步：定人。关键字显式提交（回车 / 按钮），不吃输入中态
@@ -163,7 +164,7 @@ export function BatchPayDialog({
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="max-w-[560px]">
         <DialogHeader>
-          <DialogTitle className="text-sm font-semibold">批量付款</DialogTitle>
+          <DialogTitle className="text-sm font-semibold">批量付款 · 付给售粮人本人</DialogTitle>
         </DialogHeader>
         {!can("pay.record") ? (
           <p className="py-4 text-center text-xs text-destructive">
@@ -257,17 +258,17 @@ export function BatchPayDialog({
               <MoneyLine label="本次合计" valueFen={totalFen} emphasis hint={`${pickedRows.length} 张 · ${rmbUpper(totalFen)}`} />
             </div>
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              付款方式
+              支付渠道
               <PaymentMethodCascader
                 rows={methods}
-                allowAgency
+                allowAgency={false}
                 value={method}
                 onChange={(code) => setMethod(code as PaymentMethod)}
                 invalid={method === ""}
                 exclude={["credit_writeoff"]}
               />
             </Label>
-            {method === "" && <p className="-mt-2 text-xs text-destructive">请选择付款方式</p>}
+            {method === "" && <p className="-mt-2 text-xs text-destructive">请选择支付渠道</p>}
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
               交易流水号 / 凭证号
               <KeypadInput

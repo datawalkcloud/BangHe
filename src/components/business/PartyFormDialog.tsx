@@ -18,8 +18,8 @@
  *    重复建档会让一个人出现两个余额。
  */
 import { useEffect, useState } from "react";
-import { ArrowRightIcon, ContactIcon, CreditCardIcon, Trash2Icon, UploadIcon } from "lucide-react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowRightIcon, ContactIcon, CreditCardIcon, FileSignatureIcon, Trash2Icon, UploadIcon } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { Party } from "@/mock/types";
@@ -27,9 +27,10 @@ import type { PartyType } from "@/lib/constants";
 import { PARTY_TYPE } from "@/lib/constants";
 import { validateIdCard } from "@/lib/format";
 import { runningInTauri } from "@/lib/native";
-import { actorId } from "@/store/session";
+import { actorId, useSession } from "@/store/session";
 import type { IdCardResult } from "@/store/device";
 import { CardScanDialog } from "@/components/business/CardScanDialog";
+import { ContractDialog } from "@/components/business/DisbursementContractDialog";
 import { ALL, Choose } from "@/components/business/Choose";
 import { FilterChoose } from "@/components/business/FilterChoose";
 import {
@@ -296,9 +297,31 @@ export function PartyFormDialog({
   const farmer = form.party_type === "farmer" || form.party_type === "large_grower";
   // 默认代收方式候选：注册表里启用中的 agency 方式
   const { options: agencyOptions } = useAgencyMethodOptions();
+  /**
+   * 旧「默认代收方式」这一格还剩多少人要核对（规划文档 §存量升级：核对完成后
+   * 隐藏新业务里的旧代收配置入口，防止两套配置同时决定去向）。
+   * 已经挂了旧码的这张档案**永远给改**——不能因为核对完了就把人家唯一的退路也收走。
+   */
+  const { data: legacyReview } = useQuery({
+    queryKey: ["contract-reconcile"],
+    queryFn: () => api.contractReconcilePending(),
+    enabled: runningInTauri() && farmer,
+  });
   const { fields: customFields } = useVisibleCustomFields(form.party_type);
   /** 框内「刷身份证」的放卡监听：开着就一直寻卡，读到卡或被关掉才停 */
   const [scanOpen, setScanOpen] = useState(false);
+  /**
+   * 粮款代发签约（03 §9.38）：农户端入口复用组织端同一个 `ContractDialog`、读写同一条记录。
+   * 建档时人还没落库（`form.id` 为空）签不了，界面上只给提示、不逼出「先存半张档再补签」的野路子。
+   * 谁能签与档案页一致：读 `disburse.contract`（站长+登记员），无权限的人这里整块不出现。
+   */
+  const canContract = useSession((s) => s.can("disburse.contract"));
+  const [contractOpen, setContractOpen] = useState(false);
+  const { data: liveContract } = useQuery({
+    queryKey: ["party-effective-contract", form.id],
+    queryFn: () => (form.id != null ? api.partyEffectiveContract(form.id) : Promise.resolve(null)),
+    enabled: farmer && form.id != null && canContract,
+  });
 
   const patch: PartyFormDialogApi["patch"] = (p) =>
     setForm((f) => (typeof p === "function" ? p(f) : { ...f, ...p }));
@@ -308,6 +331,7 @@ export function PartyFormDialog({
     if (open) {
       setForm(initial);
       setScanOpen(false);
+      setContractOpen(false);
     }
     // initial 由调用方持有（state / memo），只在开框/换种子的时刻变
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -652,14 +676,51 @@ export function PartyFormDialog({
             住址（写入磅单与台账，迎检必填）
             <Input value={form.address} onChange={(e) => patch({ address: e.target.value })} className="text-sm" />
           </Label>
-          {farmer && runningInTauri() && <>
+          {farmer && runningInTauri() && (form.default_agency_method_code || (legacyReview?.length ?? 0) > 0) && <>
             <Label className="flex flex-col items-stretch gap-1 text-xs text-muted-foreground sm:col-span-2">
-              默认代收方式（选填，留空＝直接付给本人）
+              默认代收方式（旧配置，仅存量核对待用时可见；留空＝直接付给本人）
               <Choose value={form.default_agency_method_code} onChange={v => patch({ default_agency_method_code: v })}
                 options={[{ value: "", label: agencyOptions.length ? "直接付款" : "尚无代收方式，请到「支付方式」新增" },
                   ...agencyOptions.map(o => ({ value: o.value, label: o.label === o.payee ? o.label : `${o.label}（${o.payee}）` }))]} />
             </Label>
+            <p className="text-xs text-muted-foreground sm:col-span-2">
+              这一格只服务还没核对的存量档案。新的「哪家的粮款由谁代发」请写到 <b>往来结算 › 代发组织</b> 的签约里，
+              那里才有生效日、协议编号与历史。
+            </p>
           </>}
+          {/*
+            粮款代发签约的农户端入口（03 §9.38）。与「往来结算 › 代发组织」读写同一条记录，
+            这里只是把现成的 `ContractDialog` 接进档案表单：编辑已有档案即可直接发起/换签；
+            新建时人还没落库，只给一句提示，逼不出「先存半张档再补签」的野路子，也不加录单步骤。
+          */}
+          {farmer && canContract && (
+            <div className="sm:col-span-2 flex flex-col gap-1.5 border bg-muted/20 p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">粮款代发签约</span>
+                {form.id != null && (
+                  <Button size="sm" variant="outline" onClick={() => setContractOpen(true)}>
+                    <FileSignatureIcon />
+                    {liveContract ? "换签 / 续约" : "新增代发签约"}
+                  </Button>
+                )}
+              </div>
+              {form.id == null ? (
+                <p className="text-xs text-muted-foreground">
+                  先保存建档，再回到这张档案即可发起「哪家的粮款由谁代发」的签约。
+                </p>
+              ) : liveContract ? (
+                <p className="text-xs text-muted-foreground">
+                  现由 <b className="text-foreground">{liveContract.org_name}</b> 代发，
+                  <span className="tnum"> {liveContract.effective_date} ~ {liveContract.expiry_date ?? "长期"}</span>
+                  {liveContract.agreement_no ? <>，编号 {liveContract.agreement_no}</> : null}。
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  尚未签约，粮款直接付本人。签约只是让组织成为可选代发方，不改变每张磅单各自的收款选择。
+                </p>
+              )}
+            </div>
+          )}
           <Label className="flex flex-col items-stretch gap-1 text-xs text-muted-foreground">
             银行户名
             <Input value={form.bank_account_name} placeholder={form.name || "默认使用档案名称"} onChange={e=>patch({bank_account_name:e.target.value})} />
@@ -822,6 +883,21 @@ export function PartyFormDialog({
           不清页面共享的 `last`——页面级读卡流不被打扰。
         */}
         <CardScanDialog open={scanOpen} onOpenChange={setScanOpen} scene="enroll" onCardRead={onCardRead} />
+
+        {/*
+          代发签约子框嵌在档案框之内：定死本农户、只挑组织，落库即刷新档案的签约态。
+          `ContractDialog` 自身会作废签约相关查询，这里再补档案与列表，让状态当场回显。
+        */}
+        {contractOpen && form.id != null && (
+          <ContractDialog
+            farmerPartyId={form.id}
+            onClose={() => setContractOpen(false)}
+            onDone={() => {
+              void qc.invalidateQueries({ queryKey: ["party", form.id] });
+              void qc.invalidateQueries({ queryKey: ["parties"] });
+            }}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

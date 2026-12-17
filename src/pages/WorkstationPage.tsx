@@ -488,6 +488,7 @@ export function WorkstationPage() {
         paid_amount_fen: null,
         // 未付款（挂账）就没有付款方式可言：服务端不写这一列，此刻也不校它的值域（见 orders.rs）
         payment_method: "",
+        payee_choice: "unset",
         settler_id: actorId(),
         // 原价取自价目表就记下来源；手填价与偏离留给人事后从票面和事由里追
         price_list_id: listed != null && d.price_fen_per_ton === listed.price_fen_per_ton ? listed.id : null,
@@ -508,7 +509,7 @@ export function WorkstationPage() {
         setSettleNo(o.order_no);
         return;
       }
-      if (r.settlement.agency_method_code) {
+      if (r.settlement.payee_choice === "org") {
         toast.success(`已结算，待由${r.settlement.payee_name}代付`, { description: `${r.settlement.settle_no} · ${money(r.settlement.payable_fen)}` });
         announce("结算完成，列入代收付", `ws-auto-settle:${r.order.order_no}`);
       } else {
@@ -932,14 +933,17 @@ export function WorkstationPage() {
    * （`kvClusters` 认「字典没给」为不印，宁可少一行也不印一串 `cf:12` 上去）。
    * 与上面 `loadingPrintParty` 同一道闸门，不另起一套等待。
    */
-  const { data: customFields, isLoading: loadingCustomFields } = useCustomFields("party");
+  const { data: partyFields, isLoading: loadingCustomFields } = useCustomFields("party");
+  // 磅单自身的自定义字段字典（本轮接通 weigh_order）：与农户字典合并后进 cf: 目录，取值按字段 entity 分路
+  const { data: orderFields, isLoading: loadingOrderFields } = useCustomFields("weigh_order");
+  const customFields = useMemo(() => [...(partyFields ?? []), ...(orderFields ?? [])], [partyFields, orderFields]);
   const printQc = printOrder?.qc_report_id != null ? printQcRows.find((r) => r.id === printOrder.qc_report_id) ?? null : null;
   /** 只认 print_log 里成功的那几条（补打角标进监管台账，不能由"对话框开合过"决定） */
   const printTimes = (printOrder?.prints ?? []).filter((p) => p.doc_type === "weigh_order" && p.result === "success").length;
 
   /** 直打触发点（净重刚定自动 / F9·按钮手动）：先无预览直打，失败（hook 回 "preview"）才弹预览框兜底 */
   useEffect(() => {
-    if (printSeq === 0 || !printTarget || !station || !printOrder || loadingPrintParty || loadingCustomFields) return;
+    if (printSeq === 0 || !printTarget || !station || !printOrder || loadingPrintParty || loadingCustomFields || loadingOrderFields) return;
     if (printedFor.current === printTarget) return;
     printedFor.current = printTarget;
     void printReceipt({
@@ -950,7 +954,7 @@ export function WorkstationPage() {
     });
     // 刻意不回头"清零" printSeq：它只表示"出票意图发生过第几次"，重复出票由上面的 `printedFor` 挡。
     // 清一个布尔量回来，反倒会把"目标单号已改、而 station/printOrder 还没就绪"的那一轮一起抹掉。
-  }, [printSeq, printTarget, station, printOrder, printQc, printParty, loadingPrintParty, customFields, loadingCustomFields, names, printTimes, printReceipt]);
+  }, [printSeq, printTarget, station, printOrder, printQc, printParty, loadingPrintParty, customFields, loadingCustomFields, loadingOrderFields, names, printTimes, printReceipt]);
 
   /** 面板本体按 id 收在这儿；凭票与打印进了结算弹窗，制单弹窗开着时「身份与制单」这一格让位 */
   const bodies: Record<PanelId, ReactNode> = {
@@ -1384,7 +1388,7 @@ export function WorkstationPage() {
         onPaid={(paid, detail) => {
           // 余额清零与还挂着，是这一框唯一需要人改动作的结论；金额与单号归屏幕
           announce(
-            paid.agency_method_code ? "本单已转入代收付待归集清单" :
+            paid.payee_choice === "org" ? "已登记付给代发单位" :
               unpaidFen(paid) <= 0 ? "款已收讫，这张单结清了" : "付款已登记，剩下的还挂着账",
             `ws-pay-done:${paid.settle_no}`,
           );

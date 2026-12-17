@@ -142,20 +142,24 @@ export type CustomFieldRead =
 /**
  * 按 id 从上下文里的字段字典取一栏的值。
  *
- * 字典（`ctx.customFields`）与值（`ctx.party.custom_fields`）都是出票那一刻现取的，
- * 所以「先按合作社建、后来改成农户」留下的那格照样印得出来——磅单挂的是这张档案，
- * 不是档案在某个时刻的样子。
+ * 字典（`ctx.customFields`）是出票那一刻现取的一份**合并字典**（农户 + 磅单两类对象的字段定义都在里面，
+ * id 全局唯一）。取值按**字段所属对象**分路：`party` 字段读 `ctx.party.custom_fields`，`weigh_order` 字段读
+ * `ctx.order.custom_fields`。所以：
+ *  · 老模板绑的农户 `cf:<id>` 仍取农户档案值，一字不变（0045 保号，id 不漂移）；
+ *  · 新绑的磅单字段取这张磅单自己填的值——磅单挂的是本单，不是档案在某个时刻的样子。
+ * 停用字段照旧印得出旧值（停用的意思是「别再填」，不是「别再印」）。
  */
 export function readCustomFieldBinding(key: string, ctx: {
   customFields?: CustomField[];
   party?: { custom_fields?: CustomFieldValue[] } | null;
+  order?: { custom_fields?: CustomFieldValue[] } | null;
 }): CustomFieldRead {
   const m = ARCHIVED_BINDING.exec(key.trim());
   if (!m) return { state: "off" };
   if (ctx.customFields === undefined) return { state: "off" };
   const field = ctx.customFields.find((f) => f.id === Number(m[1]));
   if (!field) return { state: "deleted" };
-  // 停用字段照旧印得出旧值：停用的意思是「别再填」，不是「这张票别再印」
-  const raw = ctx.party?.custom_fields?.find((v) => v.field_id === field.id)?.value_text;
+  const source = field.entity === "weigh_order" ? ctx.order?.custom_fields : ctx.party?.custom_fields;
+  const raw = source?.find((v) => v.field_id === field.id)?.value_text;
   return { state: "ok", field, text: formatCustomFieldBareValue(field, raw) };
 }

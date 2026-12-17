@@ -1,4 +1,4 @@
-//! 工作台录单链路的行为守卫（docs/design/02 §7 M2–M5、03 §3.5 / §4.3）
+﻿//! 工作台录单链路的行为守卫（docs/design/02 §7 M2–M5、03 §3.5 / §4.3）
 //!
 //! 守的是接上 SQLite 才会犯、纸面 review 看不出来的错：
 //!  1. **取号**：单号必须走 seq_counter（§3.5 站点+前缀+年月+流水），两位站码、
@@ -24,6 +24,7 @@ use rusqlite::{params, Connection};
 use banghe_lib::auth::AuthProfile;
 use banghe_lib::cards::{issue, pool_register, pool_retire, IssueInput, RegisterInput, RetireInput};
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
+use banghe_lib::masters::{save_custom_field, CustomFieldInput, CustomFieldValue};
 use banghe_lib::orders::{
     capture, create_order, delete_party, get_party, list_orders, list_parties, list_qc, load_order_full, log_print, open_orders, save_party, save_qc, settlement_of, settle, set_price, void_order, assign_destination,
     party_photo_view, capture_photo_view, set_party_photo, set_party_verified, set_party_phone, update_meta, set_variety, PII_ID_CARD_VIEW_REASON, party_id_card_view, CaptureInput, CreateOrderInput, OrderFilters, PartyDeleteInput, PartyPhotoInput, PartyPhoneInput, PartySaveInput, PartyVerifyInput, PrintLogInput, QcIndicatorInput, QcListOpts, PriceAdjustInput, SaveQcInput, SettleInput, VarietyAdjustInput, VoidOrderInput, AssignDestinationInput, UpdateOrderInput,
@@ -141,6 +142,7 @@ fn create(conn: &Connection, party: i64, variety: i64) -> String {
             allow_no_card: false,
             registered_by: None,
             weight_source: "scale".into(),
+            custom_values: None,
         },
     )
     .expect("制单应成功")
@@ -234,7 +236,7 @@ fn settle_now(conn: &Connection, no: &str, price: i64, pay_now: bool) -> banghe_
     settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput {
+        SettleInput { expected_org_party_id: None,
             order_no: no.into(),
             price_fen_per_ton: price,
             package_deduct_01kg: 0,
@@ -250,6 +252,7 @@ fn settle_now(conn: &Connection, no: &str, price: i64, pay_now: bool) -> banghe_
             price_override_reason: Some("测试结算价".into()),
             party_signed: Some(true),
             grade: None,
+            payee_choice: None,
         },
     )
     .unwrap()
@@ -290,6 +293,7 @@ fn create_order_binds_a_free_card_or_refuses_the_number() {
                 allow_no_card,
                 registered_by: None,
                 weight_source: "scale".into(),
+            custom_values: None,
             },
         )
         .map(|o| o.order_no)
@@ -515,6 +519,7 @@ fn a_tare_capture_needs_a_price_on_the_order() {
             allow_no_card: false,
             registered_by: None,
             weight_source: "scale".into(),
+            custom_values: None,
         },
     )
     .expect("没价的单也要制得出来")
@@ -792,7 +797,7 @@ fn settle_math_and_money_trail() {
     let r = settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput {
+        SettleInput { expected_org_party_id: None,
             order_no: no.clone(),
             price_fen_per_ton: 240000,
             package_deduct_01kg: 4000,
@@ -808,6 +813,7 @@ fn settle_math_and_money_trail() {
             price_override_reason: None,
             party_signed: Some(false),
             grade: None,
+            payee_choice: None,
         },
     )
     .unwrap()
@@ -828,11 +834,12 @@ fn settle_math_and_money_trail() {
     let e = settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput {
+        SettleInput { expected_org_party_id: None,
             order_no: no.clone(), price_fen_per_ton: 240000, package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0,
             other_deduct_01kg: 0, deduction_fee_fen: 0, pay_now: true, payment_method: "cash".into(), paid_amount_fen: None, settler_id: None,
             price_list_id: Some(latest_price(&conn)), price_override_reason: None, party_signed: None,
             grade: None,
+            payee_choice: None,
         },
     )
     .unwrap_err();
@@ -843,11 +850,12 @@ fn settle_math_and_money_trail() {
     let no2 = create(&conn, party, xm);
     capture_gross(&conn, &no2, 200000);
     capture_tare(&conn, &no2, 100000, None);
-    let settle_no2 = |reason: Option<&str>| SettleInput {
+    let settle_no2 = |reason: Option<&str>| SettleInput { expected_org_party_id: None,
         order_no: no2.clone(), price_fen_per_ton: 250000, package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0,
         other_deduct_01kg: 0, deduction_fee_fen: 0, pay_now: true, payment_method: "cash".into(), paid_amount_fen: None, settler_id: None,
         price_list_id: None, price_override_reason: reason.map(str::to_string), party_signed: None,
         grade: None,
+        payee_choice: None,
     };
     let r3 = settle(&conn, &actor(4, "cashier"), settle_no2(None)).unwrap().unwrap();
     assert_eq!(r3.order.price_fen_per_ton, Some(250000), "偏离价目也放行：改价事由是选填");
@@ -861,11 +869,12 @@ fn settle_math_and_money_trail() {
     let r2 = settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput {
+        SettleInput { expected_org_party_id: None,
             order_no: no3.clone(), price_fen_per_ton: 250000, package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0,
             other_deduct_01kg: 0, deduction_fee_fen: 0, pay_now: true, payment_method: "wechat".into(), paid_amount_fen: None, settler_id: None,
             price_list_id: None, price_override_reason: Some("当日市场价上浮，站长口头确认".into()), party_signed: Some(true),
             grade: None,
+            payee_choice: None,
         },
     )
     .unwrap()
@@ -1482,7 +1491,8 @@ fn settlement_of_links_order_and_voiding_a_settled_order_revokes_it() {
     let e = record_payment(
         &conn,
         &actor(4, "cashier"),
-        RecordPaymentInput { settle_no: s.settle_no.clone(), amount_fen: 100, method: "cash".into(), trade_no: None, account: None, operator_id: None },
+        RecordPaymentInput { expected_account_tail: None,
+        confirm_terminated: false, settle_no: s.settle_no.clone(), amount_fen: 100, method: "cash".into(), trade_no: None, account: None, remark: None, operator_id: None },
     )
     .unwrap_err();
     assert!(e.contains("已撤销"), "撤销的结算单收不进钱：{e}");
@@ -1577,7 +1587,7 @@ fn settle_full(
     no: &str,
     f: impl FnOnce(&mut SettleInput),
 ) -> Result<Option<banghe_lib::orders::SettleResult>, String> {
-    let mut input = SettleInput {
+    let mut input = SettleInput { expected_org_party_id: None,
         order_no: no.into(),
         price_fen_per_ton: 240000,
         package_deduct_01kg: 0,
@@ -1593,6 +1603,7 @@ fn settle_full(
         price_override_reason: None,
         party_signed: Some(true),
         grade: None,
+        payee_choice: None,
     };
     f(&mut input);
     settle(conn, &actor(4, "cashier"), input)
@@ -1781,12 +1792,13 @@ fn settle_part_pay_lands_on_credit_and_finishes_with_record_payment() {
     banghe_lib::settlements::record_payment(
         &conn,
         &actor(4, "cashier"),
-        banghe_lib::settlements::RecordPaymentInput {
-            settle_no: r2.settlement.settle_no.clone(),
+        banghe_lib::settlements::RecordPaymentInput { expected_account_tail: None,
+        confirm_terminated: false, settle_no: r2.settlement.settle_no.clone(),
             amount_fen: 2_300_000,
             method: "cash".into(),
             trade_no: None,
             account: None,
+            remark: None,
             operator_id: None,
         },
     )
@@ -2428,7 +2440,7 @@ fn update_meta_no(conn: &Connection, no: &str, vehicle: Option<&str>, remark: Op
     update_meta(
         conn,
         &actor(1, "weigher"),
-        UpdateOrderInput { order_no: no.into(), vehicle_no: vehicle.map(str::to_string), remark: remark.map(str::to_string), operator_id: None },
+        UpdateOrderInput { order_no: no.into(), vehicle_no: vehicle.map(str::to_string), remark: remark.map(str::to_string), operator_id: None, custom_values: None },
     )
     .unwrap()
 }
@@ -2515,6 +2527,7 @@ fn a_new_order_must_carry_its_variety() {
             allow_no_card: false,
             registered_by: None,
             weight_source: "scale".into(),
+            custom_values: None,
         },
     )
     .unwrap_err();
@@ -2863,6 +2876,7 @@ fn creating_with_an_inactive_variety_is_still_refused() {
             allow_no_card: false,
             registered_by: None,
             weight_source: "scale".into(),
+            custom_values: None,
         },
     )
     .unwrap_err();
@@ -3090,4 +3104,106 @@ fn same_id_card_lower_and_upper_case_x_is_one_archive() {
         .query_row("SELECT id_card_no_fp FROM party WHERE name='末位大写'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(fp_a, fp_b);
+}
+
+// --------------------------------------------------------- 磅单自定义字段（weigh_order，03 §9.31/§9.32）
+
+/// 磅单对象的一个自定义字段定义（子集维本轮不暴露，落空数组）。
+fn weigh_field(label: &str, required: i64) -> CustomFieldInput {
+    CustomFieldInput {
+        id: None, entity: "weigh_order".into(), label: label.into(), data_type: "text".into(),
+        unit: None, dict_values: vec![], scope_values: vec![], required, sort_order: 0, is_active: 1,
+        description: None, operator_id: 1,
+    }
+}
+fn cfv(field_id: i64, value: &str) -> CustomFieldValue {
+    CustomFieldValue { field_id, value_text: value.into() }
+}
+
+/// 制单当场填、详情带回、补改写值、必填回滚、停用不删值——五件事同一条链走通。
+#[test]
+fn weigh_order_field_values_round_trip_through_create_and_update() {
+    let mut conn = db();
+    let a = actor(1, "weigher");
+    let party = new_party(&conn, "磅单字段", "341204199301272061");
+    let variety = xm_id(&conn);
+    ensure_price(&conn, variety);
+
+    let note = save_custom_field(&conn, &a, weigh_field("磅房备注", 0)).unwrap();
+    let team = save_custom_field(&conn, &a, weigh_field("收购班组", 1)).unwrap(); // 必填
+
+    // 制单当场填两格 → 值落库、详情带回
+    let no = create_order(
+        &conn,
+        &a,
+        CreateOrderInput {
+            party_id: party, variety_id: Some(variety), vehicle_no: None, warehouse_id: None, slot_id: None,
+            remark: None, card_no: Some(free_card(&conn)), allow_no_card: false, registered_by: None,
+            weight_source: "scale".into(),
+            custom_values: Some(vec![cfv(note.id, "一车小麦"), cfv(team.id, "白班")]),
+        },
+    )
+    .unwrap()
+    .order_no;
+    let full = load_order_full(&conn, &no).unwrap().unwrap();
+    assert_eq!(full.custom_fields.len(), 2, "制单带出的值应随详情读回");
+    assert_eq!(full.custom_fields.iter().find(|x| x.field_id == team.id).unwrap().value_text, "白班");
+
+    // 必填缺格 → 整笔回滚（模拟命令层 write_tx 的事务边界），号取了也不该留下这张单
+    let before: i64 = conn.query_row("SELECT COUNT(*) FROM weigh_order", [], |r| r.get(0)).unwrap();
+    let card = free_card(&conn);
+    {
+        let tx = conn.transaction().unwrap();
+        let e = create_order(
+            &tx,
+            &actor(1, "weigher"),
+            CreateOrderInput {
+                party_id: party, variety_id: Some(variety), vehicle_no: None, warehouse_id: None, slot_id: None,
+                remark: None, card_no: Some(card), allow_no_card: false, registered_by: None,
+                weight_source: "scale".into(),
+                custom_values: Some(vec![cfv(note.id, "只填一格，漏了必填班组")]),
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("必填") && e.contains("收购班组"), "必填缺格要报出字段名：{e}");
+        drop(tx);
+    }
+    let after: i64 = conn.query_row("SELECT COUNT(*) FROM weigh_order", [], |r| r.get(0)).unwrap();
+    assert_eq!(before, after, "制单事务里必填没过，整张单都不该落库");
+
+    // 补改：清空必填那格应被拦（不能清），非必填改动落库
+    let e = update_meta(
+        &conn,
+        &a,
+        UpdateOrderInput { order_no: no.clone(), vehicle_no: None, remark: None, operator_id: None, custom_values: Some(vec![cfv(note.id, "改了"), cfv(team.id, "")]) },
+    )
+    .unwrap_err();
+    assert!(e.contains("必填"), "必填格清空要拦住：{e}");
+    let touched: i64 = conn.query_row("SELECT COUNT(*) FROM weigh_order", [], |r| r.get(0)).unwrap();
+    assert_eq!(touched, after, "补改校验失败同样回滚，不该顺带把车牌写进去");
+
+    let ok = update_meta(
+        &conn,
+        &a,
+        UpdateOrderInput { order_no: no.clone(), vehicle_no: Some("豫B00000".into()), remark: None, operator_id: None, custom_values: Some(vec![cfv(note.id, "改成两行"), cfv(team.id, "白班")]) },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(ok.custom_fields.iter().find(|x| x.field_id == note.id).unwrap().value_text, "改成两行");
+    assert_eq!(ok.vehicle_no.as_deref(), Some("豫B00000"));
+
+    // 停用字段：旧值留在库里、详情照旧带回；停用后从可见集消失，补改交空也不抹它
+    let mut off = weigh_field("收购班组", 1);
+    off.id = Some(team.id);
+    off.is_active = 0;
+    save_custom_field(&conn, &a, off).unwrap();
+    let after_off = update_meta(
+        &conn,
+        &a,
+        UpdateOrderInput { order_no: no, vehicle_no: None, remark: None, operator_id: None, custom_values: Some(vec![cfv(note.id, "改成两行")]) },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(after_off.custom_fields.iter().any(|x| x.field_id == team.id), "停用字段的旧值不该被抹掉");
+    assert_eq!(after_off.custom_fields.iter().find(|x| x.field_id == team.id).unwrap().value_text, "白班");
 }

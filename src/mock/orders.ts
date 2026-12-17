@@ -371,6 +371,8 @@ function genDay(dayOffset: number, count: number): void {
       created_at: regAt,
       updated_at: settledAt ?? regAt,
       records,
+      // 磅单自定义字段：mock 字典首装为空（与真库 0045 一致），站长在「档案字段」建了才会填出值
+      custom_fields: [],
     };
 
     /* ------------------------------------------------------------ 化验单 */

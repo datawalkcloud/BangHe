@@ -53,7 +53,7 @@ import { upgradeVerifiedFromCard } from "@/lib/party-verify";
 import { enrollFromIdCard } from "@/lib/party-auto-register";
 import { tareDev01kg, tareOverTolerance, tareRefRows, type TareRefRow } from "@/lib/tare-ref";
 import { useDeviceStore, type IdCardResult } from "@/store/device";
-import { useQuickOptions, useSetting } from "@/hooks/useLookups";
+import { useQuickOptions, useSetting, useVisibleFields } from "@/hooks/useLookups";
 import { actorId, useActor, useSession } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { InlineField, bareControl } from "@/components/business/InlineField";
@@ -62,6 +62,7 @@ import { IdCardText } from "@/components/business/IdCardText";
 import { PlateField } from "@/components/business/PlateField";
 import { CardScanDialog } from "@/components/business/CardScanDialog";
 import { QuickDetailLink } from "@/components/business/quickDetail";
+import { CustomFieldBlock, submitFieldValues, type CustomFieldValues } from "@/components/business/CustomFieldControl";
 import { PartyPicker } from "@/components/workstation/PartyPicker";
 import { CardBindDialog } from "@/components/workstation/CardBindDialog";
 import { IdCardWatchHint } from "@/components/workstation/IdCardWatchHint";
@@ -81,13 +82,15 @@ export interface OrderDraft {
   warehouseId: number | null;
   slotId: number | null;
   remark: string;
+  /** 磅单自定义字段（03 §9.31，本轮接通 weigh_order）：field_id → 那格文本，制单当场可填，空着也能取号 */
+  custom: CustomFieldValues;
 }
 
 export function emptyDraft(varietyId: number | null = null): OrderDraft {
-  return { party: null, varietyId, vehicleNo: "", warehouseId: null, slotId: null, remark: "" };
+  return { party: null, varietyId, vehicleNo: "", warehouseId: null, slotId: null, remark: "", custom: {} };
 }
 
-/** 从上一张单沿用品种/去向，是磅房最省手的默认值来源（05 §4 ①） */
+/** 从上一张单沿用品种/去向，是磅房最省手的默认值来源（05 §4 ①）。自定义字段不沿用——那是这一车自己的事 */
 export function draftFromOrder(o: WeighOrder): OrderDraft {
   return {
     party: null,
@@ -96,6 +99,7 @@ export function draftFromOrder(o: WeighOrder): OrderDraft {
     warehouseId: o.warehouse_id,
     slotId: o.slot_id,
     remark: "",
+    custom: {},
   };
 }
 
@@ -126,6 +130,8 @@ export function IdentityPanel({
   const actor = useActor();
   const can = useSession((s) => s.can);
   const { options: remarkOptions } = useQuickOptions("remark");
+  // 磅单自身该渲的自定义字段（启用集，本轮无子集维 → scope 传 null）；制单当场可填，必填由服务端 create_order 权威拦
+  const { fields: orderFields } = useVisibleFields("weigh_order", null);
   const reading = useDeviceStore((s) => s.reader.idcard.reading);
   const lastCard = useDeviceStore((s) => s.reader.idcard.last);
   const setPanelHolding = useDeviceStore((s) => s.setPanelHolding);
@@ -308,6 +314,8 @@ export function IdentityPanel({
         allow_no_card: input.allowNoCard ?? false,
         registered_by: actorId(),
         weight_source: "scale",
+        // 制单当场填的磅单自定义字段；必填缺失由服务端 create_order 整笔回滚（onError 已念出）
+        custom_values: submitFieldValues(orderFields, draft.custom),
       }),
     onSuccess: (o) => {
       toast.success(o.card_no ? `已取号 ${o.order_no} · 已绑卡 ${o.card_no}` : `已取号 ${o.order_no} · 本单未绑流转卡，记得补绑`);
@@ -737,6 +745,8 @@ export function IdentityPanel({
               />
             </div>
           </InlineField>
+          {/* 磅单自定义字段（03 §9.31，本轮接通）：站长建了几根就出几栏，没建则整块不出现。必填缺格由服务端取号那一步拦下 */}
+          <CustomFieldBlock fields={orderFields} values={draft.custom} onChange={(next) => onDraft({ custom: next })} />
         </div>
 
         <div className="flex flex-col gap-1 pt-2">

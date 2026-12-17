@@ -7,8 +7,8 @@
  * 挂账逾期口径来自站点参数 payment_due_warn_hours（analytics 里同样用它算 due_date），
  * 界面不自己减天数，避免与报表口径不一致（02 §F5.4）。
  */
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DownloadIcon, PrinterIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
@@ -16,6 +16,7 @@ import type { PaymentRecord } from "@/mock/types";
 import { PAYMENT_METHOD, TONE_DOT } from "@/lib/constants";
 import { dateTime, money, orDash, shiftDay, todayISO } from "@/lib/format";
 import { csvName } from "@/lib/csv";
+import { searchKeyword } from "@/lib/ticket-code";
 import { exportCsvFile } from "@/lib/export-csv";
 import { usePaymentMethodLabel, usePaymentMethods, useSetting, useStaffNames, useStation } from "@/hooks/useLookups";
 import { useSilentReceiptPrint } from "@/components/print/receipt/useSilentPrint";
@@ -28,6 +29,7 @@ import { ToneBadge } from "@/components/business/badges";
 import { PAGE_CARD, CallOut, EmptyState, PageHeader } from "@/components/business/layout";
 import { InlineField, bareControl } from "@/components/business/InlineField";
 import { QuickDetailLink } from "@/components/business/quickDetail";
+import { OrgPayDialog } from "@/components/settlement/OrgPayDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
@@ -36,6 +38,7 @@ import { cn } from "cn";
 
 export function PaymentsPage() {
   const names = useStaffNames();
+  const qc = useQueryClient();
   const { data: station } = useStation();
   /** 出票走与磅房工作台同一条路：无预览直打 → 失败才回退预览框，出纸口由设备中心台账决定 */
   const { print: printReceipt, preview: printFallback } = useSilentReceiptPrint();
@@ -48,8 +51,16 @@ export function PaymentsPage() {
 
   const [from, setFrom] = useState(shiftDay(todayISO(), -13));
   const [to, setTo] = useState(todayISO());
-  /** 支付方式筛选：空串=全部。代收场景下用来把某个村集体名下的待付票一次性筛出来 */
+  /**
+   * 两个筛选项各管一头（规划文档 §对现有实现的调整 末行）：
+   *  - 「收款方」问的是**钱进了谁的账户**（`payment_record.payee_party_id` / `settlement.payee_party_id`）；
+   *  - 「支付方式」问的是**走哪个渠道**（`payment_record.method`）。
+   * 从前这两个问题挤在同一个「支付方式」下拉上（代收单位被建成一种支付方式），
+   * 于是一个村集体的名字既出现在渠道分布里、又出现在待付归属里，报表两头都不是。
+   */
   const [methodFilter, setMethodFilter] = useState("");
+  const [payeeFilter, setPayeeFilter] = useState("");
+  const [orgPayFor, setOrgPayFor] = useState<number | null>(null);
 
   const { data: payments = [], isPending } = useQuery({
     queryKey: ["payments", from, to],
@@ -64,12 +75,15 @@ export function PaymentsPage() {
   /** 关键字与付款状态：作用于下方流水表与挂账台账（client-side，期间内流水已在手上） */
   const [kw, setKw] = useState("");
   const [payState, setPayState] = useState<"" | "valid" | "reversed">("");
+  const { data: orgs = [] } = useQuery({ queryKey: ["disbursement-org-options"], queryFn: () => api.disbursementOrgOptions() });
 
-  /** 流水按 `payment_record.method` 命中，挂账按 `settlement.agency_method_code` 命中 */
-  const kwLower = kw.trim().toLowerCase();
+  /** 流水按 `payment_record.method` 命中，挂账按已登记的支付渠道筛选，历史代收码仅作兼容 */
+  /** 扫进来的可能是票面码载荷（比号本体多几位），先归一成"要去查的那一串"再比 */
+  const kwLower = searchKeyword(kw).trim().toLowerCase();
   const hitKw = (text: string | null | undefined) => !!kwLower && (text ?? "").toLowerCase().includes(kwLower);
   const shownPayments = useMemo(() => {
     let list = methodFilter ? payments.filter((p) => p.method === methodFilter) : payments;
+    if (payeeFilter) list = list.filter((p) => String(p.payee_party_id ?? "") === payeeFilter);
     if (payState) list = list.filter((p) => (payState === "reversed" ? p.reversed === 1 : p.reversed === 0));
     if (kwLower) {
       list = list.filter((p) =>
@@ -77,12 +91,16 @@ export function PaymentsPage() {
       );
     }
     return list;
-  }, [payments, methodFilter, payState, kwLower]);
+  }, [payments, methodFilter, payeeFilter, payState, kwLower]);
   const shownCredits = useMemo(() => {
-    let list = methodFilter ? credits.filter((c) => c.settlement.agency_method_code === methodFilter) : credits;
+    let list = methodFilter ? credits.filter((c) => (c.settlement.main_method ?? c.settlement.agency_method_code) === methodFilter) : credits;
+    if (payeeFilter) list = list.filter((c) => String(c.settlement.payee_party_id ?? "") === payeeFilter);
     if (kwLower) list = list.filter((c) => [c.settlement.settle_no, c.settlement.party_name, c.settlement.payee_name].some(hitKw));
     return list;
-  }, [credits, methodFilter, kwLower]);  /** 筛选项：启用中的 direct + agency 方式；agency 加个"（代收付）"后缀避免与同名 direct 混淆 */
+  }, [credits, methodFilter, payeeFilter, kwLower]);
+  /** 组织名（流水/挂账行只显示 id，名字从简表里取；取不到就退回流水上的收款人快照）。
+   *  useCallback 钉住引用，免得每次渲染都把 columns 打散重算。 */
+  const orgName = useCallback((id: number | null | undefined) => (id == null ? "" : orgs.find((o) => o.party_id === id)?.name ?? ""), [orgs]);  /** 筛选项：启用中的 direct + agency 方式；agency 加个"（代收付）"后缀避免与同名 direct 混淆 */
   const methodOptions = useMemo(
     () => [
       { value: ALL, label: "全部" },
@@ -104,6 +122,27 @@ export function PaymentsPage() {
       { key: "pay_no", header: "付款流水号", cell: (p) => <span className="tnum">{p.pay_no}</span>, sortValue: (p) => p.pay_no },
       { key: "at", header: "付款时间", cell: (p) => <span className="tnum">{dateTime(p.paid_at)}</span>, sortValue: (p) => p.paid_at },
       { key: "party", header: "售粮人", cell: (p) => p.party_name, sortValue: (p) => p.party_name },
+      /**
+       * 实际收款方。与售粮人不同就是代发——凭证上也分两列印，
+       * 绝不把「农户本人已收款」印在付给组织的单上（规划文档 §页面与操作 末段）。
+       */
+      {
+        key: "payee",
+        header: "实际收款方",
+        cell: (p) => {
+          if (p.payee_party_id == null && p.payee_purpose == null) {
+            return <span className="text-xs text-muted-foreground">{p.payee_name || "历史代收，渠道未记录"}</span>;
+          }
+          const agency = p.payee_purpose === "agency";
+          return (
+            <span className="flex items-center gap-1.5">
+              <span className={agency ? "text-info" : undefined}>{orgName(p.payee_party_id) || p.payee_name}</span>
+              {agency ? <ToneBadge tone="info">代付粮款</ToneBadge> : null}
+            </span>
+          );
+        },
+        sortValue: (p) => p.payee_name,
+      },
       {
         key: "amount",
         header: "金额",
@@ -161,7 +200,7 @@ export function PaymentsPage() {
         ),
       },
     ],
-    [names, station, printReceipt, methodLabel],
+    [names, station, printReceipt, methodLabel, orgName],
   );
 
   async function exportCsv() {
@@ -196,10 +235,15 @@ export function PaymentsPage() {
         title="付款挂账"
         description={`${from} ~ ${to}：${shownPayments.length} 笔 · 实付合计 ${money(totalFen)}${reversedFen ? `（不含已冲销 ${money(reversedFen)}）` : ""} · 未付清 ${shownCredits.length} 张`}
         actions={
-          <Button size="sm" variant="outline" onClick={exportCsv} disabled={shownPayments.length === 0 || !can("data.export")}>
-            <DownloadIcon />
-            导出（Ctrl+E）
-          </Button>
+          <>
+            <Button size="sm" variant="outline" disabled={orgs.length === 0 || !can("pay.record")} onClick={() => setOrgPayFor(payeeFilter ? Number(payeeFilter) : orgs[0]?.party_id ?? null)}>
+              按组织汇总付款
+            </Button>
+            <Button size="sm" variant="outline" onClick={exportCsv} disabled={shownPayments.length === 0 || !can("data.export")}>
+              <DownloadIcon />
+              导出（Ctrl+E）
+            </Button>
+          </>
         }
       />
 
@@ -254,6 +298,18 @@ export function PaymentsPage() {
           <div className="filter-bar flex flex-wrap items-center gap-x-2.5 gap-y-2">
             <InlineField label="统计期间" className="w-80">
               <DateRangePicker value={{ from, to }} onChange={(f, t) => { setFrom(f); setTo(t); }} className={bareControl} />
+            </InlineField>
+            <InlineField label="收款方" className="w-56">
+              <Choose
+                aria-label="收款方"
+                className={bareControl}
+                value={payeeFilter === "" ? ALL : payeeFilter}
+                onChange={(v) => setPayeeFilter(v === ALL ? "" : v)}
+                options={[
+                  { value: ALL, label: "全部" },
+                  ...orgs.map((o) => ({ value: String(o.party_id), label: `${o.name}${o.account_tail ? `（尾号 ${o.account_tail}）` : ""}` })),
+                ]}
+              />
             </InlineField>
             <InlineField label="支付方式" className="w-56">
               <Choose
@@ -310,6 +366,14 @@ export function PaymentsPage() {
           {printFallback}
         </div>
       </div>
+
+      {/* 按组织汇总登记已付：一次汇款一个收款主体/账户/渠道，逐票分摊、可导出分户清单 */}
+      <OrgPayDialog open={orgPayFor != null} onClose={() => setOrgPayFor(null)} orgPartyId={orgPayFor} onPaid={() => {
+        for (const key of ["payments", "payment-method-dist", "credits", "settlements", "settlement", "orders", "dashboard",
+          "disbursement-orgs", "disbursement-org", "disbursement-org-pending", "disbursement-org-batches", "disbursement-org-contracts"]) {
+          void qc.invalidateQueries({ queryKey: [key] });
+        }
+      }} />
     </div>
   );
 }

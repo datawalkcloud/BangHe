@@ -311,6 +311,45 @@ export const PAYMENT_STATUS: Record<PaymentStatus, { label: string; tone: Tone }
   not_required: { label: "无需付款", tone: "neutral" },
 };
 
+/* ------------------------------------------------- 农户签约与粮款代发（03 §9.37/§9.38） */
+
+/**
+ * 结算单的收款选择（03 §9.16 `settlement.payee_choice`，迁移 0053）。
+ * 值域与 `domain::enums::SettlementPayeeChoice::VALUES` 及库内 CHECK 三处同源。
+ * 「付款时再定」是有意保留的一档：指定组织只进待付清单、不记支出，而挂账当时常常还没定收款方。
+ */
+export type SettlementPayeeChoice = "unset" | "self" | "org";
+
+export const PAYEE_CHOICE: Record<SettlementPayeeChoice, { label: string; short: string; tone: Tone }> = {
+  unset: { label: "付款时再定", short: "待确认", tone: "neutral" },
+  self: { label: "付给本人", short: "本人", tone: "success" },
+  org: { label: "由代发组织收款", short: "代发", tone: "info" },
+};
+
+/** 付款流水的收款用途（03 §9.18 `payment_record.payee_purpose`）。NULL＝历史无从判定。 */
+export type PayeePurpose = "self" | "agency";
+
+export const PAYEE_PURPOSE: Record<PayeePurpose, { label: string; tone: Tone }> = {
+  self: { label: "付给售粮人", tone: "success" },
+  agency: { label: "代付粮款", tone: "info" },
+};
+
+/** 代发组织资格启停（03 §9.37）。与档案停用互不等价：停资格只管"还能不能被指定为收款方"。 */
+export type DisbursementOrgStatus = "active" | "disabled";
+
+export const DISBURSEMENT_ORG_STATUS: Record<DisbursementOrgStatus, { label: string; tone: Tone }> = {
+  active: { label: "启用中", tone: "success" },
+  disabled: { label: "已停用", tone: "neutral" },
+};
+
+/** 代发签约在册状态（03 §9.38）。到期不翻这一列——今天有没有效按生效/到期日现算。 */
+export type DisbursementContractStatus = "active" | "terminated";
+
+export const DISBURSEMENT_CONTRACT_STATUS: Record<DisbursementContractStatus, { label: string; tone: Tone }> = {
+  active: { label: "在册", tone: "info" },
+  terminated: { label: "已终止", tone: "neutral" },
+};
+
 /* ------------------------------------------------------------------ 等级/判定 */
 
 /**

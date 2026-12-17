@@ -188,5 +188,41 @@ ok("热敏纸：布尔上纸是「是/否」，不是 1/0",
   linesOf(["cf:9"], [{ ...org, id: 9, label: "示范户", data_type: "bool" }], [{ field_id: 9, value_text: "1" }]).some((x) => x === "示范户=是"),
   linesOf(["cf:9"], [{ ...org, id: 9, label: "示范户", data_type: "bool" }], [{ field_id: 9, value_text: "1" }]));
 
+/* -------------------------------------------------- 磅单自身字段（entity="weigh_order"）分路取值 */
+
+// 一个农户字段 + 一个磅单字段放同一份合并字典里，验证取值按字段 entity 分路、互不串台。
+const woTeam: CustomField = { id: 11, entity: "weigh_order", label: "收购班组", data_type: "text", unit: null, dict_values: [], scope_values: [], required: 0, sort_order: 5, is_active: 1, created_by: null, created_at: "2026-12-01T09:00:00+08:00", description: null };
+const woUrgent: CustomField = { id: 12, entity: "weigh_order", label: "是否加急", data_type: "bool", unit: null, dict_values: [], scope_values: [], required: 0, sort_order: 6, is_active: 1, created_by: null, created_at: "2026-12-01T09:00:00+08:00", description: null };
+const MERGED: CustomField[] = [...DICT, woTeam, woUrgent];
+
+/** 一份带磅单字段值的上下文：party 值与 order 值各自独立给，customFields 用合并字典 */
+function ctxBoth(partyValues: CustomFieldValue[], orderValues: CustomFieldValue[]): ReceiptContext {
+  const all = SCENARIOS.weigh_order.sampleContext();
+  return {
+    ...all,
+    party: { ...all.party!, custom_fields: partyValues },
+    order: { ...all.order!, custom_fields: orderValues },
+    customFields: MERGED,
+  };
+}
+
+ok("磅单字段取 order.custom_fields 的值（不是农户的）", R("cf:11", ctxBoth([], [{ field_id: 11, value_text: "白班" }])) === "白班", R("cf:11", ctxBoth([], [{ field_id: 11, value_text: "白班" }])));
+ok("同一份合并字典里：农户字段仍取 party、磅单字段取 order，互不串台",
+  (() => {
+    const c = ctxBoth([{ field_id: 1, value_text: "三桥村" }], [{ field_id: 11, value_text: "夜班" }]);
+    return R("cf:1", c) === "三桥村" && R("cf:11", c) === "夜班";
+  })(),
+  [R("cf:1", ctxBoth([{ field_id: 1, value_text: "三桥村" }], [{ field_id: 11, value_text: "夜班" }])), R("cf:11", ctxBoth([{ field_id: 1, value_text: "三桥村" }], [{ field_id: 11, value_text: "夜班" }]))]);
+ok("磅单字段没填 → 印「—」", R("cf:11", ctxBoth([], [])) === "—", R("cf:11", ctxBoth([], [])));
+ok("磅单布尔取 order 值并翻是/否", R("cf:12", ctxBoth([], [{ field_id: 12, value_text: "1" }])) === "是");
+ok("磅单字段的 kv 行标签取自字典", (() => {
+  const r = kvClusters(withCustomFields(spec, MERGED), ["cf:11"], ctxBoth([], [{ field_id: 11, value_text: "白班" }])).flatMap((cl) => cl.rows)[0];
+  return r.label === "收购班组" && r.value === "白班";
+})(), kvClusters(withCustomFields(spec, MERGED), ["cf:11"], ctxBoth([], [{ field_id: 11, value_text: "白班" }])).flatMap((cl) => cl.rows));
+ok("热敏纸也认磅单字段（同一份纯函数）", (() => {
+  const lines = receiptLines(tplOf([{ id: "s1", kind: "kv", fields: ["cf:11"] }]), ctxBoth([], [{ field_id: 11, value_text: "白班" }]), { machinePaper: "thermal80" });
+  return lines.some((l) => "label" in l && l.label === "收购班组" && l.value === "白班");
+})());
+
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 条未过`);
 process.exit(fails === 0 ? 0 : 1);

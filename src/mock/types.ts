@@ -26,6 +26,10 @@ import type {
   TestMethod,
   Tone,
   WeightSource,
+  DisbursementContractStatus,
+  DisbursementOrgStatus,
+  PayeePurpose,
+  SettlementPayeeChoice,
 } from "@/lib/constants";
 
 export type ID = number;
@@ -132,12 +136,13 @@ export interface CustomFieldValueRow extends CustomFieldValue {
  * 与后端 `masters::CUSTOM_FIELD_ENTITIES` 同源，两边必须逐字一致：这里列出后端没有的对象，
  * 界面会让人建一根存不进去的字段；反过来则后端接了、界面上看不见。
  */
-export type CustomFieldEntity = "party" | "grain_variety";
+export type CustomFieldEntity = "party" | "grain_variety" | "weigh_order";
 
 /** 对象在界面上的说法与是否已接通，照后端那份表写死一份给纯前端用（左侧列表、灰显、提示） */
 export const CUSTOM_FIELD_ENTITY: Record<CustomFieldEntity, { label: string; enabled: boolean }> = {
   party: { label: "农户单位", enabled: true },
   grain_variety: { label: "品种", enabled: true },
+  weigh_order: { label: "磅单", enabled: true },
 };
 
 export interface GrainVariety {
@@ -405,6 +410,12 @@ export interface WeighOrder {
   photos?: CapturePhoto[];
   prints?: PrintLog[];
   timeline?: TimelineEvent[];
+  /**
+   * 站长按 §9.31 给「磅单」这个对象加的自定义字段值（含已停用字段的旧值）。
+   * 与 Rust `orders::WeighOrder.custom_fields` 逐字一致，`entity="weigh_order"` 那套值。
+   * 列表接口不带（本轮不铺列），详情 `order_get` 与小票出票现场取。
+   */
+  custom_fields: CustomFieldValue[];
 }
 
 /** 卡池一行 / 单据侧展示（与 Rust `cards::CardPoolRow` 逐字一致） */
@@ -467,6 +478,17 @@ export interface SettlementOrderRow {
 
 export interface Settlement {
   agency_method_code?: string | null;
+  /**
+   * 收款选择（03 §9.16，迁移 0053）：`unset` 付款时再定 / `self` 本单付本人 / `org` 由签约组织代发。
+   * 与 Rust `orders::Settlement.payee_choice` 逐字一致。指定组织只进待付清单，不记支出。
+   */
+  payee_choice?: SettlementPayeeChoice;
+  /** 拟收款方档案 id：`self`＝售粮人本人，`org`＝代发组织，`unset`＝null */
+  payee_party_id?: ID | null;
+  /** 拟收款方现名（JOIN 现算）。`payee_name` 是结算那一刻的快照，两者不同＝组织后来改了全称 */
+  payee_party_name?: string | null;
+  /** 本单归属依据的签约记录（§9.38）。null＝旧数据回填或付款时现指定，属"缺依据" */
+  contract_id?: ID | null;
   id: ID;
   settle_no: string;
   party_id: ID;
@@ -510,6 +532,13 @@ export interface PaymentRecord {
   payee_name: string;
   /** 转账付款选定的收款账号（对应库里的 `payment_record.account_enc`，只在写入路径，列表不外显） */
   account?: string | null;
+  /**
+   * 实际收款主体档案 id（03 §9.18，迁移 0053）。本人直付＝售粮人，代付粮款＝代发组织。
+   * null＝历史行无从判定，界面显示「历史代收，渠道未记录」。
+   */
+  payee_party_id?: ID | null;
+  /** 收款用途（本人直付 / 代付粮款）；null 同上 */
+  payee_purpose?: PayeePurpose | null;
   paid_at: string;
   operator_id: ID;
   voucher_no: string | null;
@@ -535,6 +564,231 @@ export interface BatchPayResult {
   batch_no: string;
   total_fen: number;
   settlements: Settlement[];
+}
+
+/* ============================ 农户签约与粮款代发（03 §9.37/§9.38，首期） ============================
+ * 与 `src-tauri/src/disbursement.rs` 的 DTO 逐字一致。口径要点（别在界面里重新发明）：
+ *  - **组织与农户共用一份档案**：这里的 name/开户行/账号都来自 `party`，本模块只多一个"资格"；
+ *  - **签约有效期不重叠**，到期不改 `status`，`state` 是按今天现算的那一档；
+ *  - 指定组织只进待付清单、**不记支出**；`suggest`（待确认）不计入任何组织的待付。
+ */
+
+/** 代发组织一行（列表与详情头）。三段金额分别对应"两个用途分别统计"。 */
+export interface DisbursementOrg {
+  id: ID;
+  party_id: ID;
+  name: string;
+  code: string;
+  party_type: PartyType;
+  township: string | null;
+  village: string | null;
+  bank_name: string | null;
+  bank_account_name: string | null;
+  /** 收款账户尾号（掩码后四位）。完整账号不经这条读路径出门 */
+  account_tail: string | null;
+  status: DisbursementOrgStatus;
+  remark: string | null;
+  created_at: string;
+  /** 今天有效签约的户数 */
+  contract_count: number;
+  /** 其中挂着旧默认代收码、还没核对签约依据的户数 */
+  pending_review_count: number;
+  /** 受托代付未清合计（只数已指定本组织的单） */
+  pending_fen: number;
+  pending_count: number;
+  /** 期间已付给本组织（按实际收款方与付款时间汇总） */
+  paid_fen: number;
+  paid_count: number;
+  /** 本组织自己售粮挂着的未清额——与代发无关，分开看 */
+  own_unpaid_fen: number;
+}
+
+/** 一份代发签约（农户端与组织端读的是同一行）。 */
+export interface DisbursementContract {
+  id: ID;
+  farmer_party_id: ID;
+  farmer_name: string;
+  farmer_code: string;
+  org_party_id: ID;
+  org_name: string;
+  effective_date: string;
+  /** 含当日；null＝长期 */
+  expiry_date: string | null;
+  agreement_no: string | null;
+  status: DisbursementContractStatus;
+  /** 按今天现算：pending 未生效 / active 生效中 / expired 已过期 / terminated 已终止 */
+  state: "pending" | "active" | "expired" | "terminated";
+  terminated_at: string | null;
+  terminate_reason: string | null;
+  remark: string | null;
+  created_at: string;
+  created_by_name: string;
+  /** 该户挂在这一家组织名下的代发未清合计（组织页签里给，农户履历为 0） */
+  pending_fen: number;
+}
+
+/** 待付清单的一行（一张结算单）。 */
+export interface OrgPendingRow {
+  settlement_id: ID;
+  settle_no: string;
+  party_id: ID;
+  party_name: string;
+  party_code: string;
+  business_date: string;
+  settled_at: string;
+  order_count: number;
+  payable_fen: number;
+  paid_fen: number;
+  unpaid_fen: number;
+  /** true＝单上已指定本组织（计入组织待付）；false＝待确认 */
+  designated: boolean;
+  /** 依据：designated 齐 / active 今天有约 / expired 约过期 / terminated 已解约 / notstarted 未生效 / none 无约 */
+  basis: "designated" | "active" | "expired" | "terminated" | "notstarted" | "none" | "legacy";
+  /** 旧代收方式票（只读兼容，不能在这条路上付） */
+  legacy: boolean;
+}
+
+export interface OrgPendingResult {
+  org: DisbursementOrg;
+  designated: OrgPendingRow[];
+  suggest: OrgPendingRow[];
+}
+
+/** 一次组织汇款（同 `batch_no` 合并成一行）。 */
+export interface OrgPaymentBatch {
+  batch_no: string | null;
+  paid_at: string;
+  method: PaymentMethod;
+  method_name: string;
+  trade_no: string | null;
+  pay_no_first: string;
+  total_fen: number;
+  party_count: number;
+  settle_count: number;
+  account_tail: string | null;
+  reversed: number;
+}
+
+/** 分户清单一行（按组织 + 汇总单号出具；不含证号/手机号/完整账号）。 */
+export interface OrgBreakdownRow {
+  pay_no: string;
+  batch_no: string | null;
+  paid_at: string;
+  party_id: ID;
+  party_name: string;
+  party_code: string;
+  settle_no: string;
+  order_no_first: string | null;
+  amount_fen: number;
+  remaining_fen: number;
+  method: PaymentMethod;
+  method_name: string;
+  trade_no: string | null;
+  /** 实际收款方＝组织全称。凭证上「售粮人 / 实际收款方 / 支付渠道」分三列印 */
+  payee_name: string;
+}
+
+/** 存量待核对一行：档案挂着旧默认代收方式、库里却没有在册签约。 */
+export interface ReconcileRow {
+  party_id: ID;
+  name: string;
+  code: string;
+  org_party_id: ID;
+  org_name: string;
+  method_code: string;
+  method_name: string;
+  unpaid_fen: number;
+  unpaid_count: number;
+}
+
+export interface ReconcileSkip {
+  farmer_party_id: ID;
+  farmer_name: string;
+  reason: string;
+}
+
+export interface ReconcileResult {
+  created: number;
+  skipped: ReconcileSkip[];
+  remaining: number;
+}
+
+/** 组织简表（选一个代发组织用）。 */
+export interface OrgOption {
+  party_id: ID;
+  name: string;
+  township: string | null;
+  village: string | null;
+  account_tail: string | null;
+  bank_name: string | null;
+}
+
+export interface OrgRegionRow {
+  township: string | null;
+  village: string | null;
+  org_count: number;
+}
+
+/** 按组织汇总登记付款的入参。`total_fen` 是界面「本次登记」那一格，逐票合计必须等于它。 */
+export interface OrgPayInput {
+  org_party_id: ID;
+  lines: BatchPayLine[];
+  method: PaymentMethod;
+  total_fen: number;
+  trade_no?: string | null;
+  /** 解约/换签后仍登记该户代发粮款的复核确认（默认 false＝无生效协议即拦） */
+  confirm_terminated?: boolean;
+  /** P0-05：弹窗核对的组织账户尾号；提交时档案改卡即整批退回重确认 */
+  expected_account_tail?: string | null;
+  operator_id?: ID;
+  remark?: string | null;
+}
+
+/** 单据上改收款方。已付过款的单会被命令层拒绝（部分付款后锁定收款主体）。 */
+export interface DesignateInput {
+  settle_no: string;
+  payee_choice: SettlementPayeeChoice;
+  org_party_id?: ID | null;
+  /** 已经指定过一家组织时，改付必须说明依据 */
+  reason?: string | null;
+}
+
+/** 新建/启用一家代发组织（从已有单位启用资格时只带 party_id + 地区） */
+export interface OrgEnableInput {
+  party_id: ID;
+  township?: string | null;
+  village?: string | null;
+  remark?: string | null;
+}
+
+export interface OrgUpdateInput extends OrgEnableInput {}
+
+export interface OrgStatusInput {
+  party_id: ID;
+  status: DisbursementOrgStatus;
+  /** 还有有效签约或未清单据时的二次确认 */
+  force?: boolean;
+  reason?: string | null;
+}
+
+/** 签约入参。`replace=true` 才允许把区间重叠的在册旧约终止后另建（换签），否则一律拒绝。 */
+export interface ContractSaveInput {
+  farmer_party_id: ID;
+  org_party_id: ID;
+  effective_date: string;
+  expiry_date?: string | null;
+  agreement_no?: string | null;
+  remark?: string | null;
+  replace?: boolean;
+}
+
+export interface ContractTerminateInput {
+  id: ID;
+  reason: string;
+}
+
+export interface ReconcileConfirmInput {
+  items: { farmer_party_id: ID; org_party_id: ID; effective_date: string }[];
 }
 
 export interface PrintLog {

@@ -23,11 +23,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangleIcon, ArrowLeftIcon, BadgeCheckIcon, BanknoteIcon, CreditCardIcon, FlaskConicalIcon, MapPinIcon, PencilIcon, PrinterIcon, ShieldAlertIcon, TagIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import type { WeighRecord } from "@/mock/types";
+import type { WeighRecord, CustomFieldValue } from "@/mock/types";
 import { INDICATORS, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_STATUS, TEST_METHOD, VOID_REASON_MIN } from "@/lib/constants";
 import { dateTime, money, orDash, percent, price as fmtPrice, density, weight, varietyLabel } from "@/lib/format";
-import { awaitingPayment, creditPayGate, unpaidFen } from "@/lib/settle-gate";
-import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useVarieties, useWarehouses, useSlots, customFieldsQueryOptions, usePaymentMethodLabel } from "@/hooks/useLookups";
+import { awaitingPayment, creditPayGate, toOrg, unpaidFen } from "@/lib/settle-gate";
+import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useVarieties, useWarehouses, useSlots, useCustomFields, useVisibleFields, customFieldsQueryOptions, usePaymentMethodLabel } from "@/hooks/useLookups";
+import { CustomFieldBlock, fieldValuesOf, submitFieldValues, missingRequiredFields, type CustomFieldValues } from "@/components/business/CustomFieldControl";
+import { customFieldDisplay } from "@/lib/custom-fields";
 import { actorId, useActor, useSession } from "@/store/session";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -334,6 +336,40 @@ export function OrderDetailBody({
     setEditField(field);
   };
 
+  /**
+   * 磅单自定义字段（03 §9.31，本轮接通 weigh_order）。
+   * - `orderFieldDict`：整表（含停用）→ 详情把「填过值的」照旧展示与导出（停用不删值）。
+   * - `orderEditFields`：启用可见集 → 就地补改表单渲这几栏。
+   * - `customEdit`：null＝只读态；非空＝编辑缓冲（进编辑态时按本单现值铺）。
+   */
+  const { data: orderFieldDict = [] } = useCustomFields("weigh_order");
+  const { fields: orderEditFields } = useVisibleFields("weigh_order", null);
+  const [customEdit, setCustomEdit] = useState<CustomFieldValues | null>(null);
+  const customRows = order ? customFieldDisplay(orderFieldDict, order.custom_fields ?? []) : [];
+  const customMissing = customEdit == null ? [] : missingRequiredFields(orderEditFields, customEdit);
+  const customMut = useMutation({
+    // 整格重写：update_meta 不传＝把车牌/备注也清掉，所以补改自定义字段时把它们按现值一并带回
+    mutationFn: (values: CustomFieldValue[]) =>
+      api.updateOrder({
+        order_no: orderNo,
+        vehicle_no: order?.vehicle_no ?? null,
+        remark: order?.remark ?? null,
+        operator_id: actorId(),
+        custom_values: values,
+      }),
+    onSuccess: (o) => {
+      if (!o) {
+        toast.error("修改失败：未找到该磅单");
+        return;
+      }
+      toast.success("自定义字段已更新，改动已记入审计日志");
+      setCustomEdit(null);
+      invalidate();
+    },
+    // 真库闸门回人话（"「验收人」是必填字段"），原样送到眼前
+    onError: (e: Error) => toast.error(e.message || "自定义字段保存失败，请重试"),
+  });
+
   if (isLoading) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -407,7 +443,7 @@ export function OrderDetailBody({
    *    照着磅单上的 `settled_at` + `payment_status` 仍然判"还欠钱"，不按结算单本体拦一下，
    *    就会留一颗点开只弹"已撤销，不能再收钱"的死按钮在屏幕上。
    */
-  const showPayButton = !!settlement && !settlement.agency_method_code && settlement.status !== "revoked" && awaitingPayment(order) && payLeftFen > 0;
+  const showPayButton = !!settlement && settlement.status !== "revoked" && awaitingPayment(order) && payLeftFen > 0;
   /**
    * 点「付款」：先过 `creditPayGate`（与磅房工作台第③刷命中挂账单、结算台账点开那张单
    * 登记付款同一份判定与话术），
@@ -489,12 +525,16 @@ export function OrderDetailBody({
   const reprintWeighOrder = () => {
     if (!station) return;
     void (async () => {
-      const dict = await queryClient.ensureQueryData(customFieldsQueryOptions("party"));
+      // 合并农户 + 磅单两份字典：cf: 取值按字段 entity 分路（老模板绑的农户字段仍取档案值，一字不变）
+      const [partyDict, orderDict] = await Promise.all([
+        queryClient.ensureQueryData(customFieldsQueryOptions("party")),
+        queryClient.ensureQueryData(customFieldsQueryOptions("weigh_order")),
+      ]);
       printReceipt({
         scenario: "weigh_order",
         docNo: order.order_no,
         isReprint: weighPrinted > 0,
-        context: { station, names, order, qc, party: partyDetail ?? null, customFields: dict, printNumber: weighPrinted + 1 },
+        context: { station, names, order, qc, party: partyDetail ?? null, customFields: [...partyDict, ...orderDict], printNumber: weighPrinted + 1 },
       });
     })();
   };
@@ -806,11 +846,62 @@ export function OrderDetailBody({
                     { label: "磅员", value: names(order.weigher_id) },
                     { label: "化验员", value: names(order.inspector_id) },
                     { label: "保管员", value: names(order.keeper_id) },
-                    { label: "备注", value: orDash(order.remark), span: 2 },
-                  ]}
-                />
-              </CardContent>
-            </Card>
+                     { label: "备注", value: orDash(order.remark), span: 2 },
+                   ]}
+                 />
+               </CardContent>
+             </Card>
+
+             {/* 磅单自定义字段（03 §9.31，本轮接通 weigh_order）：只读铺已填值（含停用旧值），有权时进编辑态补改。
+                 作废/拒收的单不再可改（update_meta 过磅与结算期间都放行，作废则是终态）。 */}
+             {(orderEditFields.length > 0 || customRows.length > 0) && (
+               <Card size="sm">
+                 <CardHeader>
+                   <CardTitle className="flex items-center justify-between gap-2 text-sm">
+                     <span>自定义字段</span>
+                     {customEdit == null && orderEditFields.length > 0 && can("order.create") && !["voided", "rejected"].includes(order.status) && (
+                       <Button size="sm" variant="ghost" onClick={() => setCustomEdit(fieldValuesOf(order.custom_fields ?? []))}>
+                         <PencilIcon className="size-3.5" />编辑
+                       </Button>
+                     )}
+                   </CardTitle>
+                 </CardHeader>
+                 <CardContent>
+                   {customEdit == null ? (
+                     customRows.length > 0 ? (
+                       <InfoGrid
+                         cols={2}
+                         items={customRows.map((r) => ({ label: r.field.label, value: orDash(r.text), span: r.field.data_type === "textarea" ? 2 : 1 }))}
+                       />
+                     ) : (
+                       <p className="text-xs text-muted-foreground">这张单还没有填任何自定义字段。</p>
+                     )
+                   ) : (
+                     <div className="flex flex-col gap-2">
+                       <div className="grid grid-cols-2 gap-3">
+                         <CustomFieldBlock fields={orderEditFields} values={customEdit} onChange={setCustomEdit} title=" " />
+                       </div>
+                       {customMissing.length > 0 && (
+                         <p className="text-xs text-destructive">必填未填：{customMissing.map((f) => f.label).join("、")}</p>
+                       )}
+                       <div className="flex gap-2">
+                         <Button
+                           size="sm"
+                           disabled={customMissing.length > 0 || customMut.isPending}
+                           onClick={() => customMut.mutate(submitFieldValues(orderEditFields, customEdit))}
+                         >
+                           保存
+                         </Button>
+                         <Button size="sm" variant="ghost" onClick={() => setCustomEdit(null)}>
+                           取消
+                         </Button>
+                       </div>
+                     </div>
+                   )}
+                 </CardContent>
+               </Card>
+             )}
+
 
             <Card size="sm">
               <CardHeader>
@@ -927,7 +1018,7 @@ export function OrderDetailBody({
                           value: order.price_list_id != null ? `价目表 #${order.price_list_id}` : "手工定价",
                         },
                         { label: "结算重量", value: <span className="tnum">{weight(order.settlement_weight_01kg)}</span> },
-                        { label: "付款方式", value: methodLabel(settlement?.agency_method_code ?? order.payment_method) },
+                        { label: "付款方式", value: methodLabel(order.payment_method ?? settlement?.agency_method_code) },
                       ]}
                     />
                     <div className="flex flex-col gap-1.5 border-t pt-3">
@@ -951,8 +1042,8 @@ export function OrderDetailBody({
                         >
                           {settlement.settle_no}
                         </QuickDetailLink>
-                        {settlement.agency_method_code ?
-                          <ToneBadge tone="info">{settlement.payment_status === "paid" ? "已代付" : "代收付"} · {settlement.payee_name}</ToneBadge>
+                        {toOrg(settlement) ?
+                          <ToneBadge tone="info">{settlement.payment_status === "paid" ? "已付组织" : "组织代发"} · {settlement.payee_name}</ToneBadge>
                           : <PaymentStatusBadge status={settlement.payment_status} />}
                         {/* 本单作废时结算单被同事务撤销（02 §F2.3）：这一行必须跟着改口，
                             否则磅员看见的还是"所属结算单 JS…／未付清"，钱到底还催不催没人说得清 */}

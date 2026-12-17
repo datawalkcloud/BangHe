@@ -97,12 +97,22 @@ const vtNote = seedField({ label: "产地证明", entity: "grain_variety", scope
 // 品种的「不限范围」那条：与农户同一条判据，接第二个对象时最容易只测半边
 const vtAny = seedField({ label: "质检备注(不限分类)", entity: "grain_variety", scope: "", sort_order: 999, scope_values: [] });
 
+// 磅单对象（本轮接通 weigh_order）：本轮无子集维，新建一律 scope_values=[]（不限）
+const woTeam = seedField({ label: "收购班组", entity: "weigh_order", scope: "", sort_order: 5, scope_values: [] });
+const woRetired = seedField({ label: "旧版磅号", entity: "weigh_order", scope: "", sort_order: 6, scope_values: [], is_active: 0 });
+
 ok("可见集按 sort_order 排、不按 id", visibleFieldsFor("party", "farmer").map((f) => f.id).join() === [org.id, area.id, anyScope.id].join(), visibleFieldsFor("party", "farmer").map((f) => f.id));
 ok("停用的字段不进可见集", !visibleFieldsFor("party", "farmer").some((f) => f.id === retired.id));
 ok("别的范围的字段不进可见集", !visibleFieldsFor("party", "farmer").some((f) => f.id === corp.id));
 ok("别的对象的字段绝不串进来（泛化后最容易出的错）", !visibleFieldsFor("party", "farmer").some((f) => f.id === vtNote.id), visibleFieldsFor("party", "farmer").map((f) => f.label));
 ok("品种那边只看得到自己的字段", visibleFieldsFor("grain_variety", "主粮").map((f) => f.id).join() === [vtNote.id, vtAny.id].join(), visibleFieldsFor("grain_variety", "主粮").map((f) => f.id));
 ok("品种换个分类就看不到限定了的字段", !visibleFieldsFor("grain_variety", "杂粮").some((f) => f.id === vtNote.id));
+ok("磅单只看得到自己的启用字段（停用那根不进可见集）", visibleFieldsFor("weigh_order", null).map((f) => f.id).join() === String(woTeam.id), visibleFieldsFor("weigh_order", null).map((f) => f.id));
+ok("磅单字段绝不串进农户/品种可见集", !visibleFieldsFor("party", "farmer").some((f) => f.id === woTeam.id) && !visibleFieldsFor("grain_variety", "主粮").some((f) => f.id === woTeam.id));
+ok("磅单值按对象坐标归堆：读农户读不到磅单那条", (() => {
+  submit("weigh_order", 9009, null, cf(woTeam.id, "白班"));
+  return valuesOfEntity("weigh_order", 9009).length === 1 && valuesOfEntity("party", 9009).length === 0;
+})(), valuesOfEntity("weigh_order", 9009));
 ok("mock 与 lib 那份是同一判据（同输入同输出）", visibleFieldsFor("party", "farmer").map((f) => f.id).join() === visibleCustomFields(customFields, "party", "farmer").map((f) => f.id).join());
 // scope=null 是「这个对象没有子集维度」的情形（如仓房只有仓房本身）：此时只看启用，
 // 不该因为没传范围就一条都不给——那会让接了无子集维度的对象发现字段永远出不来。

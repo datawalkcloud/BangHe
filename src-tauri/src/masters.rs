@@ -2147,6 +2147,7 @@ pub struct CustomFieldEntity {
 pub const CUSTOM_FIELD_ENTITIES: &[CustomFieldEntity] = &[
     CustomFieldEntity { code: "party", label: "农户单位", scope_hint: "出现在哪些身份的档案上", enabled: true },
     CustomFieldEntity { code: "grain_variety", label: "品种", scope_hint: "出现在哪些品种分类上", enabled: true },
+    CustomFieldEntity { code: "weigh_order", label: "磅单", scope_hint: "出现在哪些磅单上（本轮不限子集）", enabled: true },
 ];
 
 pub fn custom_field_entity(code: &str) -> Option<&'static CustomFieldEntity> {
@@ -2513,14 +2514,16 @@ pub fn custom_field_values(conn: &Connection, entity: &str, entity_id: i64) -> R
 pub fn list_custom_field_value_rows(conn: &Connection, entity: &str) -> Result<Vec<CustomFieldValueRow>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT v.entity, v.entity_id, v.field_id, v.value_text
-               FROM custom_field_value v
-               LEFT JOIN party p ON v.entity = 'party' AND p.id = v.entity_id
-               LEFT JOIN grain_variety g ON v.entity = 'grain_variety' AND g.id = v.entity_id
-              WHERE v.entity = ?1
-                AND ((v.entity = 'party' AND p.deleted_at IS NULL)
-                  OR (v.entity = 'grain_variety' AND g.deleted_at IS NULL))
-              ORDER BY v.entity_id, v.field_id",
+             "SELECT v.entity, v.entity_id, v.field_id, v.value_text
+                FROM custom_field_value v
+                LEFT JOIN party p ON v.entity = 'party' AND p.id = v.entity_id
+                LEFT JOIN grain_variety g ON v.entity = 'grain_variety' AND g.id = v.entity_id
+                LEFT JOIN weigh_order w ON v.entity = 'weigh_order' AND w.id = v.entity_id
+               WHERE v.entity = ?1
+                 AND ((v.entity = 'party' AND p.deleted_at IS NULL)
+                   OR (v.entity = 'grain_variety' AND g.deleted_at IS NULL)
+                   OR (v.entity = 'weigh_order' AND w.id IS NOT NULL))
+               ORDER BY v.entity_id, v.field_id",
         )
         .map_err(|e| format!("读取字段值失败：{e}"))?;
     let rows = stmt

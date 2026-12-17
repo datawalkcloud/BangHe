@@ -12,6 +12,7 @@ pub mod codes;
 pub mod dashboard;
 pub mod db;
 pub mod devices;
+pub mod disbursement;
 pub mod domain;
 pub mod ime;
 pub mod ledger;
@@ -251,9 +252,10 @@ pub fn run() {
             settlements::settlement_get,
             settlements::settlement_pending,
             settlements::settlement_credits,
-            settlements::payment_add,
+            settlements::payment_add_targeted,
             settlements::settlement_assign_agency,
             settlements::payment_batch_add,
+            settlements::org_payment_add,
             payment_methods::payment_method_list,
             payment_methods::payment_method_save,
             payment_methods::payment_method_set_active,
@@ -303,6 +305,25 @@ pub fn run() {
             devices::device_delete,
             payments::payment_list,
             payments::payment_method_dist,
+            disbursement::disbursement_org_list,
+            disbursement::disbursement_org_get,
+            disbursement::disbursement_org_regions,
+            disbursement::disbursement_org_options,
+            disbursement::disbursement_org_contracts,
+            disbursement::disbursement_org_pending,
+            disbursement::disbursement_org_batches,
+            disbursement::disbursement_breakdown,
+            disbursement::party_contract_list,
+            disbursement::party_effective_contract,
+            disbursement::contract_reconcile_pending,
+            disbursement::contract_review_unbacked,
+            disbursement::disbursement_org_enable,
+            disbursement::disbursement_org_update,
+            disbursement::disbursement_org_status,
+            disbursement::contract_save,
+            disbursement::contract_terminate,
+            disbursement::contract_reconcile_confirm,
+            disbursement::settlement_designate,
             search::search_global,
             scale::scale_start,
             scale::scale_stop,

@@ -1,4 +1,4 @@
-//! 流转卡命令层行为守卫（docs/design/06 篇；§9.26 `card`）
+﻿//! 流转卡命令层行为守卫（docs/design/06 篇；§9.26 `card`）
 //!
 //! 内存库 + 真实迁移（种子含 station 01、admin(id=1,站长)、四个默认品种）。测的都是
 //! "接了真卡才暴露得出"的正确性：发卡五道闸门逐条、只读定位、终态自动回收、
@@ -53,7 +53,7 @@ fn new_order(conn: &Connection, party_id: i64, no_hint: &str) -> (i64, String) {
         &actor(2, "weigher"),
         CreateOrderInput {
             party_id, variety_id: Some(first_variety_id(conn)), vehicle_no: Some(no_hint.into()),
-            warehouse_id: None, slot_id: None, remark: None, card_no: None, allow_no_card: false, registered_by: None, weight_source: "scale".into(),
+            warehouse_id: None, slot_id: None, remark: None, card_no: None, allow_no_card: false, registered_by: None, weight_source: "scale".into(), custom_values: None,
         },
     )
     .expect("制单应成功");

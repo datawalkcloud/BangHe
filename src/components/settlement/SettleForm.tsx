@@ -26,7 +26,7 @@
  * 否则化验员录一遍、出纳再录一遍，事后谁也说不清哪份算数。
  */
 import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleCheckIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
@@ -100,9 +100,15 @@ export function SettleForm({
   const { data: allVarieties = [] } = useVarieties();
 
   /** 本单是否归入代收付（农户档案挂了默认代收方式 → 磅单带出代收主体名） */
-  const defaultPayee = order.agency_payee_name;
+  const { data: contracts } = useQuery({
+    queryKey: ["party-contracts", order.party_id],
+    queryFn: () => api.partyContracts(order.party_id),
+  });
+  const agreement = contracts?.find((c) => c.status === "active" && c.effective_date <= order.business_date
+    && (!c.expiry_date || c.expiry_date >= order.business_date));
+  const defaultPayee = agreement?.org_name;
   const { data: methods = [] } = usePaymentMethods();
-  const startUnpaid = !!defaultPayee || (defaultUnpaid && allowCredit);
+  const startUnpaid = !!order.agency_payee_name || !!defaultPayee || (defaultUnpaid && allowCredit);
   /**
    * 能不能把这张单结掉。`settle.create`（出纳/站长）含当场付款；`settle.credit` 是磅员那条
    * ——**只能挂账、不动现金**，下面"当场已付"那一支仍然要 `pay.record`。磅员这条权只在
@@ -120,11 +126,25 @@ export function SettleForm({
   /**
    * 支付方式**刻意不预选**（空串＝还没选）。原来默认停在「现金」上，等于替出纳认了一笔
    * 付款渠道：十单里有九单照默认走，月底的付款方式分布就成了"现金"，那个统计再没人敢信。
-   * 未勾当场已付时可留空挂账，也可以选择本单全额代收。
+   * 未勾当场已付时可留空挂账，收款方由本单单独选择。
    */
   const [method, setMethod] = useState<PaymentMethod | "">("");
-  const selectedMethod = methods.find((o) => o.code === method);
-  const agencyPayee = defaultPayee || (selectedMethod?.kind === "agency" ? selectedMethod.through_party_name : undefined);
+  const selectedMethod = methods.find((o) => o.code === method && o.kind === "direct");
+  /**
+   * 本单粮款付给谁（03 §9.16 的 `payee_choice`）。有有效签约时才给这一排选择：
+   *  - `org` 由该组织代发 → 只进待付清单、不记支出，也不能当场收钱；
+   *  - `self` 付给本人 → 只影响本单，**不解除签约**（§业务规则 2）；
+   *  - `unset` 付款时再定 → 挂账时再确认收款方。
+   * 没有推荐（未签约）时不显示这一排，行为与从前一字不差。
+   *
+   * **默认落「付款时再定」，不是「代发」**：签约只让这一排出现，不代表每张磅单都自动走代发
+   * （规划文档业务规则 1「签约 ≠ 代发」）。要代发由操作员在本单上明确点「由××代发」。
+   * 挂账仍默认起步（`startUnpaid`），好让代发的钱之后按组织汇总——但起步不等于已指定收款方。
+   */
+  const [payeeChoice, setPayeeChoice] = useState<"org" | "self" | "unset">("unset");
+  const [chosenOrgId, setChosenOrgId] = useState<number | null>(null);
+  const orgChosen = payeeChoice === "org";
+  const agencyPayee = orgChosen ? defaultPayee : undefined;
   const [directNow, setPayNow] = useState(!startUnpaid);
   const payNow = !agencyPayee && directNow;
   const [overrideReason, setOverrideReason] = useState("");
@@ -162,6 +182,7 @@ export function SettleForm({
     setPayNow(!startUnpaid);
     // 支付方式同样不跨单带过去：上一单怎么付是上一单的事，留着等于又替下一单认了一遍
     setMethod("");
+    setPayeeChoice("unset");
     // 换单必清实付金额：留着上一单填的数额，下一单会莫名其妙挂一笔账
     setPaidFen(null);
     // qc 与 prices 在同一张单的生命周期内基本同步到位，不必列依赖避免反复覆盖输入
@@ -206,7 +227,9 @@ export function SettleForm({
         pay_now: payNow,
         // 关着挂账时永远传 null（＝全额付清），与"部分付款"入口露不露出来是同一个开关
         paid_amount_fen: payNow && allowCredit ? payAmountFen : null,
-        payment_method: defaultPayee ? "" : method,
+        payment_method: payNow ? method : "",
+        payee_choice: orgChosen ? "org" : payNow || payeeChoice === "self" ? "self" : "unset",
+        expected_org_party_id: orgChosen ? chosenOrgId : null,
         settler_id: actorId(),
         price_list_id: matchesList && listed ? listed.id : null,
         price_override_reason: showReason ? overrideReason.trim() : null,
@@ -223,7 +246,7 @@ export function SettleForm({
       // 以服务端返回的结算单为准——实付与应付差多少，只有落库后的数算数。
       const leftFen = r.settlement.payable_fen - r.settlement.paid_fen;
       announce(
-        r.settlement.agency_method_code && leftFen > 0 ? "结算完成，已列入代收付待归集清单" : leftFen <= 0
+        r.settlement.payee_choice === "org" && leftFen > 0 ? "结算完成，已列入组织待付清单" : leftFen <= 0
           ? "结算完成，款已付清"
           : r.settlement.paid_fen > 0
             ? "结算完成，这一单只付了一部分，剩下的挂账"
@@ -286,7 +309,9 @@ export function SettleForm({
    * `field` 标出这条原因卡在哪个表单项：有归属的错误直接红框+红字标在控件上，不在按钮下方重复。
    */
   const gate: { msg: string; field?: "variety" | "price" | "method" | "payAmount" } | null =
-    order.variety_id == null
+    orgChosen && (!chosenOrgId || chosenOrgId !== agreement?.org_party_id)
+      ? { msg: "签约组织已变更，请重新选择本单收款方" }
+      : order.variety_id == null
       ? { msg: "还没定收购品种，请先在上方「收购品种」选定", field: "variety" }
       : order.net_weight_01kg == null
         ? { msg: "本单净重未确定，还不能结算" }
@@ -498,17 +523,54 @@ export function SettleForm({
       </div>
 
       <div className="flex flex-col gap-1">
-        {!defaultPayee && <div className="flex flex-col gap-2">
+        {defaultPayee && (
+          <div className="mb-1 flex flex-col gap-1">
+            <span className="text-xs text-muted-foreground">本单粮款付给</span>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                ([
+                  { v: "org", label: `由${defaultPayee}代发`, need: can("disburse.designate") },
+                  { v: "self", label: "付给本人", need: true },
+                  { v: "unset", label: "付款时再定", need: true },
+                ] as const)
+                  .filter((o) => o.need)
+              ).map((o) => (
+                <Button
+                  key={o.v}
+                  type="button"
+                  size="xs"
+                  variant={payeeChoice === o.v ? "default" : "outline"}
+                  disabled={settle.isPending}
+                  onClick={() => {
+                    setPayeeChoice(o.v);
+                    setChosenOrgId(o.v === "org" ? agreement?.org_party_id ?? null : null);
+                    setMethod("");
+                    // 选本人时把"当场已付"打开（有权收钱的岗位才打开）；选组织/待确认一律走挂账
+                    setPayNow(o.v === "self" && can("pay.record"));
+                  }}
+                >
+                  {o.label}
+                </Button>
+              ))}
+            </div>
+            {payeeChoice !== "org" && (
+              <p className="text-[11px] text-muted-foreground">
+                {payeeChoice === "self" ? "本单付给本人，不解除该户的代发协议。" : "挂账后进入待确认，登记付款时再选收款方。"}
+              </p>
+            )}
+          </div>
+        )}
+        {!agencyPayee && <div className="flex flex-col gap-2">
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            支付方式
+            支付渠道
             <PaymentMethodCascader
               rows={methods}
-              allowAgency={can("pay.record")}
+              allowAgency={false}
               value={method}
               onChange={(v) => {
-                const chosen = methods.find((o) => o.code === v);
                 setMethod(v);
-                setPayNow(v ? chosen?.kind !== "agency" : !startUnpaid);
+                setPayNow(v ? true : !startUnpaid);
+                if (v) setPayeeChoice("self");
                 setPaidFen(null);
               }}
               disabled={!can("pay.record") || settle.isPending}
@@ -519,6 +581,7 @@ export function SettleForm({
           <Label className="flex w-fit items-center gap-1 text-xs">
             <Checkbox checked={payNow} onCheckedChange={(v) => {
               setPayNow(v === true);
+              if (v === true) setPayeeChoice("self");
               if (!v) setMethod("");
             }} disabled={!allowCredit || !!agencyPayee || !can("pay.record")} />
             当场已付
@@ -526,8 +589,8 @@ export function SettleForm({
           {/* 「售粮人已签字」勾选暂不展示——签字流程当前不走系统 */}
         </div>}
         {agencyPayee && <div className="rounded-md bg-primary/10 p-3 text-sm">
-          <b>代收付 · {agencyPayee}</b>
-          <p className="mt-1 text-xs">本单全额归入该单位的待付清单，由出纳统一汇款。</p>
+          <b>代发粮款 · {agencyPayee}</b>
+          <p className="mt-1 text-xs">本单先进该组织的待付清单，<b>不记支出</b>；由出纳在「付款挂账 › 按组织」汇总汇款并出分户清单。</p>
         </div>}
         {/* 支付方式是 `Choose`（原生 select），没有 MoneyField 那样的 `hint` 位，卡点就挨着它写一行 */}
         {gate?.field === "method" && <p className="text-xs text-destructive">{gate.msg}</p>}
@@ -564,7 +627,7 @@ export function SettleForm({
           className="h-8 text-xs"
         >
           <CircleCheckIcon />
-          {settle.isPending ? "结算中…" : agencyPayee ? "确认结算并归入代收付（F10）" : submitLabel}
+          {settle.isPending ? "结算中…" : agencyPayee ? "确认结算并指定代发（F10）" : submitLabel}
         </Button>
         {/* 字段级的卡点（品种/单价/实付）已红框+红字长在控件上，这里只说不属于任何一格的原因 */}
         {blocked && gate?.field == null && <p className="text-xs text-warning">{blocked}</p>}

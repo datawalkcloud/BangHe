@@ -56,7 +56,7 @@ export function PayDialog({
 
   return (
     <Dialog open={settleNo != null} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-[420px]">
+      <DialogContent className="max-h-[90vh] max-w-[440px] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">挂账核销 {settleNo ?? ""}</DialogTitle>
         </DialogHeader>
@@ -65,7 +65,7 @@ export function PayDialog({
             <div className="flex flex-col gap-1 border-b pb-1.5 text-xs">
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-muted-foreground">售粮人</span>
-                <span className="truncate">{detail.settlement.payee_name}</span>
+                <span className="truncate">{detail.settlement.party_name}</span>
               </div>
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-muted-foreground">结算于</span>

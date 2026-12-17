@@ -423,6 +423,11 @@ pub struct WeighOrder {
     pub prints: Option<Vec<PrintLog>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeline: Option<Vec<TimelineEvent>>,
+    /// 站长按 §9.31 给「磅单」这个对象加的自定义字段值（含停用旧值）。由 [`crate::masters`] 两张表带出，
+    /// 不在 `ORDER_SELECT` 里——`map_order_row` 一律给空，只有详情（`load_order_full`）与出票现场挂，
+    /// 免得每次内部读单（列表、推进状态机）都白跑一趟值表。与前端 `types.ts::WeighOrder.custom_fields` 逐字一致。
+    #[serde(default)]
+    pub custom_fields: Vec<CustomFieldValue>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -609,6 +614,16 @@ pub struct Settlement {
     pub payee_name: String,
     /// 本单归属的代收方式稳定码（§9.x）；NULL=直付
     pub agency_method_code: Option<String>,
+    /// 收款选择（§9.16，0053）：`unset` 付款时再定 / `self` 付本人 / `org` 由组织代发。
+    /// 与 `agency_method_code` 的区别：这一列是**新口径**的单据归属，旧口径只读兼容。
+    pub payee_choice: String,
+    /// 拟收款方档案 id。`self`＝售粮人本人，`org`＝代发组织，`unset`＝NULL。
+    pub payee_party_id: Option<i64>,
+    /// 拟收款方名称（JOIN 现算，不是快照）——`payee_name` 是结算那一刻写下的快照，
+    /// 两者不一致时说明组织后来改了全称，凭证按快照印、界面按现名对得上人。
+    pub payee_party_name: Option<String>,
+    /// 本单归属依据的签约记录（§9.38）。NULL＝旧数据回填或付款时现指定，属"缺依据"。
+    pub contract_id: Option<i64>,
     pub signed_by_party: i64,
     pub status: String,
     pub settled_at: String,
@@ -660,11 +675,18 @@ pub(crate) const ORDER_SELECT: &str = "SELECT o.id, o.order_no, o.business_date,
          o.weigher_id, o.inspector_id, o.keeper_id, o.remark, o.created_at, o.updated_at,
          o.card_no,
          v.category,
-          CASE WHEN o.settled_at IS NULL THEN
-             (SELECT vp.name FROM payment_method_def m JOIN party vp ON vp.id=m.through_party_id
-                WHERE m.code=p.default_agency_method_code AND m.kind='agency')
-          ELSE (SELECT s.payee_name FROM settlement_order so JOIN settlement s ON s.id=so.settlement_id
-                WHERE so.order_id=o.id AND s.agency_method_code IS NOT NULL AND s.status='normal') END
+           CASE WHEN o.settled_at IS NULL THEN
+              COALESCE(
+                (SELECT op.name FROM party_disbursement_contract c JOIN party op ON op.id = c.org_party_id
+                   WHERE c.farmer_party_id = o.party_id AND c.status = 'active'
+                     AND c.effective_date <= o.business_date
+                     AND (c.expiry_date IS NULL OR c.expiry_date >= o.business_date)
+                   ORDER BY c.effective_date DESC, c.id DESC LIMIT 1),
+                (SELECT vp.name FROM payment_method_def m JOIN party vp ON vp.id = m.through_party_id
+                   WHERE m.code = p.default_agency_method_code AND m.kind = 'agency')
+              )
+            ELSE (SELECT s.payee_name FROM settlement_order so JOIN settlement s ON s.id = so.settlement_id
+                  WHERE so.order_id = o.id AND (s.agency_method_code IS NOT NULL OR s.payee_choice = 'org') AND s.status = 'normal') END
   FROM weigh_order o
   JOIN party p ON p.id = o.party_id
   LEFT JOIN grain_variety v ON v.id = o.variety_id
@@ -741,6 +763,8 @@ pub(crate) fn map_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WeighOrde
         photos: None,
         prints: None,
         timeline: None,
+        // 内部读单（列表、推进状态机）不带值表：需要展示/印值的入口显式挂载（见 load_order_full）
+        custom_fields: Vec::new(),
     })
 }
 
@@ -926,15 +950,16 @@ fn load_settlement_of(conn: &Connection, order_id: i64) -> Result<Option<Settlem
 }
 
 pub(crate) fn load_settlement_by_id(conn: &Connection, id: i64) -> Result<Option<Settlement>, String> {
-    type SettleHead = (i64, String, i64, String, String, String, String, i64, i64, i64, i64, i64, i64, i64, i64, i64, String, Option<String>, String, i64, String, String, i64, Option<String>, Option<String>);
+    type SettleHead = (i64, String, i64, String, String, String, String, i64, i64, i64, i64, i64, i64, i64, i64, i64, String, Option<String>, String, i64, String, String, i64, Option<String>, Option<String>, String, Option<i64>, Option<String>, Option<i64>);
     let head: Option<SettleHead> = conn
         .query_row(
             "SELECT s.id, s.settle_no, s.party_id, p.name, s.business_date, s.period_from, s.period_to,
                     s.order_count, s.total_net_01kg, s.total_deduct_01kg, s.total_settle_01kg,
                     s.total_goods_fen, s.total_deduction_fen, s.total_advance_fen,
                     s.payable_fen, s.paid_fen, s.payment_status, s.main_method,
-                    COALESCE(s.payee_name, p.name), s.signed_by_party, s.status, s.settled_at, s.settler_id, s.remark, s.agency_method_code
-             FROM settlement s JOIN party p ON p.id = s.party_id WHERE s.id = ?1",
+                    COALESCE(s.payee_name, p.name), s.signed_by_party, s.status, s.settled_at, s.settler_id, s.remark, s.agency_method_code,
+                    s.payee_choice, s.payee_party_id, pp.name, s.contract_id
+             FROM settlement s JOIN party p ON p.id = s.party_id LEFT JOIN party pp ON pp.id = s.payee_party_id WHERE s.id = ?1",
             params![id],
             |r| {
                 Ok((
@@ -943,6 +968,7 @@ pub(crate) fn load_settlement_by_id(conn: &Connection, id: i64) -> Result<Option
                     r.get(11)?, r.get(12)?, r.get(13)?,
                     r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?,
                     r.get(18)?, r.get(19)?, r.get(20)?, r.get(21)?, r.get(22)?, r.get(23)?, r.get(24)?,
+                    r.get(25)?, r.get(26)?, r.get(27)?, r.get(28)?,
                 ))
             },
         )
@@ -991,6 +1017,10 @@ pub(crate) fn load_settlement_by_id(conn: &Connection, id: i64) -> Result<Option
         main_method: head.17,
         payee_name: head.18,
         agency_method_code: head.24,
+        payee_choice: head.25,
+        payee_party_id: head.26,
+        payee_party_name: head.27,
+        contract_id: head.28,
         signed_by_party: head.19,
         status: head.20,
         settled_at: head.21,
@@ -1157,6 +1187,8 @@ pub fn load_order_full(conn: &Connection, by_no: &str) -> Result<Option<WeighOrd
     o.timeline = Some(build_timeline(conn, &o, &records, qc.as_ref(), settlement.as_ref()));
     o.prints = Some(load_prints_of(conn, &["weigh_order"], &o.order_no)?);
     o.records = Some(records);
+    // 详情/出票要展示与印磅单自身字段：这里挂值表（列表入口不带，见 map_order_row 那句注释）
+    o.custom_fields = crate::masters::custom_field_values(conn, "weigh_order", o.id)?;
     Ok(Some(o))
 }
 
@@ -1528,6 +1560,29 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
             if input.status.as_deref() == Some("disabled") || ptype.as_ref().is_some_and(|t| t != &original_type) {
                 check_agency_links(conn, id)?;
             }
+            // P0-06：代发组织的**收款账户**（卡号/户名/开户行）改动只许站长。磅员/登记员在窗口上编辑
+            // 组织档案（改电话、备注等）不该能把村里的收款卡换成别的，否则后续转账按改后卡号出款。
+            // 只在账户字段**实际发生变化**时收紧，普通档案编辑照常放行。
+            {
+                let is_disb_org: bool = conn
+                    .query_row("SELECT EXISTS(SELECT 1 FROM disbursement_org WHERE party_id = ?1)", params![id], |r| r.get(0))
+                    .map_err(|e| format!("检查代发资格失败：{e}"))?;
+                if is_disb_org && actor.role != "station_master" {
+                    let cur: (Option<String>, Option<String>, Option<String>) = conn
+                        .query_row("SELECT bank_account_enc, bank_name, bank_account_name FROM party WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                        .unwrap_or((None, None, None));
+                    let changed_acct = match input.bank_account.as_deref().map(str::trim) {
+                        None => false,
+                        Some("") => cur.0.is_some(),
+                        Some(v) => cur.0.as_deref() != Some(v),
+                    };
+                    let changed_bank = input.bank_name.as_deref().map(str::trim).is_some_and(|v| cur.1.as_deref().unwrap_or("") != v);
+                    let changed_holder = input.bank_account_name.as_deref().map(str::trim).is_some_and(|v| cur.2.as_deref().unwrap_or("") != v);
+                    if changed_acct || changed_bank || changed_holder {
+                        return Err("代发组织的收款账户（卡号/户名/开户行）只能由站长修改".into());
+                    }
+                }
+            }
             if let Some(fp) = &fp {
                 let taken: Option<String> = conn
                     .query_row(
@@ -1812,7 +1867,11 @@ pub fn delete_party(conn: &Connection, actor: &AuthProfile, input: PartyDeleteIn
     let in_order = refs("SELECT COUNT(*) FROM weigh_order WHERE party_id = ?1")?;
     let in_outbound = refs("SELECT COUNT(*) FROM outbound_order WHERE party_id = ?1")?;
     let in_settle = refs("SELECT COUNT(*) FROM settlement WHERE party_id = ?1")?;
-    if in_order > 0 || in_outbound > 0 || in_settle > 0 {
+    // P0-05 复审：档案不仅可能作为**售粮人**被引用，还可能作为**代发收款主体**（settlement.payee_party_id /
+    // payment_record.payee_party_id）被引用。只算 party_id 会让「欠着代发粮款的组织」被删除（audit_06）。
+    let as_payee_settle = refs("SELECT COUNT(*) FROM settlement WHERE payee_party_id = ?1 AND status = 'normal' AND payment_status <> 'paid'")?;
+    let as_payee_paid = refs("SELECT COUNT(*) FROM payment_record WHERE payee_party_id = ?1 AND reversed = 0")?;
+    if in_order > 0 || in_outbound > 0 || in_settle > 0 || as_payee_settle > 0 || as_payee_paid > 0 {
         let mut parts: Vec<String> = Vec::new();
         if in_order > 0 {
             parts.push(format!("磅单 {in_order} 条"));
@@ -1822,6 +1881,12 @@ pub fn delete_party(conn: &Connection, actor: &AuthProfile, input: PartyDeleteIn
         }
         if in_settle > 0 {
             parts.push(format!("结算单 {in_settle} 条"));
+        }
+        if as_payee_settle > 0 {
+            parts.push(format!("未清代发收款 {as_payee_settle} 张"));
+        }
+        if as_payee_paid > 0 {
+            parts.push(format!("代发付款流水 {as_payee_paid} 条"));
         }
         let reason = format!("仍被{}引用，已拒绝删除", parts.join("、"));
         audit(conn, actor, "party.delete", "party", &party.code, Some(&reason), None);
@@ -2240,6 +2305,11 @@ pub struct CreateOrderInput {
     #[allow(dead_code)]
     pub registered_by: Option<i64>,
     pub weight_source: String,
+    /// 磅单自定义字段值（03 §9.32）。**`None`＝这次不碰值表**（与 `PartySaveInput::custom_values` 同口径，
+    /// 免得只改车牌那类调用误清空整屏字段）；`Some(list)`＝按可见集写入，在场且空串＝清空那一格。
+    /// 与制单同在 `order_create` 的 `write_tx` 事务里：必填缺失或形状不过，号与单一起回滚。
+    #[serde(default)]
+    pub custom_values: Option<Vec<CustomFieldValue>>,
 }
 
 /// 本站制单是否必须先刷到流转卡（06 §4.0）。`card_flow_mode=off` 的站点压根不用卡，
@@ -2356,14 +2426,18 @@ pub fn create_order(conn: &Connection, actor: &AuthProfile, input: CreateOrderIn
     // 该品种在价目表里没有现行价时**不拦制单**：价是后头补得上的，号取不出来才是真卡住现场。
     let business_date = today();
     let listed = lookup_price(conn, variety_id, None, &business_date)?;
+    // 制单时把这户**当下生效**的代发组织快照进磅单（0054）：它是结算框推荐的收款组织，也是「制单→结算」
+    // 期间换签漂移的对照基准——结算选「由该组织代发」却没带前端核对值时，以此判定，防止拿结算当下的新协议静默改判。
+    let rec_org = crate::disbursement::effective_contract(conn, input.party_id, &business_date)?
+        .map(|c| c.org_party_id);
     conn.execute(
         "INSERT INTO weigh_order (
             order_no, station_id, business_date, status, party_id, variety_id,
             warehouse_id, slot_id, vehicle_no, driver_name, remark,
             weight_source, registered_by, registered_at, created_at, created_by,
-            price_fen_per_ton, price_list_id)
+            price_fen_per_ton, price_list_id, recommended_org_party_id)
          VALUES (?1, (SELECT id FROM station WHERE is_active = 1 ORDER BY id LIMIT 1), ?2, 'registered',
-            ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?11, ?13, ?14)",
+            ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?11, ?13, ?14, ?15)",
         params![
             order_no, business_date, input.party_id, variety_id,
             dest.warehouse_id, dest.slot_id,
@@ -2372,11 +2446,18 @@ pub fn create_order(conn: &Connection, actor: &AuthProfile, input: CreateOrderIn
             input.remark.as_deref().map(str::trim).filter(|s| !s.is_empty()),
             input.weight_source, actor.id, now,
             listed.map(|(_, p)| p), listed.map(|(id, _)| id),
+            rec_org,
         ],
     )
     .map_err(|e| format!("制单失败：{e}"))?;
     // 必须紧跟 INSERT：下面的 audit 自己插一行，last_insert_rowid() 就被改写走了
     let order_id = conn.last_insert_rowid();
+    // 磅单自定义字段随制单同事务落库（§9.32）：`None`＝这次没带字段、不碰值表；`Some` 才写，
+    // 必填缺失或形状不过 → 整笔回滚，不留"号取了、单建了、那格空着"。
+    // scope 传空串＝磅单本轮无子集维度，全部启用字段可见（custom_field_applies 对空 scope_values 恒真）。
+    if let Some(cv) = &input.custom_values {
+        crate::masters::apply_custom_field_values(conn, "weigh_order", order_id, "", cv)?;
+    }
     let price_note = match listed {
         Some((_, p)) => format!(" · 挂牌价 {}", price_label(p)),
         None => " · 品种无现行价目，待定价".to_string(),
@@ -2900,6 +2981,15 @@ pub struct SettleInput {
     /// 与化验定级不同时写进审计备注——"这一车按几等结的钱"必须事后能查。
     #[serde(default)]
     pub grade: Option<String>,
+    /// 本单的收款选择（03 §9.16，0053）：`self` 付给本人 / `org` 由签约组织代发 /
+    /// `unset` 付款时再定。`None`＝没选，由服务端按「有效签约 → 旧默认代收 → 待确认」推荐
+    /// （判据只此一处，见 `disbursement::plan_settlement_payee`）。
+    #[serde(default)]
+    pub payee_choice: Option<String>,
+    /// P0-05 过期表单护栏：结算框**加载时**显示的那家代发组织 id。写事务里若已换签到别家，
+    /// 整笔退回让人重新确认，绝不静默把「看到的甲村」记成「当前的乙村」。缺省＝不校验。
+    #[serde(default)]
+    pub expected_org_party_id: Option<i64>,
 }
 
 /// 付款方式值域校验：跟着注册表 `payment_method_def` 走（不再是硬编码枚举）。
@@ -2966,19 +3056,19 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
     // 化验定级后价本该跟着等级走——出纳在结算框把等级一改、价自动跟到等级价，那是正常流程
     // 而不是改价；拿磅单价当锚会让每一次定级都逼人写一句事由。真正的改价只有一种：
     // 人写了一个价目表上没有的数。判据与前端 `SettleForm` 的 `matchesList` 同一套。
-    type SettleTarget = (i64, String, i64, String, String, Option<i64>, Option<i64>, Option<i64>, String, i64, Option<String>, Option<i64>, Option<i64>);
+    type SettleTarget = (i64, String, i64, String, String, Option<i64>, Option<i64>, Option<i64>, String, i64, Option<String>, Option<i64>, Option<i64>, Option<i64>);
     let head: Option<SettleTarget> = conn
         .query_row(
             "SELECT o.id, o.order_no, o.party_id, p.name, o.business_date, o.net_weight_01kg, o.gross_weight_01kg, o.tare_weight_01kg, o.status,
                     COALESCE((SELECT COUNT(*) FROM settlement_order WHERE order_id = o.id), 0), o.grade, o.variety_id,
-                    o.price_list_id
+                    o.price_list_id, o.recommended_org_party_id
              FROM weigh_order o JOIN party p ON p.id = o.party_id WHERE o.order_no = ?1",
             params![input.order_no],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?)),
         )
         .optional()
         .map_err(|e| format!("读取磅单失败：{e}"))?;
-    let Some((order_id, order_no, party_id, party_name, business_date, net, gross, tare, status, settled_cnt, old_grade, old_variety, booked_list_id)) = head else {
+    let Some((order_id, order_no, party_id, party_name, business_date, net, gross, tare, status, settled_cnt, old_grade, old_variety, booked_list_id, recommended_org)) = head else {
         return Ok(None);
     };
     if settled_cnt > 0 {
@@ -3044,22 +3134,77 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
 
     // 当场实付：不带 `paid_amount_fen` 的老 payload ＝按应付全额付清，行为一字不变；
     // 填小了即部分付款，差额留在结算单上进挂账台账。零元单（扣款把货款抵完）没钱可付，当场即清。
-    let mut agency: Option<String> = conn.query_row(
+    // 旧版挂账也会传 cash 等直付码；非直付码即"这一单当场选了某条代收方式"。
+    let chosen = input.payment_method.trim();
+    let chosen_is_direct = chosen.is_empty() || method_channel_ok(conn, chosen)?;
+    let party_default_agency: Option<String> = conn.query_row(
         "SELECT default_agency_method_code FROM party WHERE id=?1", [party_id], |r| r.get(0),
     ).map_err(|e| e.to_string())?;
-    // 旧版挂账也会传 cash 等直付码。只有明确选择代收才改变本单归属，不改农户档案。
-    let chosen = input.payment_method.trim();
-    if !input.pay_now && !chosen.is_empty() && !method_channel_ok(conn, chosen)? {
+    if !input.pay_now && !chosen_is_direct {
         if !SETTLE_ROLES.contains(&actor.role.as_str()) {
             return Err("指定代收方式需要出纳或站长权限".into());
         }
-        if agency.as_deref().is_some_and(|default| default != chosen) {
+        if party_default_agency.is_some_and(|default| default != chosen) {
             return Err("农户已有指定代收方式，请刷新磅单后确认".into());
         }
-        agency = Some(chosen.to_owned());
     }
-    if agency.is_some() && input.pay_now { return Err("代收结算不能当场付款，请到「付款挂账」按支付方式筛选后登记付款".into()); }
-    let payee = agency.as_deref().map(|code| agency_payee(conn, code)).transpose()?;
+    // 收款归属（0053 / §9.37–§9.38）：一份判定，结算/付款/核对共用（`disbursement::plan_settlement_payee`）。
+    // 归属只由这一份方案回答，`party_default_agency` 里那个档案默认值不再自己决定去向——
+    // 否则「已签约的户」会同时被旧代收码和新协议各指一处（规划文档 §存量升级 禁止两套配置同时决定）。
+    let plan = crate::disbursement::plan_settlement_payee(
+        conn,
+        party_id,
+        &party_name,
+        &business_date,
+        input.pay_now,
+        if !input.pay_now && !chosen_is_direct { Some(chosen) } else { None },
+        input.payee_choice.as_deref(),
+    )?;
+    let agency = plan.agency_method_code.clone();
+    let designated_org = plan.choice == "org";
+    // P0-05：表单加载时看到的收款组织，与此刻写事务里判定的组织不一致（期间被换签/改判）→ 整笔退回重确认。
+    if let Some(exp) = input.expected_org_party_id {
+        if plan.payee_party_id != Some(exp) {
+            let shown = conn
+                .query_row("SELECT name FROM party WHERE id = ?1", params![exp], |r| r.get::<_, String>(0))
+                .unwrap_or_else(|_| "原组织".into());
+            return Err(format!(
+                "本单收款方已从「{shown}」变更（现在为「{}」），请刷新后重新确认再结算",
+                if designated_org { plan.payee_name.as_str() } else { "付款时再定" }
+            ));
+        }
+    } else if designated_org {
+        // 前端没带核对值，但制单时已推荐某组织（0054）：结算判定的组织若与推荐那家不同＝制单→结算之间被换签，
+        // 不得拿结算当下的新协议静默改判，退回重确认（audit_16）。没推荐过（制单时无约）才照判定落。
+        if let Some(rec) = recommended_org {
+            if plan.payee_party_id != Some(rec) {
+                let shown = conn
+                    .query_row("SELECT name FROM party WHERE id = ?1", params![rec], |r| r.get::<_, String>(0))
+                    .unwrap_or_else(|_| "原组织".into());
+                return Err(format!(
+                    "本单推荐的代发组织「{shown}」已变更（现在为「{}」），请刷新后重新确认再结算",
+                    plan.payee_name
+                ));
+            }
+        }
+    }
+    // 指定代发是「钱付给谁」的决定，须由出纳/站长确认（05 §6.1）；磅员那条钥匙只开「挂账、不动钱」，
+    // 即便界面上亮出代发可选项，也不能由磅员把它落成结算单上的收款主体。
+    if designated_org && plan.contract_id.is_some() && !SETTLE_ROLES.contains(&actor.role.as_str()) {
+        return Err(format!(
+            "指定由「{}」代发需要出纳或站长确认，磅员请先按挂账结出，再到「付款挂账 › 按组织」指定收款方",
+            plan.payee_name
+        ));
+    }
+    if designated_org && input.pay_now {
+        return Err(format!("本单由「{}」代发，不能当场付款，请到「付款挂账」按组织汇总后登记已付", plan.payee_name));
+    }
+    // 名称快照：旧路子按方式码现取主体名（与从前一字不差），新路子用方案里已经算好的名字
+    let payee = match agency.as_deref() {
+        Some(code) => Some(agency_payee(conn, code)?),
+        None if designated_org => Some(plan.payee_name.clone()),
+        None => None,
+    };
     let paid = if !input.pay_now || payable == 0 {
         0
     } else {
@@ -3131,9 +3276,11 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
         "INSERT INTO settlement (settle_no, station_id, party_id, business_date, period_from, period_to,
                 order_count, total_net_01kg, total_deduct_01kg, total_settle_01kg, total_goods_fen,
                 total_deduction_fen, total_advance_fen, payable_fen, paid_fen, payment_status, main_method,
-                payee_name, signed_by_party, status, settled_at, settler_id, remark, created_at, created_by, agency_method_code)
+                payee_name, signed_by_party, status, settled_at, settler_id, remark, created_at, created_by, agency_method_code,
+                payee_choice, payee_party_id, contract_id)
          VALUES (?1, (SELECT id FROM station WHERE is_active = 1 ORDER BY id LIMIT 1), ?2, ?3, ?3, ?3,
-                1, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?13, ?14, 'normal', ?15, ?16, '工作台结算', ?15, ?16, ?17)",
+                1, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, ?11, ?12, ?13, ?14, 'normal', ?15, ?16, '工作台结算', ?15, ?16, ?17,
+                ?18, ?19, ?20)",
         params![
             settle_no, party_id, business_date,
             net, deduct, settle_weight, goods, input.deduction_fee_fen,
@@ -3143,10 +3290,21 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
             payee.as_ref().unwrap_or(&party_name),
             if input.party_signed.unwrap_or(false) { 1 } else { 0 },
             now, actor.id, agency,
+            // 「付款时再定」的单当场付了钱，此刻就把归属钉成本人并锁定——否则这张 unset 单之后还能被
+            // 「按组织汇总」指定成代发，出现同一张票既付本人又付组织（业务规则 5 禁止的混合）。
+            if paid > 0 && plan.choice == "unset" { "self" } else { plan.choice },
+            if paid > 0 && plan.choice == "unset" { Some(party_id) } else { plan.payee_party_id },
+            if paid > 0 && plan.choice == "unset" { None } else { plan.contract_id },
         ],
     )
     .map_err(|e| format!("生成结算单失败：{e}"))?;
     let settlement_id = conn.last_insert_rowid();
+    // 归属到代发组织：把组织档案此刻的收款账号+户名快照进单据（0054），供后续付款核对漂移。
+    if designated_org {
+        if let Some(org_pid) = plan.payee_party_id {
+            crate::disbursement::snapshot_org_payee(conn, settlement_id, org_pid)?;
+        }
+    }
     conn.execute(
         "INSERT INTO settlement_order (settlement_id, order_id, goods_amount_fen, price_fen_per_ton, settlement_weight_01kg, seq)
          VALUES (?1, ?2, ?3, ?4, ?5, 1)",
@@ -3154,6 +3312,13 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
     )
     .map_err(|e| format!("写结算明细失败：{e}"))?;
     let mut detail = format!("{order_no} 结算 {party_name}");
+    // 归属是钱的事：这一单到底记在谁名下，事后翻台账第一眼就要看到（§业务规则 7 的留痕）
+    if designated_org {
+        match plan.contract_id {
+            Some(cid) => detail.push_str(&format!("；由「{}」代发（协议 {cid}）", plan.payee_name)),
+            None => detail.push_str(&format!("；由「{}」代收（旧代收方式，缺签约依据）", plan.payee_name)),
+        }
+    }
     // 结算时改过等级要单独记一笔：化验单上写的几等和最后按几等结的钱不是一回事，
     // 迎检与纠纷翻的就是这条备注（化验单 itself 永不改写，见 [`set_grade`]）。
     if let Some(g) = grade {
@@ -3176,10 +3341,14 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
     if paid > 0 {
         let pay_no = next_no(conn, "FK")?;
         let pay_remark = if pay_status == "paid" { "当场结清" } else { "当场部分付款" };
+        // 归属随流水一起落（0053 / §9.18）：当场付给谁，流水就要带实际收款主体与用途，
+        // 否则「粮站已付按收款方汇总」会漏掉当场结清那一块（旧版这两列留空即此因）。
+        let payee_purpose: &'static str = if plan.choice == "org" { "agency" } else { "self" };
+        let payee_pid: Option<i64> = if plan.choice == "org" { plan.payee_party_id } else { Some(party_id) };
         conn.execute(
-            "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, payee_name, paid_at, operator_id, reversed, remark, created_at, created_by)
-             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?6, ?7)",
-            params![pay_no, settlement_id, paid, input.payment_method, party_name, now, actor.id, pay_remark],
+            "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, payee_name, paid_at, operator_id, reversed, remark, created_at, created_by, payee_party_id, payee_purpose)
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?6, ?7, ?9, ?10)",
+            params![pay_no, settlement_id, paid, input.payment_method, party_name, now, actor.id, pay_remark, payee_pid, payee_purpose],
         )
         .map_err(|e| format!("付款流水写入失败：{e}"))?;
         audit(
@@ -4019,7 +4188,7 @@ pub fn set_variety(conn: &Connection, actor: &AuthProfile, input: VarietyAdjustI
         return Err(match order.status.as_str() {
             "voided" => "本单已作废，不能再调整品种".into(),
             "rejected" => "本单化验拒收，不能再调整品种".into(),
-            "settled" => "本单已付款，改品种请先由站长红冲（02 §F6.3）".into(),
+            "settled" => "本单已结算并付款，改品种请先由站长红冲（02 §F6.3）".into(),
             other => format!("本单当前为「{other}」，已结算并付款的单改品种请先由站长红冲"),
         });
     }
@@ -4316,6 +4485,10 @@ pub struct UpdateOrderInput {
     #[allow(dead_code)]
     #[serde(default)]
     pub operator_id: Option<i64>,
+    /// 磅单自定义字段值（03 §9.32）。**`None`＝这次不碰值表**（只改车牌/备注那类调用不带它，绝不误清空）；
+    /// `Some(list)`＝按可见集写入，在场且空串＝清空那一格，不在可见集的字段不动。
+    #[serde(default)]
+    pub custom_values: Option<Vec<CustomFieldValue>>,
 }
 
 pub fn update_meta(conn: &Connection, actor: &AuthProfile, input: UpdateOrderInput) -> Result<Option<WeighOrder>, String> {
@@ -4336,8 +4509,26 @@ pub fn update_meta(conn: &Connection, actor: &AuthProfile, input: UpdateOrderInp
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    if order.vehicle_no == vehicle_no && order.remark == remark {
+    // 自定义字段：`None`＝这次不碰值表（只改车牌/备注那类调用不带它，绝不误清空整屏字段）；
+    // `Some` 才比对现值并写入。比对只圈当前启用字段（停用不参与，值原样留），与车牌/备注同样守"没改不留噪音"。
+    let mut custom_changed = false;
+    if let Some(cv) = &input.custom_values {
+        let visible_ids: Vec<i64> = crate::masters::list_custom_fields(conn, "weigh_order")?
+            .into_iter()
+            .filter(|f| f.is_active == 1)
+            .map(|f| f.id)
+            .collect();
+        let cur = crate::masters::custom_field_values(conn, "weigh_order", order.id)?;
+        let norm = |fid: i64, src: &[CustomFieldValue]| src.iter().find(|v| v.field_id == fid).map(|v| v.value_text.trim().to_string()).unwrap_or_default();
+        custom_changed = visible_ids.iter().any(|fid| norm(*fid, &cur) != norm(*fid, cv));
+    }
+    if order.vehicle_no == vehicle_no && order.remark == remark && !custom_changed {
         return Ok(Some(order));
+    }
+    // 带字段才随同一次补改写入：必填缺失/形状不过即整笔回滚（§9.32）。放在主表 UPDATE 之前，
+    // 于是"车牌动了但某必填自定义栏空着"不会留下半更新。
+    if let Some(cv) = &input.custom_values {
+        crate::masters::apply_custom_field_values(conn, "weigh_order", order.id, "", cv)?;
     }
     let dash = |s: Option<&String>| s.cloned().unwrap_or_else(|| "—".into());
     let mut changes: Vec<String> = Vec::new();
@@ -4346,6 +4537,9 @@ pub fn update_meta(conn: &Connection, actor: &AuthProfile, input: UpdateOrderInp
     }
     if order.remark != remark {
         changes.push(format!("备注 {} → {}", dash(order.remark.as_ref()), dash(remark.as_ref())));
+    }
+    if custom_changed {
+        changes.push("更新自定义字段".to_string());
     }
     let now = now_iso();
     conn.execute(

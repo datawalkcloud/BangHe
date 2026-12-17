@@ -1,4 +1,4 @@
-//! 全局检索（05 §5 顶栏 Ctrl/Alt+K）的行为守卫
+﻿//! 全局检索（05 §5 顶栏 Ctrl/Alt+K）的行为守卫
 //!
 //! 这个搜索框接真库后才有的错，全部在这里钉住：
 //!  1. **空关键词不查库**：搜索框每次按键都打一次，空串必须直接回三空
@@ -113,6 +113,7 @@ fn weighed_order(conn: &Connection, party_id: i64, variety: i64, vehicle_no: Opt
             allow_no_card: false,
             registered_by: None,
             weight_source: "scale".into(),
+            custom_values: None,
         },
     )
     .expect("制单应成功")
@@ -148,7 +149,7 @@ fn settled_order(conn: &Connection, party_id: i64, variety: i64, price: i64) -> 
     let r = settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput {
+        SettleInput { expected_org_party_id: None,
             order_no: no.clone(),
             price_fen_per_ton: 240000,
             package_deduct_01kg: 0,
@@ -164,6 +165,7 @@ fn settled_order(conn: &Connection, party_id: i64, variety: i64, price: i64) -> 
             price_override_reason: None,
             party_signed: Some(true),
             grade: None,
+            payee_choice: None,
         },
     )
     .unwrap()

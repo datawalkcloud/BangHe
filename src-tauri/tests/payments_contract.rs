@@ -1,4 +1,4 @@
-//! 付款流水读的行为守卫（05 §3 /payments；03 §9.18 payment_record）
+﻿//! 付款流水读的行为守卫（05 §3 /payments；03 §9.18 payment_record）
 //!
 //! 这页是"半真半假"过得最久的一页：挂账账龄读库、流水读 mock，页头上的两个数来自两个世界。
 //! 这里钉住五件事：
@@ -114,6 +114,7 @@ fn open_order(conn: &Connection, party: i64, variety: i64) -> String {
             allow_no_card: false,
             registered_by: None,
             weight_source: "scale".into(),
+            custom_values: None,
         },
     )
     .expect("制单应成功")
@@ -149,7 +150,7 @@ fn settle_order(conn: &Connection, order_no: &str, pay_now: bool) -> (i64, Strin
     let r = settle(
         conn,
         &admin(),
-        SettleInput {
+        SettleInput { expected_org_party_id: None,
             order_no: order_no.into(),
             price_fen_per_ton: 240000,
             package_deduct_01kg: 0,
@@ -165,6 +166,7 @@ fn settle_order(conn: &Connection, order_no: &str, pay_now: bool) -> (i64, Strin
             price_override_reason: Some("测试改价事由".into()),
             party_signed: Some(true),
             grade: None,
+            payee_choice: None,
         },
     )
     .unwrap()
@@ -209,7 +211,8 @@ fn list_reads_back_what_the_write_paths_produced() {
     record_payment(
         &conn,
         &admin(),
-        RecordPaymentInput { settle_no: no_b.clone(), amount_fen: 400_000, method: "bank".into(), trade_no: Some("BIO-9".into()), account: None, operator_id: None },
+        RecordPaymentInput { expected_account_tail: None,
+        confirm_terminated: false, settle_no: no_b.clone(), amount_fen: 400_000, method: "bank".into(), trade_no: Some("BIO-9".into()), account: None, remark: None, operator_id: None },
     )
     .unwrap()
     .expect("结算单应在");
@@ -246,7 +249,7 @@ fn list_reads_back_what_the_write_paths_produced() {
     // serde_json 的键按字典序出，所以比的是字段名集合（顺序对 TS 消费方无意义）
     let mut want = vec![
         "id", "pay_no", "settlement_id", "settle_no", "order_id", "order_no", "party_id", "party_name", "amount_fen", "method", "trade_no", "payee_name",
-        "paid_at", "operator_id", "voucher_no", "reversed", "remark", "batch_no",
+        "paid_at", "operator_id", "voucher_no", "reversed", "remark", "batch_no", "payee_party_id", "payee_purpose",
     ];
     want.sort();
     assert_eq!(keys, want, "字段名与 src/mock/types.ts 的 PaymentRecord 逐字一致");
