@@ -13,7 +13,7 @@
  */
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2Icon, DownloadIcon, PlusIcon, UnlinkIcon } from "lucide-react";
+import { Building2Icon, DownloadIcon, PencilIcon, PlusIcon, UnlinkIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { DisbursementContract, DisbursementOrg, OrgPendingRow } from "@/mock/types";
@@ -37,6 +37,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { OrgPayDialog } from "@/components/settlement/OrgPayDialog";
 import { ContractDialog } from "@/components/business/DisbursementContractDialog";
+import { PartyFormDialog, formOf } from "@/components/business/PartyFormDialog";
 import { cn } from "cn";
 
 function reportError(e: unknown) {
@@ -424,6 +425,8 @@ function OrgDetailDialog({ partyId, onClose, onPay, canManage, canContract }: { 
   const [contractFor, setContractFor] = useState<number | null>(null);
   const [disablePrompt, setDisablePrompt] = useState<string | null>(null);
   const [disableReason, setDisableReason] = useState("");
+  const [editProfile, setEditProfile] = useState(false);
+  const [editQual, setEditQual] = useState(false);
   const client = useQueryClient();
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ["disbursement-org", partyId] });
@@ -436,6 +439,9 @@ function OrgDetailDialog({ partyId, onClose, onPay, canManage, canContract }: { 
     void client.invalidateQueries({ queryKey: ["audits"] });
   };
   const { data: org } = useQuery({ queryKey: ["disbursement-org", partyId], queryFn: () => api.disbursementOrgGet(partyId) });
+  // 地址/开户行/账号都挂在 party 档案上（组织与农户单位共用一份档案）——这里读同一份，不另设第二套
+  const { data: party } = useQuery({ queryKey: ["party", partyId], queryFn: () => api.getParty(partyId) });
+  const { data: allParties = [] } = useQuery({ queryKey: ["parties"], queryFn: () => api.listParties("", "all"), enabled: editProfile });
   const { data: contracts = [] } = useQuery({
     queryKey: ["disbursement-org-contracts", partyId, includeHistory],
     queryFn: () => api.disbursementOrgContracts(partyId, includeHistory),
@@ -513,6 +519,7 @@ function OrgDetailDialog({ partyId, onClose, onPay, canManage, canContract }: { 
                 { label: "档案编号", value: <span className="tnum">{org.code || "—"}</span> },
                 { label: "单位类型", value: org.party_type },
                 { label: "乡镇 / 村", value: [org.township, org.village].filter(Boolean).join(" · ") || "未填" },
+                { label: "地址", value: orDash(party?.address) },
                 { label: "银行户名", value: org.bank_account_name || org.name },
                 { label: "开户行", value: org.bank_name || "未登记" },
                 { label: "收款账户", value: <span className="tnum">{org.account_tail ? `尾号 ${org.account_tail}` : "未登记"}</span> },
@@ -521,10 +528,22 @@ function OrgDetailDialog({ partyId, onClose, onPay, canManage, canContract }: { 
               ]}
             />
             <CallOut tone="info" title="账户与资格分开维护">
-              改账号请去「农户单位」档案（同一份数据，两个入口不会各说各话）；这里改的是地区、备注与启停。
+              地址、开户行、账号点「编辑档案」（与农户单位同一份数据，两个入口不会各说各话）；乡镇、村、备注点「编辑地区/备注」。
               停用前会先摆出有效签约与未清单据，避免未清款无处处理。
             </CallOut>
             <div className="flex flex-wrap gap-2">
+              {canManage && (
+                <Button size="sm" variant="outline" onClick={() => setEditQual(true)}>
+                  <PencilIcon />
+                  编辑地区/备注
+                </Button>
+              )}
+              {canManage && party && (
+                <Button size="sm" variant="outline" onClick={() => setEditProfile(true)}>
+                  <PencilIcon />
+                  编辑档案（地址/开户行/账号）
+                </Button>
+              )}
               {canManage && org.status === "active" && !disablePrompt && (
                 <Button size="sm" variant="outline" disabled={toggleStatus.isPending} onClick={() => toggleStatus.mutate({ next: "disabled", force: false })}>
                   <UnlinkIcon />
@@ -643,6 +662,62 @@ function OrgDetailDialog({ partyId, onClose, onPay, canManage, canContract }: { 
       {contractFor !== null && (
         <ContractDialog orgPartyId={partyId} onClose={() => setContractFor(null)} onDone={refresh} />
       )}
+      {editQual && <OrgQualEditDialog org={org} onClose={() => setEditQual(false)} onSaved={refresh} />}
+      {editProfile && party && (
+        <PartyFormDialog
+          open
+          onOpenChange={(v) => (v ? null : setEditProfile(false))}
+          initial={formOf(party)}
+          parties={allParties}
+          subject="代发组织"
+          types={[party.party_type]}
+          onSaved={() => refresh()}
+        />
+      )}
+    </Dialog>
+  );
+}
+
+/** 编辑代发组织的资格相关字段（乡镇/村/备注）——地址与账户走「编辑档案」（PartyFormDialog），两处不重复 */
+function OrgQualEditDialog({ org, onClose, onSaved }: { org: DisbursementOrg; onClose: () => void; onSaved: () => void }) {
+  const [township, setTownship] = useState(org.township ?? "");
+  const [village, setVillage] = useState(org.village ?? "");
+  const [remark, setRemark] = useState(org.remark ?? "");
+  const save = useMutation({
+    mutationFn: () => api.disbursementOrgUpdate({ party_id: org.party_id, township: township || null, village: village || null, remark: remark || null }),
+    onSuccess: (o) => {
+      toast.success(`已更新「${o.name}」的地区/备注`);
+      onSaved();
+      onClose();
+    },
+    onError: reportError,
+  });
+  return (
+    <Dialog open onOpenChange={(v) => (v ? null : onClose())}>
+      <DialogContent className="max-w-md gap-4">
+        <DialogHeader>
+          <DialogTitle>编辑地区/备注</DialogTitle>
+          <DialogDescription>{org.name}（{org.code}）。地址、开户行、账号请在「编辑档案」维护；这里只改资格相关的地区与备注。</DialogDescription>
+        </DialogHeader>
+        <div className="grid grid-cols-2 gap-3">
+          <Label className="text-xs">
+            乡镇
+            <Input value={township} onChange={(e) => setTownship(e.target.value)} placeholder="如 西华街道" className={bareControl} />
+          </Label>
+          <Label className="text-xs">
+            村
+            <Input value={village} onChange={(e) => setVillage(e.target.value)} placeholder="如 三桥村" className={bareControl} />
+          </Label>
+        </div>
+        <Label className="text-xs">
+          备注
+          <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="协议签订情况等，选填" className={bareControl} />
+        </Label>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose}>取消</Button>
+          <Button size="sm" disabled={save.isPending} onClick={() => save.mutate()}>{save.isPending ? "保存中…" : "保存"}</Button>
+        </DialogFooter>
+      </DialogContent>
     </Dialog>
   );
 }
