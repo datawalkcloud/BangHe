@@ -22,7 +22,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CallOut } from "@/components/business/layout";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { bareControl } from "@/components/business/InlineField";
 import { todayISO } from "@/lib/format";
 
 export function ContractDialog({
@@ -109,13 +108,12 @@ export function ContractDialog({
             <>
               <Label className="text-xs">
                 查找农户
-                <Input value={kw} onChange={(e) => setKw(e.target.value)} placeholder="按姓名或档案编号搜" className={bareControl} />
+                <Input value={kw} onChange={(e) => setKw(e.target.value)} placeholder="按姓名或档案编号搜" />
               </Label>
               <Label className="text-xs">
                 农户
                 <Choose
                   aria-label="农户"
-                  className={bareControl}
                   value={farmer == null ? ALL : String(farmer)}
                   onChange={(v) => setFarmer(v === ALL ? null : Number(v))}
                   options={[{ value: ALL, label: "请选择" }, ...parties.map((p) => ({ value: String(p.id), label: `${p.name}（${p.code}）` }))]}
@@ -139,21 +137,21 @@ export function ContractDialog({
           <div className="grid grid-cols-2 gap-3">
             <Label className="text-xs">
               生效日
-              <Input type="date" value={effective} onChange={(e) => setEffective(e.target.value)} className={bareControl} />
+              <Input type="date" value={effective} onChange={(e) => setEffective(e.target.value)} />
             </Label>
             <Label className="text-xs">
               到期日（留空＝长期）
-              <Input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} className={bareControl} />
+              <Input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} />
             </Label>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Label className="text-xs">
               协议编号
-              <Input value={agreement} onChange={(e) => setAgreement(e.target.value)} placeholder="纸质合同的号，选填" className={bareControl} />
+              <Input value={agreement} onChange={(e) => setAgreement(e.target.value)} placeholder="纸质合同的号，选填" />
             </Label>
             <Label className="text-xs">
               备注
-              <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" className={bareControl} />
+              <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" />
             </Label>
           </div>
           {chosenOrg && chosenOrg.account_tail == null ? (

@@ -328,7 +328,7 @@ function ReconcilePanel({ rows, onDone }: { rows: Awaited<ReturnType<typeof api.
       <SectionTitle
         extra={
           <span className="flex items-center gap-2">
-            <Input className={cn(bareControl, "h-7 w-36")} type="date" value={effective} onChange={(e) => setEffective(e.target.value)} aria-label="统一生效日" />
+            <Input className="h-7 w-36" type="date" value={effective} onChange={(e) => setEffective(e.target.value)} aria-label="统一生效日" />
             <Button size="xs" disabled={!can("disburse.contract") || confirm.isPending} onClick={() => confirm.mutate()}>
               {confirm.isPending ? "确认中…" : `批量确认 ${rows.length} 户`}
             </Button>
@@ -376,13 +376,12 @@ function EnableOrgDialog({ open, onClose, onDone }: { open: boolean; onClose: ()
         <div className="flex flex-col gap-3">
           <Label className="text-xs">
             查找单位
-            <Input value={kw} onChange={(e) => setKw(e.target.value)} placeholder="按全称或档案编号搜" className={bareControl} />
+            <Input value={kw} onChange={(e) => setKw(e.target.value)} placeholder="按全称或档案编号搜" />
           </Label>
           <Label className="text-xs">
             选择单位
             <Choose
               aria-label="选择单位"
-              className={bareControl}
               value={partyId == null ? ALL : String(partyId)}
               onChange={(v) => setPartyId(v === ALL ? null : Number(v))}
               options={[
@@ -397,16 +396,16 @@ function EnableOrgDialog({ open, onClose, onDone }: { open: boolean; onClose: ()
           <div className="grid grid-cols-2 gap-3">
             <Label className="text-xs">
               乡镇
-              <Input value={township} onChange={(e) => setTownship(e.target.value)} placeholder="如 西华街道" className={bareControl} />
+              <Input value={township} onChange={(e) => setTownship(e.target.value)} placeholder="如 西华街道" />
             </Label>
             <Label className="text-xs">
               村
-              <Input value={village} onChange={(e) => setVillage(e.target.value)} placeholder="如 三桥村" className={bareControl} />
+              <Input value={village} onChange={(e) => setVillage(e.target.value)} placeholder="如 三桥村" />
             </Label>
           </div>
           <Label className="text-xs">
             备注
-            <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="协议签订情况，选填" className={bareControl} />
+            <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="协议签订情况，选填" />
           </Label>
         </div>
         <DialogFooter>
@@ -702,16 +701,16 @@ function OrgQualEditDialog({ org, onClose, onSaved }: { org: DisbursementOrg; on
         <div className="grid grid-cols-2 gap-3">
           <Label className="text-xs">
             乡镇
-            <Input value={township} onChange={(e) => setTownship(e.target.value)} placeholder="如 西华街道" className={bareControl} />
+            <Input value={township} onChange={(e) => setTownship(e.target.value)} placeholder="如 西华街道" />
           </Label>
           <Label className="text-xs">
             村
-            <Input value={village} onChange={(e) => setVillage(e.target.value)} placeholder="如 三桥村" className={bareControl} />
+            <Input value={village} onChange={(e) => setVillage(e.target.value)} placeholder="如 三桥村" />
           </Label>
         </div>
         <Label className="text-xs">
           备注
-          <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="协议签订情况等，选填" className={bareControl} />
+          <Input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="协议签订情况等，选填" />
         </Label>
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={onClose}>取消</Button>
