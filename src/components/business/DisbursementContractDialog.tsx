@@ -16,6 +16,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { ALL, Choose } from "@/components/business/Choose";
+import { OrgPicker } from "@/components/business/OrgPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -41,7 +42,6 @@ export function ContractDialog({
   const [farmer, setFarmer] = useState<number | null>(farmerPartyId ?? null);
   const [org, setOrg] = useState<number | null>(orgPartyId ?? null);
   const [kw, setKw] = useState("");
-  const [orgKw, setOrgKw] = useState("");
   const [effective, setEffective] = useState(todayISO());
   const [expiry, setExpiry] = useState("");
   const [agreement, setAgreement] = useState("");
@@ -55,7 +55,7 @@ export function ContractDialog({
     enabled: farmerPartyId == null,
   });
   const { data: orgs = [] } = useQuery({
-    queryKey: ["disbursement-org-options", orgKw],
+    queryKey: ["disbursement-org-options"],
     queryFn: () => api.disbursementOrgOptions(),
     enabled: orgPartyId == null,
   });
@@ -126,21 +126,9 @@ export function ContractDialog({
           {orgPartyId == null && (
             <Label className="text-xs">
               代发组织
-              <Choose
-                aria-label="代发组织"
-                className={bareControl}
-                value={org == null ? ALL : String(org)}
-                onChange={(v) => setOrg(v === ALL ? null : Number(v))}
-                options={[
-                  { value: ALL, label: "请选择" },
-                  ...orgs
-                    .filter((o) => !orgKw || o.name.toLowerCase().includes(orgKw.toLowerCase()))
-                    .map((o) => ({ value: String(o.party_id), label: [o.name, o.township, o.village].filter(Boolean).join(" · ") })),
-                ]}
-              />
+              <OrgPicker options={orgs} value={org} onChange={setOrg} invalid={org == null} />
             </Label>
           )}
-          {orgPartyId == null && orgKw ? <Input value={orgKw} onChange={(e) => setOrgKw(e.target.value)} placeholder="再按名称过滤一下" className={bareControl} /> : null}
           {current && farmerId != null ? (
             <CallOut tone="warning" title={`该户当前在册协议：${current.org_name}（${current.effective_date} ~ ${current.expiry_date ?? "长期"}）`}>
               {current.org_party_id === targetOrgId
