@@ -1,0 +1,378 @@
+//! 全站数据无损导出 / 导入（数从 ↔ 磅禾 迁移契约 v2）。
+//!
+//! 设计口径（见 `数从导出-磅禾导入-全站数据方案-20261218.md`）：
+//! - **通用列级全量转储**：对每张业务/档案表 `SELECT *`，按列声明类型保真序列化，
+//!   **保留整型主键 / 外键 id 原值**。空白库按拓扑序原样插回 → 得到与源库**逐值一致**的副本。
+//! - 数值保真：`INTEGER` 亲和列原样存整数（大值转 `i64`，杜绝 f64 尾数丢位）；`REAL` 亲和列
+//!   用 `{"$":n}` 标记（serde_json 不序列化 float 尾零，标记后往返无损）；`BLOB` 用
+//!   `{"$b64":"…"}`；`NULL` 存 `null`。
+//! - **框架表不带走**（`app_meta` / `schema_migration` / `seq_counter`），由目标库迁移自管。
+//!   `attachment` 仅带行（二进制图片文件随磅禾本地留存，跨系统无法供给），文件缺失属已知口径。
+//! - 导入用 `PRAGMA foreign_keys=OFF` + 拓扑序 + 显式 id，最后 `foreign_key_check` 兜底。
+//! - 幂等：导入前按拓扑逆序清空目标表再灌，反复导入收敛到同一状态（对空白目标即"精确复刻源库"）。
+
+use rusqlite::types::ValueRef;
+use rusqlite::{params_from_iter, Connection, ToSql};
+use serde_json::{json, Map, Value};
+
+/// 迁移契约格式名，沿用既有 `banghe-migration`，靠 `direction` 区分入站/出站。
+pub const FORMAT: &str = "banghe-migration";
+/// 全量列级快照的版本号（v1 = 磅禾→云 7 段有损；v2 = 双向全量无损）。
+pub const VERSION: i64 = 2;
+/// 入站（数从→磅禾）。
+pub const DIRECTION_TO_BANGHE: &str = "datawalk-to-banghe";
+/// 出站（磅禾→数从）。
+pub const DIRECTION_FROM_BANGHE: &str = "banghe-to-datawalk";
+
+/// 外键安全的拓扑序：先父后子。导入按此序插、清空按此序逆序删。
+pub const SYNC_TABLES: &[&str] = &[
+    "user_account",
+    "role_permission",
+    "station",
+    "bank",
+    "warehouse",
+    "storage_slot",
+    "variety_category",
+    "grain_variety",
+    "variety_grade",
+    "payment_method_def",
+    "party",
+    "party_contact",
+    "disbursement_org",
+    "party_disbursement_contract",
+    "custom_field",
+    "quick_option",
+    "card",
+    "price_list",
+    "weigh_order",
+    "weigh_record",
+    "outbound_order",
+    "qc_report",
+    "qc_indicator",
+    "settlement",
+    "settlement_order",
+    "payment_record",
+    "stock_movement",
+    "print_log",
+    "attachment",
+    "custom_field_value",
+    "user_preference",
+];
+
+/// 表列名 + 声明类型（小写亲和判定用）。
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<(String, String)>, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| format!("读取 {table} 列信息失败：{e}"))?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default())))
+        .map_err(|e| format!("读取 {table} 列信息失败：{e}"))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| format!("读取 {table} 列信息失败：{e}"))?);
+    }
+    if out.is_empty() {
+        return Err(format!("表 {table} 不存在或无列"));
+    }
+    Ok(out)
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn b64_encode(data: &[u8]) -> String {
+    let mut s = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        s.push(B64[((n >> 18) & 63) as usize] as char);
+        s.push(B64[((n >> 12) & 63) as usize] as char);
+        s.push(if chunk.len() > 1 { B64[((n >> 6) & 63) as usize] as char } else { '=' });
+        s.push(if chunk.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
+    }
+    s
+}
+
+const B64VALS: [i16; 256] = build_b64_table();
+
+const fn build_b64_table() -> [i16; 256] {
+    let mut t = [-1i16; 256];
+    let mut i = 0;
+    while i < 64 {
+        t[B64[i] as usize] = i as i16;
+        i += 1;
+    }
+    t
+}
+
+fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let bytes = s.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return Err("base64 长度非法".into());
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for c in bytes.chunks(4) {
+        let mut acc = 0u32;
+        let mut bits = 0;
+        let mut pad = 0;
+        for &b in c {
+            if b == b'=' {
+                pad += 1;
+                acc <<= 6;
+                bits += 6;
+            } else {
+                let v = B64VALS[b as usize];
+                if v < 0 {
+                    return Err("base64 含非法字符".into());
+                }
+                acc = (acc << 6) | v as u32;
+                bits += 6;
+            }
+        }
+        bits -= pad * 6;
+        let total = (bits / 8) as usize;
+        for i in 0..total {
+            out.push(((acc >> (16 - i as u32 * 8)) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn quote_ident(name: &str) -> String {
+    format!("\"{name}\"")
+}
+fn export_table_rows(conn: &Connection, table: &str) -> Result<Value, String> {
+    let cols = table_columns(conn, table)?;
+    let list = cols.iter().map(|(n, _)| quote_ident(n)).collect::<Vec<_>>().join(", ");
+    let sql = format!("SELECT {list} FROM {table}");
+    let mut stmt = conn.prepare(&sql).map_err(|e| format!("导出 {table} 查询失败：{e}"))?;
+    let mut out: Vec<Value> = Vec::new();
+    let mut rows_iter = stmt
+        .query_map([], |row| {
+            let mut obj = Map::new();
+            for (i, (name, dtype)) in cols.iter().enumerate() {
+                let vr = row.get_ref(i)?;
+                obj.insert(name.clone(), value_to_json_ref(&vr, dtype));
+            }
+            Ok(Value::Object(obj))
+        })
+        .map_err(|e| format!("导出 {table} 读取失败：{e}"))?;
+    while let Some(r) = rows_iter.next() {
+        out.push(r.map_err(|e| format!("导出 {table} 逐行失败：{e}"))?);
+    }
+    Ok(Value::Array(out))
+}
+
+fn value_to_json_ref(value: &ValueRef, decl_type: &str) -> Value {
+    let t = decl_type.to_ascii_uppercase();
+    let real_affinity = t.contains("REAL") || t.contains("FLOA") || t.contains("DOUB");
+    match value {
+        ValueRef::Null => Value::Null,
+        ValueRef::Blob(b) => json!({ "$b64": b64_encode(b) }),
+        ValueRef::Integer(i) => {
+            if real_affinity {
+                json!({ "$": *i as f64 })
+            } else {
+                json!(*i)
+            }
+        }
+        ValueRef::Real(f) => json!({ "$": *f }),
+        ValueRef::Text(s) => Value::String(String::from_utf8_lossy(s).into_owned()),
+    }
+}
+
+/// 导出全站为 v2 出站 JSON（信封 + 逐表行）。
+pub fn export_station_json(conn: &Connection) -> Result<Value, String> {
+    let mut payload = Map::new();
+    for table in SYNC_TABLES {
+        payload.insert((*table).to_string(), export_table_rows(conn, table)?);
+    }
+    let exported_at = crate::db::migrate::now_iso();
+    Ok(json!({
+        "format": FORMAT,
+        "version": VERSION,
+        "direction": DIRECTION_FROM_BANGHE,
+        "exportedAt": exported_at,
+        "tables": payload,
+    }))
+}
+
+fn json_to_sql(v: &Value) -> Result<Box<dyn ToSql + 'static>, String> {
+    match v {
+        Value::Null => Ok(Box::new(None::<Vec<u8>>)),
+        Value::Bool(b) => Ok(Box::new(*b as i64)),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(Box::new(i))
+            } else if let Some(u) = n.as_u64() {
+                Ok(Box::new(u as i64))
+            } else if let Some(f) = n.as_f64() {
+                Ok(Box::new(f))
+            } else {
+                Err("无法识别的数字".into())
+            }
+        }
+        Value::String(s) => Ok(Box::new(s.clone())),
+        Value::Object(o) => {
+            if let Some(b) = o.get("$b64").and_then(|x| x.as_str()) {
+                Ok(Box::new(b64_decode(b)?))
+            } else if let Some(real) = o.get("$") {
+                Ok(Box::new(real.as_f64().unwrap_or(0.0)))
+            } else {
+                Err("对象值只支持 {$b64} / {$}".into())
+            }
+        }
+        Value::Array(_) => Err("数组值不支持直接落库".into()),
+    }
+}
+
+/// 校验信封是本契约支持的 v2 入站/出站全量包。
+fn check_envelope(json: &Value) -> Result<&Map<String, Value>, String> {
+    if json.get("format").and_then(|v| v.as_str()) != Some(FORMAT) {
+        return Err(format!("format 不是 {FORMAT}"));
+    }
+    let version = json.get("version").and_then(|v| v.as_i64()).ok_or("缺 version")?;
+    if version != VERSION {
+        return Err(format!("version={version} 非本导入器支持的 {VERSION}"));
+    }
+    json.get("tables").and_then(|v| v.as_object()).ok_or("缺 tables 段".to_string())
+}
+
+/// 每张表导入统计。
+#[derive(Debug, Clone)]
+pub struct TableStat {
+    pub table: String,
+    pub inserted: i64,
+}
+
+/// 导入结果。
+#[derive(Debug, Clone)]
+pub struct SyncReport {
+    pub per_table: Vec<TableStat>,
+    pub total: i64,
+    pub fk_problems: Vec<String>,
+}
+
+/// 把 v2 JSON 灌进空白目标库：拓扑逆序清空 → 拓扑序原样插入（保留 id）。单事务。
+pub fn import_station_json(conn: &Connection, json: &Value) -> Result<SyncReport, String> {
+    let tables = check_envelope(json)?;
+    conn.execute_batch("PRAGMA foreign_keys=OFF;")
+        .map_err(|e| format!("关外键失败：{e}"))?;
+    let result = (|| -> Result<Vec<TableStat>, String> {
+        let tx = conn.unchecked_transaction().map_err(|e| format!("开事务失败：{e}"))?;
+        for table in SYNC_TABLES.iter().rev() {
+            // 只删本次会重建的表，避免误伤未纳入迁移的表。
+            if tables.contains_key(*table) {
+                tx.execute(&format!("DELETE FROM {table}"), []).map_err(|e| format!("清空 {table} 失败：{e}"))?;
+            }
+        }
+        let mut per_table = Vec::new();
+        for table in SYNC_TABLES {
+            let Some(rows) = tables.get(*table).and_then(|v| v.as_array()) else { continue };
+            let cols = table_columns(&tx, table)?;
+            let col_names: Vec<String> = cols.iter().map(|(n, _)| quote_ident(n)).collect();
+            let placeholders: Vec<&str> = col_names.iter().map(|_| "?").collect();
+            let sql = format!(
+                "INSERT INTO {table} ({}) VALUES ({})",
+                col_names.join(", "),
+                placeholders.join(", ")
+            );
+            let mut inserted = 0i64;
+            for row in rows {
+                let obj = row.as_object().ok_or_else(|| format!("{table} 行不是对象"))?;
+                // 先收集为 owned Value（借用自 json，但 json_to_sql 返回 owned 'static），再落 SQL 值。
+                let vals: Vec<Box<dyn ToSql + 'static>> = cols
+                    .iter()
+                    .map(|(name, _)| {
+                        let cell = obj.get(name.as_str()).cloned().unwrap_or(Value::Null);
+                        json_to_sql(&cell)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let refs: Vec<&dyn ToSql> = vals.iter().map(|b| b.as_ref()).collect();
+                tx.execute(&sql, params_from_iter(refs.iter().copied()))
+                    .map_err(|e| format!("插入 {table} 失败：{e}"))?;
+                inserted += 1;
+            }
+            per_table.push(TableStat { table: (*table).to_string(), inserted });
+        }
+        tx.commit().map_err(|e| format!("提交失败：{e}"))?;
+        Ok(per_table)
+    })();
+    conn.execute_batch("PRAGMA foreign_keys=ON;").ok();
+    let per_table = result?;
+    // 事务外兜底：外键完整性。
+    let mut fk_problems = Vec::new();
+    let mut stmt = conn.prepare("PRAGMA foreign_key_check").map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| {
+        let table: String = r.get(0)?;
+        let rowid: i64 = r.get(1)?;
+        let parent: String = r.get(2).unwrap_or_default();
+        Ok(format!("{table}(rowid {rowid}) → {parent}"))
+    });
+    for row in rows.map_err(|e| e.to_string())? {
+        if let Ok(p) = row {
+            fk_problems.push(p);
+        }
+    }
+    let total = per_table.iter().map(|s| s.inserted).sum();
+    Ok(SyncReport { per_table, total, fk_problems })
+}
+
+/// 逐表逐列比对两个库，返回差异清单（空 = 无损）。用于测试断言与现场体检。
+pub fn diff_databases(a: &Connection, b: &Connection) -> Vec<String> {
+    let mut diffs = Vec::new();
+    for table in SYNC_TABLES {
+        let a_rows = row_map(a, table);
+        let b_rows = row_map(b, table);
+        if a_rows.len() != b_rows.len() {
+            diffs.push(format!("{table}: 行数 A={} B={}", a_rows.len(), b_rows.len()));
+            continue;
+        }
+        // 按 rowid 对齐（导入保留 id，故两侧 rowid 相同）。
+        let mut keys: Vec<i64> = a_rows.keys().copied().collect();
+        keys.sort_unstable();
+        for id in keys {
+            let ar = &a_rows[&id];
+            let Some(br) = b_rows.get(&id) else {
+                diffs.push(format!("{table}#{id}: B 缺此行"));
+                continue;
+            };
+            for (col, av) in ar {
+                let bv = br.get(col).cloned().unwrap_or(Value::Null);
+                if *av != bv {
+                    diffs.push(format!("{table}#{id}.{col}: A={av} B={bv}"));
+                }
+            }
+        }
+    }
+    diffs
+}
+
+fn row_map(conn: &Connection, table: &str) -> std::collections::HashMap<i64, Map<String, Value>> {
+    let mut out = std::collections::HashMap::new();
+    let cols = match table_columns(conn, table) {
+        Ok(c) => c,
+        Err(_) => return out,
+    };
+    let list = cols.iter().map(|(n, _)| quote_ident(n)).collect::<Vec<_>>().join(", ");
+    let sql = format!("SELECT rowid, {list} FROM {table}");
+    let Ok(mut stmt) = conn.prepare(&sql) else { return out };
+    let Ok(mut iter) = stmt.query_map([], |row| {
+        let rowid: i64 = row.get(0)?;
+        let mut obj = Map::new();
+        for (i, (name, dtype)) in cols.iter().enumerate() {
+            let vr = row.get_ref(i + 1)?;
+            obj.insert(name.clone(), value_to_json_ref(&vr, dtype));
+        }
+        Ok((rowid, obj))
+    }) else {
+        return out;
+    };
+    while let Some(r) = iter.next() {
+        if let Ok((id, obj)) = r {
+            out.insert(id, obj);
+        }
+    }
+    out
+}

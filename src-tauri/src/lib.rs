@@ -30,6 +30,7 @@ pub mod payment_methods;
 pub mod settlements;
 pub mod stock;
 pub mod system;
+pub mod station_sync;
 pub mod titlebar;
 pub mod window;
 
