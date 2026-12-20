@@ -33,7 +33,7 @@ fn seed(conn: &Connection) {
     exec("INSERT INTO payment_method_def (id,code,name,kind,through_party_id,is_active,created_by) VALUES (2,'agency1','代收','agency',1,1,1)");
     // 真 BLOB PII：id_card_no_enc / phone_enc 存明文 UTF-8（磅禾当前半态）。
     conn.execute(
-        "INSERT INTO party (id,uid,code,name,party_type,id_card_no_enc,phone_enc,bank_name,credit_limit_fen,default_agency_method_code,status,created_at,created_by) VALUES (1,'p-1','F001','张三·农户','farmer',?1,?2,'中国农业银行',5000,'agency1','active','2026-01-01 00:00:00',1)",
+        "INSERT INTO party (id,uid,code,name,party_type,id_card_no_enc,phone_enc,address,bank_name,credit_limit_fen,default_agency_method_code,status,created_at,created_by) VALUES (1,'p-1','F001','张三·农户','farmer',?1,?2,'某路1号','中国农业银行',5000,'agency1','active','2026-01-01 00:00:00',1)",
         rusqlite::params![
             "410101199001011234".as_bytes().to_vec(),
             "13900000001".as_bytes().to_vec(),
@@ -49,7 +49,7 @@ fn seed(conn: &Connection) {
     exec("INSERT INTO quick_option (id,kind,label,value,created_at) VALUES (1,'void','计量错误','因计量错误作废','2026-01-01 00:00:00')");
     exec("INSERT INTO card (card_no,status,created_at,created_by) VALUES ('C0001','in_pool','2026-01-01 00:00:00',1)");
     exec("INSERT INTO price_list (id,variety_id,grade,price_fen_per_ton,effective_from,created_at,created_by) VALUES (1,1,'一等',240000,'2026-01-01','2026-01-01 00:00:00',1)");
-    exec("INSERT INTO weigh_order (id,uid,order_no,station_id,business_date,status,party_id,registered_by,registered_at,grade,net_weight_01kg,settlement_weight_01kg,price_fen_per_ton,goods_amount_fen,payable_amount_fen,payment_status,created_at,created_by) VALUES (1,'o-1','PS260101001',1,'2026-01-01','settled',1,1,'2026-01-01 08:00:00','一等',100000,99000,240000,2376000,2376000,'paid','2026-01-01 00:00:00',1)");
+    exec("INSERT INTO weigh_order (id,uid,order_no,station_id,business_date,status,party_id,variety_id,warehouse_id,registered_by,registered_at,grade,net_weight_01kg,settlement_weight_01kg,price_fen_per_ton,goods_amount_fen,payable_amount_fen,payment_status,created_at,created_by) VALUES (1,'o-1','PS260101001',1,'2026-01-01','settled',1,1,1,1,'2026-01-01 08:00:00','一等',100000,99000,240000,2376000,2376000,'paid','2026-01-01 00:00:00',1)");
     exec("INSERT INTO weigh_record (id,doc_kind,order_id,seq,weigh_type,weight_01kg,aligned_weight_01kg,source,captured_at,operator_id) VALUES (1,'weigh_order',1,1,'gross',101000,101000,'scale','2026-01-01 09:00:00',1)");
     exec("INSERT INTO outbound_order (id,order_no,station_id,business_date,kind,status,warehouse_id,created_at,created_by) VALUES (1,'CK260101001',1,'2026-01-01','sale','done',1,'2026-01-01 00:00:00',1)");
     exec("INSERT INTO qc_report (id,report_no,order_id,variety_id,grade,decision,moisture_deduct_01kg,test_method,inspector_id,inspected_at,created_at,created_by) VALUES (1,'QC260101001',1,1,'一等','accept',100,'lab',1,'2026-01-01 09:05:00','2026-01-01 00:00:00',1)");
