@@ -6,7 +6,7 @@
 
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::station_sync;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 fn db() -> Connection {
     in_memory_migrated("0.1.0", MIGRATIONS).expect("内存库应能跑完全部迁移脚本")
@@ -107,6 +107,100 @@ fn station_roundtrip_is_lossless_and_idempotent() {
     assert!(diffs2.is_empty(), "二次导入后 A≠B：{:?}", diffs2);
 }
 
+/// 真实库基准 A（backup-and-inventory-A.py 产出的只读备份）经完整闭环后必须逐值无损。
+/// 设环境变量 BANGHE_A_DB=<备份.db> 启用；未设置则跳过（CI 无真实库）。
+#[test]
+fn real_data_a_roundtrip_is_lossless() {
+    let Ok(path) = std::env::var("BANGHE_A_DB") else {
+        eprintln!("SKIP real_data_a_roundtrip_is_lossless：未设 BANGHE_A_DB");
+        return;
+    };
+
+    // 只读打开基准 A，绝不在测试里改动备份。
+    let a = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("打开真实库备份 A 失败");
+    let json = station_sync::export_station_json(&a).expect("真实库导出 v2 失败");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.scratch");
+    let _ = std::fs::create_dir_all(&dir);
+    // 供数从真库 E2E 消费：这是「磅禾导出的真实 A v2 包」。
+    std::fs::write(dir.join("banghe-A-real-v2.json"), serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    let echoed = serde_json::to_string(&json).unwrap();
+    let from_datawalk: serde_json::Value = serde_json::from_str(&echoed).unwrap();
+
+    // 模拟数从逐字节回带后，灌进一个刚迁移完的空白库 B。
+    let b = db();
+    let report = station_sync::import_station_json(&b, &from_datawalk).expect("真实库导入 B 失败");
+    assert!(report.fk_problems.is_empty(), "真实库外键悬挂：{:?}", report.fk_problems);
+
+    // 全 37 表逐行逐列比对（按 rowid 对齐，含 TEXT 主键表）。
+    let all_tables = [
+        "app_meta", "app_setting", "attachment", "audit_log", "bank", "card", "custom_field",
+        "custom_field_value", "device_config", "disbursement_org", "grain_variety",
+        "outbound_order", "party", "party_contact", "party_disbursement_contract",
+        "payment_method_def", "payment_record", "price_list", "print_log", "qc_indicator",
+        "qc_report", "quick_option", "role_permission", "schema_migration", "seq_counter",
+        "settlement", "settlement_order", "station", "stock_movement", "storage_slot",
+        "user_account", "user_preference", "variety_category", "variety_grade", "warehouse",
+        "weigh_order", "weigh_record",
+    ];
+    let mut md = String::from("# 真实库 A → 数从快照 → 空白库 B 全表比对\n\n");
+    md.push_str(&format!("- 基准 A：`{path}`\n- 导入行数：{}；外键悬挂：{}\n\n", report.total, report.fk_problems.len()));
+    md.push_str("| 表 | A 行数 | B 行数 | 差异数 |\n|---|---:|---:|---:|\n");
+    let mut bad = 0usize;
+    let mut a_total = 0i64;
+    let mut b_total = 0i64;
+    for t in all_tables {
+        let (ac, bc, diffs) = station_sync::table_diff(&a, &b, t);
+        a_total += ac; b_total += bc; bad += diffs.len();
+        md.push_str(&format!("| {t} | {ac} | {bc} | {} |\n", diffs.len()));
+        for d in diffs.iter().take(3) {
+            md.push_str(&format!("    - {d}\n"));
+        }
+    }
+    md.push_str(&format!("\n**合计：A={a_total} 行，B={b_total} 行，字段差异={bad}**\n"));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.scratch");
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(dir.join("real-a-roundtrip-report.md"), &md).unwrap();
+    println!("{md}");
+
+    assert_eq!(a_total, b_total, "真实库闭环行数不等");
+    assert_eq!(bad, 0, "真实库闭环存在有损差异，见 .scratch/real-a-roundtrip-report.md");
+}
+
+/// 真·跨系统 E2E 的最后一棒：读入数从 ExportStationSnapshot 回带的 JSON，
+/// 灌进空白磅禾库 B，与真实基准 A 逐表比对。设 BANGHE_DATAWALK_ECHO=<回带.json> 启用。
+#[test]
+fn real_data_a_from_datawalk_echo_is_lossless() {
+    let Ok(path) = std::env::var("BANGHE_DATAWALK_ECHO") else {
+        eprintln!("SKIP real_data_a_from_datawalk_echo_is_lossless：未设 BANGHE_DATAWALK_ECHO");
+        return;
+    };
+    let Ok(a_path) = std::env::var("BANGHE_A_DB") else {
+        eprintln!("SKIP real_data_a_from_datawalk_echo_is_lossless：未设 BANGHE_A_DB");
+        return;
+    };
+    let a = Connection::open_with_flags(&a_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let echoed = std::fs::read_to_string(&path).expect("读数从回带 JSON 失败");
+    let from_datawalk: serde_json::Value = serde_json::from_str(&echoed).expect("数从回带 JSON 非法");
+    let b = db();
+    let report = station_sync::import_station_json(&b, &from_datawalk).expect("回带包导入 B 失败");
+    assert!(report.fk_problems.is_empty(), "外键悬挂：{:?}", report.fk_problems);
+
+    assert_eq!(station_sync::SNAPSHOT_TABLES.len(), 37, "快照表数应为 37");
+    let diffs = station_sync::diff_databases(&a, &b);
+    assert!(diffs.is_empty(), "数从回带后 A≠B，差异 {} 条：\n{}", diffs.len(), diffs.join("\n"));
+    assert!(report.total > 0, "真实库未导入任何行");
+
+    // 把 B 落成文件，供独立 Python 脚本做「非自证」的逐行逐列原始值复核。
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.scratch");
+    let out = dir.join("banghe-B-from-datawalk.db");
+    let _ = std::fs::remove_file(&out);
+    let out_sql = out.to_string_lossy().replace('\'', "''");
+    b.execute(&format!("VACUUM INTO '{out_sql}'"), [])
+        .expect("B 库落盘失败");
+    eprintln!("B 已落盘：{}", out.display());
+}
+
 /// 校验「迁移到云版」v1 导出现在带 PII：直接跑 migration_collect 同款 parties 查询。
 #[test]
 fn migration_v1_parties_include_pii() {
@@ -153,13 +247,13 @@ fn datawalk_passthrough_then_banghe_import_is_lossless() {
     // A
     let a = db();
     seed(&a);
-    // 磅禾导出（覆盖 .scratch），模拟送给数从。
+    // 磅禾导出，模拟送给数从。
+    // 注意：不能复用 .scratch/banghe-A-v2.json —— 该路径由其它用例并发写入，
+    // 框架表时间戳会互相覆盖造成假差异。内存里做字节级 passthrough 更贴近 .NET 真库断言。
     let json = station_sync::export_station_json(&a).expect("导出 v2 失败");
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.scratch/banghe-A-v2.json");
-    std::fs::write(&file, serde_json::to_vec_pretty(&json).unwrap()).expect("写 A-v2 失败");
 
-    // 数从 passthrough = 原样字节回带：直接读回同一文件（.NET 已断言 byte-equal）。
-    let echoed = std::fs::read_to_string(&file).expect("读数从回带失败");
+    // 数从 passthrough = 原样字节回带（.NET 真库已断言 ExportStationSnapshot == 入参）。
+    let echoed = serde_json::to_string(&json).expect("序列化 A-v2 失败");
     let from_datawalk: serde_json::Value = serde_json::from_str(&echoed).expect("回带 JSON 非法");
 
     // 空白磅禾导入回带包 → B
