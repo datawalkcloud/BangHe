@@ -349,6 +349,37 @@ pub fn diff_databases(a: &Connection, b: &Connection) -> Vec<String> {
     diffs
 }
 
+/// 单表逐行逐列比对（任意表，含未纳入迁移的框架表）。返回 (A行数, B行数, 差异明细)。
+/// 按 rowid 对齐；rowid 不同但内容同也计差异（框架表时间戳类）。
+pub fn table_diff(a: &Connection, b: &Connection, table: &str) -> (i64, i64, Vec<String>) {
+    let ar = row_map(a, table);
+    let br = row_map(b, table);
+    let mut diffs = Vec::new();
+    let mut ids: Vec<i64> = ar.keys().chain(br.keys()).copied().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    for id in ids {
+        match (ar.get(&id), br.get(&id)) {
+            (Some(av), Some(bv)) => {
+                let mut cols: Vec<&String> = av.keys().chain(bv.keys()).collect();
+                cols.sort();
+                cols.dedup();
+                for col in cols {
+                    let x = av.get(col).cloned().unwrap_or(Value::Null);
+                    let y = bv.get(col).cloned().unwrap_or(Value::Null);
+                    if x != y {
+                        diffs.push(format!("{table}#{id}.{col}: A={x} B={y}"));
+                    }
+                }
+            }
+            (Some(_), None) => diffs.push(format!("{table}#{id}: 仅 A 有")),
+            (None, Some(_)) => diffs.push(format!("{table}#{id}: 仅 B 有")),
+            (None, None) => {}
+        }
+    }
+    (ar.len() as i64, br.len() as i64, diffs)
+}
+
 fn row_map(conn: &Connection, table: &str) -> std::collections::HashMap<i64, Map<String, Value>> {
     let mut out = std::collections::HashMap::new();
     let cols = match table_columns(conn, table) {
