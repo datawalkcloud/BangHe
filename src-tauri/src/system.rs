@@ -1993,9 +1993,14 @@ fn migration_collect(conn: &Connection, _loc: &Locations) -> Result<serde_json::
         "SELECT code, name, category, default_package_deduct_01kg AS package_deduct_01kg ",
         "FROM grain_variety WHERE deleted_at IS NULL ORDER BY sort_order, code"))?;
     // 往来：编码可空（云版缺编码用名称兜底），身份原文给云版翻自然人/机构。
+    // 现含 PII（证件/电话/住址/额度/车牌/银行账户）：CAST(_enc AS TEXT) 取磅禾明文半态原值，
+    // 云版 ImportBangHeArchive→ApplyPartyProfile 会用其自己的加密域重新落库；额度分→元。
     let parties = query_rows(conn, concat!(
-        "SELECT code, name, party_type AS identity, remark FROM party ",
-        "WHERE deleted_at IS NULL AND status = 'active' ORDER BY code"))?;
+        "SELECT code, name, party_type AS identity, remark, ",
+        "CAST(phone_enc AS TEXT) AS mobile, CAST(id_card_no_enc AS TEXT) AS idNo, address, ",
+        "ROUND(credit_limit_fen/100.0, 2) AS creditLimit, default_vehicle_no AS defaultPlate, ",
+        "bank_name AS bankName, bank_account_name AS accountHolder, CAST(bank_account_enc AS TEXT) AS bankAccountNo ",
+        "FROM party WHERE deleted_at IS NULL AND status = 'active' ORDER BY code"))?;
     let warehouses = query_rows(conn, concat!(
         "SELECT code, name FROM warehouse WHERE deleted_at IS NULL ORDER BY code"))?;
     // 磅单：原始计量单位原样带走（0.1kg、分/吨、分），换算留给云版导入器。
