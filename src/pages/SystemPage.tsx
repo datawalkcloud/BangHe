@@ -886,6 +886,59 @@ function BackupSection() {
     }
   }
 
+  /** v2 全站无损导出：整表逐列（含 PII）导一份全量 JSON，交数从「一键全站导入 ImportStationFull」。 */
+  async function exportStationFull() {
+    setBusy("station-export");
+    try {
+      const doc = await systemApi.stationExportJson();
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const picked = await save({
+        title: "选择全站无损导出文件保存位置",
+        defaultPath: `${csvName("磅禾全站无损v2")}.json`,
+        filters: [{ name: "全站无损 JSON", extensions: ["json"] }],
+      });
+      if (typeof picked !== "string") return;
+      const { invoke } = await import("@tauri-apps/api/core");
+      const path = await invoke<string>("export_write", { path: picked, content: JSON.stringify(doc, null, 2), format: "json" });
+      const tables = (doc.tables ?? {}) as Record<string, unknown>;
+      const n = (k: string) => (Array.isArray(tables[k]) ? tables[k].length : 0);
+      toast.success(
+        <>
+          已导出全站无损 v2（往来 {n("party")}、磅单 {n("weigh_order")}、结算 {n("settlement")}、付款 {n("payment_record")}、库存 {n("stock_movement")}…）：
+          <span className="block break-all text-xs text-muted-foreground">{path}</span>
+          <span className="block text-xs text-muted-foreground">
+            含证号/电话等 PII（当前为明文半态）。到数从「数据迁移」页选这份 JSON 一键导入；数从可逐字节回带还原。
+          </span>
+        </>,
+        { duration: 12_000 },
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** v2 全站无损导入：选数从回带的整包 JSON，灌进当前库（幂等 upsert）。 */
+  async function importStationFull() {
+    setBusy("station-import");
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({ title: "选择数从回带的全站 JSON", multiple: false, filters: [{ name: "全站 JSON", extensions: ["json"] }] });
+      if (typeof picked !== "string") return;
+      const r = await systemApi.stationImportFile(picked);
+      await refetch();
+      toast.success(
+        `全站无损导入完成：写入 ${r.total} 行${r.fk_problems.length ? `，外键悬挂 ${r.fk_problems.length}（需复核）` : "，外键完整"}`,
+        { duration: 10_000 },
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function openMigration(path: string) {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -956,6 +1009,14 @@ function BackupSection() {
         <Button size="sm" variant="outline" disabled={!canBackup || busy !== null} onClick={() => void exportMigration()}>
           <DownloadIcon />
           {busy === "migration" ? "导出中…" : "迁移到云版（导出 JSON）"}
+        </Button>
+        <Button size="sm" variant="outline" disabled={!canBackup || busy !== null} onClick={() => void exportStationFull()}>
+          <DownloadIcon />
+          {busy === "station-export" ? "导出中…" : "全站无损导出（v2 全量）"}
+        </Button>
+        <Button size="sm" variant="outline" disabled={!canBackup || busy !== null} onClick={() => void importStationFull()}>
+          <FolderOpenIcon />
+          {busy === "station-import" ? "导入中…" : "全站无损导入（v2 回带）"}
         </Button>
         <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => void refetch()}>
           刷新

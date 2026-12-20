@@ -174,6 +174,15 @@ export const systemApi = {
   /** 云版迁移导出：一份 JSON 装下品种/往来/仓房/磅单/结算/付款/库存，交给云版「一键导入磅禾数据」。不含任何 PII。 */
   migrationExportJson: (): Promise<Record<string, unknown>> =>
     runningInTauri() ? call<Record<string, unknown>>("migration_export_json") : Promise.reject(new Error(NO_CHANNEL)),
+  /** v2 全站无损导出：整表逐列（含 PII/NULL/REAL/大整数，保留主外键 id）拼一份 JSON，交数从「一键全站导入」。 */
+  stationExportJson: (): Promise<Record<string, unknown>> =>
+    runningInTauri() ? call<Record<string, unknown>>("station_export_json") : Promise.reject(new Error(NO_CHANNEL)),
+  /** v2 全站无损导入：把数从逐字节回带的整包灌进当前库（按 code/uid/单号幂等）。 */
+  stationImportJson: (payload: unknown): Promise<{ total: number; fk_problems: string[]; per_table: { table: string; inserted: number }[] }> =>
+    runningInTauri() ? call("station_import_json", { payload }) : Promise.reject(new Error(NO_CHANNEL)),
+  /** v2 全站无损导入（按文件路径，后端读文件，免 fs 插件）。 */
+  stationImportFile: (path: string): Promise<{ total: number; fk_problems: string[]; per_table: { table: string; inserted: number }[] }> =>
+    runningInTauri() ? call("station_import_file", { path }) : Promise.reject(new Error(NO_CHANNEL)),
   restorePreflight: (name: string): Promise<Preflight> =>
     runningInTauri() ? call<Preflight>("restore_preflight", { name }) : Promise.reject(new Error(NO_CHANNEL)),
   restoreApply: (name: string, confirm: string): Promise<RestoreResult> =>

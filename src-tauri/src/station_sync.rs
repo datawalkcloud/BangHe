@@ -240,14 +240,14 @@ fn check_envelope(json: &Value) -> Result<&Map<String, Value>, String> {
 }
 
 /// 每张表导入统计。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct TableStat {
     pub table: String,
     pub inserted: i64,
 }
 
 /// 导入结果。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct SyncReport {
     pub per_table: Vec<TableStat>,
     pub total: i64,

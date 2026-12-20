@@ -1953,6 +1953,40 @@ pub async fn migration_export_json(app: AppHandle) -> Result<serde_json::Value, 
     read_conn(&app, migration_collect, "云版迁移导出").await
 }
 
+/// v2 全站无损导出：整表逐列（含 PII blob、NULL、REAL、大整数，保留主外键 id）拼成一份 JSON，
+/// 交给数从「一键全站导入 ImportStationFull」。与有损 v1 迁移导出并存，这份是逐值无损的全量包。
+#[tauri::command]
+pub async fn station_export_json(app: AppHandle) -> Result<serde_json::Value, String> {
+    read_conn(&app, |conn, _| crate::station_sync::export_station_json(conn), "全站无损导出").await
+}
+
+/// v2 全站无损导入：把数从逐字节回带的整包灌进当前库（空白或已有，按 code/uid/单号幂等 upsert，
+/// 拓扑序、外键关校验后开、末尾 foreign_key_check 兜底）。返回逐表插入统计与外键悬挂清单。
+#[tauri::command]
+pub async fn station_import_json(app: AppHandle, payload: serde_json::Value) -> Result<crate::station_sync::SyncReport, String> {
+    let pool = pool_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+        crate::station_sync::import_station_json(&guard, &payload)
+    })
+    .await
+    .map_err(|e| format!("全站无损导入任务失败：{e}"))?
+}
+
+/// v2 全站无损导入（按文件路径）：读本地 JSON 再灌库，省得前端引 fs 插件。
+#[tauri::command]
+pub async fn station_import_file(app: AppHandle, path: String) -> Result<crate::station_sync::SyncReport, String> {
+    let payload = std::fs::read_to_string(&path).map_err(|e| format!("读文件失败（{path}）：{e}"))?;
+    let json: serde_json::Value = serde_json::from_str(&payload).map_err(|e| format!("JSON 解析失败：{e}"))?;
+    let pool = pool_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+        crate::station_sync::import_station_json(&guard, &json)
+    })
+    .await
+    .map_err(|e| format!("全站无损导入任务失败：{e}"))?
+}
+
 fn migration_collect(conn: &Connection, _loc: &Locations) -> Result<serde_json::Value, String> {
     // 品种：code/name/category/默认袋重（0.1kg）。云版按 code 建货号、按 name 供磅单名称匹配。
     let varieties = query_rows(conn, concat!(
