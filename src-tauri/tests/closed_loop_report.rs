@@ -91,9 +91,13 @@ fn closed_loop_full_report() {
     md.push_str("- 表 | 纳入迁移 | A行数 | B行数 | 字段差异数 | 结论\n|---|---|---|---|---|---|\n");
 
     let mut sync_bad = 0usize;
+    let (mut a_total, mut b_total) = (0i64, 0i64);
+    let (mut a_biz, mut b_biz) = (0i64, 0i64);
     for t in ALL_TABLES {
         let in_sync = SYNC_TABLES.contains(t);
         let (ac, bc, diffs) = station_sync::table_diff(&a, &b, t);
+        a_total += ac; b_total += bc;
+        if in_sync { a_biz += ac; b_biz += bc; }
         let verdict = if diffs.is_empty() { "一致".to_string() } else if in_sync { sync_bad += diffs.len(); format!("差异{}", diffs.len()) } else { format!("差异{}(预期)", diffs.len()) };
         md.push_str(&format!("| {t} | {} | {ac} | {bc} | {} | {verdict} |\n", if in_sync { "是" } else { "否" }, diffs.len()));
         // 差异列名归集（说明框架表差异性质）。
@@ -108,6 +112,11 @@ fn closed_loop_full_report() {
 
     std::fs::write(dir.join("closed-loop-report.md"), &md).unwrap();
     println!("{md}");
+    println!("TOTALS: A全表={a_total} B全表={b_total} | 业务表 A={a_biz} B={b_biz} | 业务字段差异={sync_bad}");
+
+    // 行数守恒：闭环不改行数。
+    assert_eq!(a_total, b_total, "全表总行数不等");
+    assert_eq!(a_biz, b_biz, "业务表总行数不等");
 
     // 纳入迁移的 31 张表必须逐值无损。
     assert_eq!(sync_bad, 0, "纳入迁移的表存在有损差异，见报告");
