@@ -1,0 +1,41 @@
+{
+  "format": "banghe.receipt-template",
+  "version": 3,
+  "template": {
+    "scenario": "weigh_order",
+    "name": "收购磅单（最小模板）",
+    "paper": "thermal80",
+    "layout": "receipt",
+    "title": "收购磅单",
+    "copyNote": "",
+    "showReprintBadge": true,
+    "showFooter": false,
+    "sections": [
+      {
+        "id": "weigh-minimal",
+        "kind": "kv",
+        "fields": [
+          "party_name",
+          "variety_name",
+          "gross_weight",
+          "tare_weight",
+          "net_weight",
+          "settlement_weight",
+          "price_per_kg",
+          "goods_amount",
+          "payable_amount"
+        ],
+        "fieldContents": {
+          "gross_weight": "{{gross_weight}} kg",
+          "tare_weight": "{{tare_weight}} kg",
+          "net_weight": "{{net_weight}} kg",
+          "settlement_weight": "{{settlement_weight}} kg",
+          "price_per_kg": "{{price_per_kg}} 元/公斤",
+          "goods_amount": "¥{{goods_amount}}",
+          "payable_amount": "¥{{payable_amount}}"
+        }
+      }
+    ],
+    "updatedAt": ""
+  }
+}
