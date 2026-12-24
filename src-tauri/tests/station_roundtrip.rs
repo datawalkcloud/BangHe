@@ -201,44 +201,6 @@ fn real_data_a_from_datawalk_echo_is_lossless() {
     eprintln!("B 已落盘：{}", out.display());
 }
 
-/// 校验「迁移到云版」v1 导出现在带 PII：直接跑 migration_collect 同款 parties 查询。
-#[test]
-fn migration_v1_parties_include_pii() {
-    let a = db();
-    seed(&a);
-    let mut stmt = a
-        .prepare(
-            "SELECT code, name, party_type AS identity, remark, \
-             CAST(phone_enc AS TEXT) AS mobile, CAST(id_card_no_enc AS TEXT) AS idNo, address, \
-             ROUND(credit_limit_fen/100.0, 2) AS creditLimit, default_vehicle_no AS defaultPlate, \
-             bank_name AS bankName, bank_account_name AS accountHolder, CAST(bank_account_enc AS TEXT) AS bankAccountNo \
-             FROM party WHERE deleted_at IS NULL AND status = 'active' ORDER BY code",
-        )
-        .unwrap();
-    let row = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, Option<String>>(6)?,
-                r.get::<_, Option<f64>>(7)?,
-                r.get::<_, Option<String>>(9)?,
-            ))
-        })
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap();
-    let (code, mobile, idno, address, credit, bank) = row;
-    assert_eq!(code, "F001");
-    assert_eq!(mobile.as_deref(), Some("13900000001"), "v1 导出应含电话明文");
-    assert_eq!(idno.as_deref(), Some("410101199001011234"), "v1 导出应含证件明文");
-    assert_eq!(address.as_deref(), Some("某路1号"));
-    assert_eq!(credit, Some(50.0), "额度应分→元");
-    assert_eq!(bank.as_deref(), Some("中国农业银行"));
-}
-
 /// 组合全链路：磅禾(A) 导出 v2 → 数从权威快照 passthrough（逐字节回带，已在 .NET 测验证）→
 /// 磅禾空白库导入该**原样 JSON** → B。因 数从 passthrough 保字节，本用例直接读同一份
 /// `.scratch/banghe-A-v2.json`（= 数从回带内容）导入空白 B，断言与 A 逐值一致。

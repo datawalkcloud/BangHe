@@ -282,7 +282,6 @@ pub fn run() {
             system::backup_import,
             system::export_write,
             system::export_open,
-            system::migration_export_json,
         system::station_export_json,
         system::station_import_json,
         system::station_import_file,

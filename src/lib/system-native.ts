@@ -171,9 +171,6 @@ export const systemApi = {
    *  落盘后就与本机备份同权：预检、校验、恢复全都走原来那套，没有第二条恢复路径。 */
   backupImport: (path: string): Promise<BackupFile> =>
     runningInTauri() ? call<BackupFile>("backup_import", { input: { path } }) : Promise.reject(new Error(NO_CHANNEL)),
-  /** 云版迁移导出：一份 JSON 装下品种/往来/仓房/磅单/结算/付款/库存，交给云版「一键导入磅禾数据」。不含任何 PII。 */
-  migrationExportJson: (): Promise<Record<string, unknown>> =>
-    runningInTauri() ? call<Record<string, unknown>>("migration_export_json") : Promise.reject(new Error(NO_CHANNEL)),
   /** v2 全站无损导出：整表逐列（含 PII/NULL/REAL/大整数，保留主外键 id）拼一份 JSON，交数从「一键全站导入」。 */
   stationExportJson: (): Promise<Record<string, unknown>> =>
     runningInTauri() ? call<Record<string, unknown>>("station_export_json") : Promise.reject(new Error(NO_CHANNEL)),
