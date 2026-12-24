@@ -1521,6 +1521,58 @@ fn phone_holder(conn: &Connection, phone: &str, except_id: Option<i64>) -> Resul
     Ok(taken)
 }
 
+/// 农户改名后，把散落在结算单 / 付款流水上的「收款人姓名 / 户名」**历史文本快照**一并刷成新名，
+/// 保持单据与档案一致。
+///
+/// 结算单的 `payee_name`（收款人姓名）与 `payee_account_name`（收款账户户名）、付款流水的
+/// `payment_record.payee_name` 都是结算 / 付款**当时**写下的文本留痕，不像磅单 / 台账那样实时
+/// `JOIN party` 取档案名；改档案不会自动跟着变。姓名录错后改正档案时，这些留在旧单上的错名要主动同步。
+///
+/// **只改本人收款（`payee_choice=self`）且卖家就是本档案的快照**，避免误伤别人：
+/// ① 结算单的 `party_id` 必须是这个档案，且收款主体 `payee_party_id` 为空或就是本档案
+/// （不是拿姓名串猜人，也不碰归属代发组织 / 别人代收的行，那属于历史留痕）；② 该行存储的文本
+/// 此刻正好等于旧名。二者同时成立，才认定「这处写的就是这个人的名字」。
+///
+/// 返回 `(结算单同步行数, 付款流水同步行数)`，供审计留痕。由 [`save_party`] 在改名的同一事务里调用，
+/// 失败整体回滚，不留半改。
+fn sync_party_name_snapshots(
+    conn: &Connection,
+    party_id: i64,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(usize, usize), String> {
+    if old_name.is_empty() || new_name.is_empty() || old_name == new_name {
+        return Ok((0, 0));
+    }
+    let now = now_iso();
+    let settle_rows = conn
+        .execute(
+            "UPDATE settlement
+                SET payee_name         = CASE WHEN payee_name = ?1 THEN ?2 ELSE payee_name END,
+                    payee_account_name = CASE WHEN payee_account_name = ?1 THEN ?2 ELSE payee_account_name END,
+                    updated_at         = ?4
+              WHERE party_id = ?3
+                AND (payee_party_id = ?3 OR payee_party_id IS NULL)
+                AND (payee_name = ?1 OR payee_account_name = ?1)",
+            params![old_name, new_name, party_id, now],
+        )
+        .map_err(|e| format!("同步结算单历史姓名失败：{e}"))?;
+    let pay_rows = conn
+        .execute(
+            "UPDATE payment_record
+                SET payee_name = ?2
+              WHERE payee_name = ?1
+                AND ((payee_party_id = ?3
+                      AND (settlement_id IN (SELECT id FROM settlement WHERE party_id = ?3)
+                           OR order_id IN (SELECT id FROM weigh_order WHERE party_id = ?3)))
+                     OR (payee_party_id IS NULL
+                         AND settlement_id IN (SELECT id FROM settlement WHERE party_id = ?3)))",
+            params![old_name, new_name, party_id],
+        )
+        .map_err(|e| format!("同步付款流水历史姓名失败：{e}"))?;
+    Ok((settle_rows, pay_rows))
+}
+
 pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput) -> Result<Party, String> {
     let ptype = input.party_type.clone();
     if let Some(code) = &input.default_agency_method_code {
@@ -1550,11 +1602,11 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
 
     match input.id {
         Some(id) => {
-            let original_type: Option<String> = conn
-                .query_row("SELECT party_type FROM party WHERE id = ?1 AND deleted_at IS NULL", params![id], |r| r.get(0))
+            let original: Option<(String, String)> = conn
+                .query_row("SELECT party_type, name FROM party WHERE id = ?1 AND deleted_at IS NULL", params![id], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()
                 .map_err(|e| format!("检查档案失败：{e}"))?;
-            let Some(original_type) = original_type else {
+            let Some((original_type, original_name)) = original else {
                 return Err("该售粮人档案不存在或已删除，无法保存".into());
             };
             if input.status.as_deref() == Some("disabled") || ptype.as_ref().is_some_and(|t| t != &original_type) {
@@ -1614,8 +1666,10 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
                     vals.push(Box::new($val));
                 }};
             }
-            if let Some(v) = input.name.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-                push!("name", v.to_string())
+            // 改名一次算好、下面「同步历史快照」还要复用，别在 push 里就地吞掉。
+            let new_name = input.name.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+            if let Some(v) = &new_name {
+                push!("name", v.clone())
             }
             if let Some(v) = ptype.clone() {
                 push!("party_type", v)
@@ -1674,6 +1728,14 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
                 conn.execute(&sql, rusqlite::params_from_iter(vals.iter().map(|b| b.as_ref())))
                     .map_err(|e| format!("档案保存失败：{e}"))?;
             }
+            // 改了姓名，把结算单/付款流水上以「本人」身份留下的历史姓名快照一并刷成新名。
+            // 与本次改名同事务（`party_save` 走 `write_tx`），同步失败则整笔回滚，不留半改。
+            let mut rename_sync: Option<(usize, usize)> = None;
+            if let Some(nn) = &new_name {
+                if nn.as_str() != original_name.as_str() {
+                    rename_sync = Some(sync_party_name_snapshots(conn, id, &original_name, nn)?);
+                }
+            }
             // 自定义字段按**保存后**的身份过滤：这一枪顺手把农户改成合作社时，新身份下可见的
             // 必填字段要一起判、可见的格要一起写，不能拿改之前的类型去筛。
             if let Some(cv) = &input.custom_values {
@@ -1684,6 +1746,22 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
             }
             let row = get_party(conn, id)?.map(|d| d.party).ok_or_else(|| "档案保存后读取失败".to_string())?;
             audit(conn, actor, "party.update", "party", &row.code, None, None);
+            // 改名动了财务留痕，单独记一笔审计：事后翻台账要能看出「这张旧单上的名字是随档案改名同步刷的」，
+            // 而不是当初就结错了收款人。没改名（rename_sync 为 None）不留痕。
+            if let Some((settle_n, pay_n)) = rename_sync {
+                audit(
+                    conn,
+                    actor,
+                    "party.rename_sync",
+                    "party",
+                    &row.code,
+                    Some(&format!(
+                        "姓名「{original_name}」→「{}」，同步历史姓名快照：{settle_n} 张结算单、{pay_n} 笔付款流水",
+                        row.name
+                    )),
+                    None,
+                );
+            }
             Ok(row)
         }
         None => {

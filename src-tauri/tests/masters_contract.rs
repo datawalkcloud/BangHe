@@ -1703,3 +1703,72 @@ fn deleting_a_variety_clears_its_field_values() {
     delete_variety(&conn, &a, v.id).unwrap();
     assert!(list_custom_field_value_rows(&conn, "grain_variety").unwrap().is_empty(), "删了对象还留着值＝幽灵数据");
 }
+
+/// 改农户姓名要连带把历史单据上的「收款人姓名/户名」文本快照刷成新名、保持一致；
+/// 但只认按 id 关联到本档案、且文本仍等于旧名的行——归属代发组织的行、
+/// 以及同名但另一户的行都不能误伤。见 `orders::sync_party_name_snapshots`。
+#[test]
+fn renaming_a_farmer_syncs_historical_name_snapshots() {
+    let conn = db();
+    let a = actor();
+
+    let farmer = new_party_named(&conn, "张三", "410000199001011234");
+    let other_same_name = new_party_named(&conn, "张三", "410000199001015678");
+    let org = new_party_named(&conn, "西华村集体", "410000199001019999");
+
+    let ins_settle = |settle_no: &str, seller: i64, payee_name: &str, payee_account_name: &str, choice: &str, payee_pid: i64| -> i64 {
+        conn.execute(
+            "INSERT INTO settlement (settle_no, station_id, party_id, business_date, period_from, period_to,
+                order_count, total_net_01kg, total_deduct_01kg, total_settle_01kg, total_goods_fen,
+                total_deduction_fen, total_advance_fen, payable_fen, paid_fen, payment_status,
+                payee_name, payee_account_name, payee_choice, payee_party_id, status, settled_at, settler_id, created_at, created_by)
+             VALUES (?1, (SELECT id FROM station LIMIT 1), ?2, '2026-01-01', '2026-01-01', '2026-01-01',
+                1, 100000, 0, 100000, 10000, 0, 0, 10000, 10000, 'paid',
+                ?3, ?4, ?5, ?6, 'normal', '2026-01-01T10:00:00.000+08:00', 1, '2026-01-01T10:00:00.000+08:00', 1)",
+            params![settle_no, seller, payee_name, payee_account_name, choice, payee_pid],
+        ).unwrap();
+        conn.last_insert_rowid()
+    };
+    let ins_pay = |pay_no: &str, sid: i64, payee_name: &str, payee_pid: i64, purpose: &str| {
+        conn.execute(
+            "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, payee_name, paid_at,
+                operator_id, reversed, created_at, created_by, payee_party_id, payee_purpose)
+             VALUES (?1, ?2, NULL, 10000, 'cash', ?3, '2026-01-01T10:00:00.000+08:00', 1, 0, '2026-01-01T10:00:00.000+08:00', 1, ?4, ?5)",
+            params![pay_no, sid, payee_name, payee_pid, purpose],
+        ).unwrap();
+    };
+
+    // ① 本人结算（self）：收款人姓名/户名快照=旧名，应随改名刷成新名
+    let s_self = ins_settle("JS0001", farmer, "张三", "张三", "self", farmer);
+    ins_pay("FK0001", s_self, "张三", farmer, "self");
+    // ② 本农户结算但由村里代发（org）：快照是组织名，改名不该动它
+    let s_org = ins_settle("JS0002", farmer, "西华村集体", "西华村集体", "org", org);
+    ins_pay("FK0002", s_org, "西华村集体", org, "agency");
+    // ③ 另一户恰好同名「张三」：按 id 关联，不能跟着改
+    let s_other = ins_settle("JS0003", other_same_name, "张三", "张三", "self", other_same_name);
+    ins_pay("FK0003", s_other, "张三", other_same_name, "self");
+
+    save_party(
+        &conn,
+        &a,
+        PartySaveInput { id: Some(farmer), name: Some("张三丰".into()), ..empty_party_save() },
+    ).expect("改名应成功");
+
+    let settle_name = |no: &str| -> (String, String) {
+        conn.query_row("SELECT payee_name, COALESCE(payee_account_name, '') FROM settlement WHERE settle_no=?1", params![no], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+    };
+    let pay_name = |no: &str| -> String {
+        conn.query_row("SELECT payee_name FROM payment_record WHERE pay_no=?1", params![no], |r| r.get(0)).unwrap()
+    };
+
+    assert_eq!(settle_name("JS0001"), ("张三丰".into(), "张三丰".into()), "本人结算的姓名/户名要同步");
+    assert_eq!(pay_name("FK0001"), "张三丰", "本人付款流水要同步");
+    assert_eq!(settle_name("JS0002"), ("西华村集体".into(), "西华村集体".into()), "代发组织的快照不能动");
+    assert_eq!(pay_name("FK0002"), "西华村集体", "代发组织流水不能动");
+    assert_eq!(settle_name("JS0003"), ("张三".into(), "张三".into()), "同名另一户不能跟着改");
+    assert_eq!(pay_name("FK0003"), "张三", "同名另一户的流水不能跟着改");
+    assert_eq!(get_party(&conn, farmer).unwrap().unwrap().party.name, "张三丰");
+    // 改名动了财务留痕，须有一条可追溯的审计
+    let audit_n: i64 = conn.query_row("SELECT COUNT(*) FROM audit_log WHERE action='party.rename_sync' AND entity_no = (SELECT code FROM party WHERE id=?1)", params![farmer], |r| r.get(0)).unwrap();
+    assert_eq!(audit_n, 1, "同步历史快照要留审计");
+}
