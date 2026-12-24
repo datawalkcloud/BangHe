@@ -80,6 +80,7 @@ import { stamp, type PrintVerify } from "@/lib/print-guard";
 // 三处都必须用同一套，否则"制单带出来的价"与"结算框铺出来的价"会不是同一个数
 import { lookupPrice } from "@/lib/settle-defaults";
 import { applyAlign } from "@/lib/scale-align";
+import { weightValueGateOf } from "@/lib/weigh-gate";
 import {
   ALL_SLOTS,
   commitCustomFieldValues,
@@ -1888,6 +1889,11 @@ export const api = {
     await sleep(80);
     const o = orderOf(input.order_no);
     if (!o) return null;
+    // 读数下限（与 Rust `orders.rs::capture`、前端 `lib/weigh-gate.ts` 同一口径）：
+    // 手录皮重允许 0（只有净重的历史单），自动捕获与手录毛重仍须 > 0。
+    if (input.weight_01kg < 0) throw new Error("重量不能为负");
+    const weightMsg = weightValueGateOf(input.weigh_type, input.source, input.weight_01kg);
+    if (weightMsg) throw new Error(weightMsg);
     // 价闸（02 §F1.4）：毛重是"这车粮上磅"的那一刻，价必须在这之前谈定并落在单上。文案与
     // Rust `orders.rs::capture`、前端 `lib/weigh-gate.ts` 逐字一致——三处说的是同一条规矩。
     // 皮重那一捕不设这道闸：空车多重与这车粮值多少钱无关，而先捕皮重的车毛重那一捕照样被拦下。

@@ -2632,8 +2632,21 @@ pub fn capture(conn: &Connection, actor: &AuthProfile, input: CaptureInput) -> R
     if input.source != "scale" && input.source != "manual" {
         return Err(format!("称重来源「{}」不在值域内", input.source));
     }
-    if input.weight_01kg <= 0 {
-        return Err("重量必须大于 0".into());
+    // 读数下限（2026-12-23 口径）：
+    //  - 自动捕获（`scale`，含刷卡推进）毛重 / 皮重都不许为 0——秤上读 0 就是没上磅；
+    //  - 手录皮重允许为 0：线下/历史单有很多只给净重、没有毛重皮重，按「毛重列填净重、
+    //    皮重手录 0」落库，净重 = 毛重 − 0；手录毛重仍须大于 0。
+    // 与前端 `lib/weigh-gate.ts::weightValueGateOf`、mock `api.capture`、Excel 导入同一口径。
+    let zero_manual_tare = input.source == "manual" && input.weigh_type == "tare" && input.weight_01kg == 0;
+    if input.weight_01kg < 0 {
+        return Err("重量不能为负".into());
+    }
+    if input.weight_01kg == 0 && !zero_manual_tare {
+        return Err(if input.source == "scale" {
+            "自动捕获的重量必须大于 0：请确认车辆已上磅、读数稳定；只有净重的单可在皮重格手录 0".into()
+        } else {
+            "毛重必须大于 0；只有净重、没有皮重的单请把净重填进毛重，皮重手录 0".into()
+        });
     }
     type OrderHead = (i64, String, Option<i64>, Option<i64>, i64, i64, Option<i64>);
     let head: Option<OrderHead> = conn
@@ -2684,7 +2697,8 @@ pub fn capture(conn: &Connection, actor: &AuthProfile, input: CaptureInput) -> R
     // 皮重容差：服务端按站点参数独立复算（不信任前端有没有弹过提示）。
     // 超容差不再拦下捕获——数据照常有效，只自动在磅单上记一条警示，
     // 屏显醒目条、时间轴、审计与票面「皮重警示」栏都从这里出。
-    let tare_warning_text = if input.weigh_type == "tare" {
+    // 手录皮重 0 是「无皮重」的记账口径，不是实测空车，不参与容差警示，也不刷新最近皮重基准。
+    let tare_warning_text = if input.weigh_type == "tare" && !zero_manual_tare {
         let mean: Option<i64> = conn
             .query_row("SELECT last_tare_01kg FROM party WHERE id = ?1", params![party_id], |r| r.get(0))
             .ok()
@@ -2788,7 +2802,7 @@ pub fn capture(conn: &Connection, actor: &AuthProfile, input: CaptureInput) -> R
         ],
     )
     .map_err(|e| format!("更新磅单失败：{e}"))?;
-    if input.weigh_type == "tare" && within_tare_tolerance {
+    if input.weigh_type == "tare" && within_tare_tolerance && input.weight_01kg > 0 {
         // 皮重异常判定要用"最近皮重"；仅在容差内刷新，超容差的皮重不得污染基准（§9.6）
         conn.execute(
             "UPDATE party SET last_tare_01kg = ?1, updated_at = ?2, updated_by = ?3 WHERE id = ?4",

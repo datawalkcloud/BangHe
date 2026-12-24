@@ -35,7 +35,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { autoRegisterCard, autoRegisterOn } from "@/lib/card-auto-register";
 import { announce } from "@/lib/voice-prompt";
-import { priceGateOf } from "@/lib/weigh-gate";
+import { priceGateOf, weightValueGateOf } from "@/lib/weigh-gate";
 import type { DeviceConfig, WeighOrder } from "@/mock/types";
 import { grabCaptureFrames } from "@/lib/local-camera";
 import { useDeviceStore } from "@/store/device";
@@ -227,8 +227,10 @@ export function useIcWorkflow({
         return;
       }
       const weight01kg = scale.weight01kg;
-      if (weight01kg <= 0) {
-        toast.error("读数不大于 0，这一刷不记账", sticky(`ic-zero:${o.order_no}`));
+      // 刷卡是自动捕获（source: "scale"）：毛/皮重均不可为 0，与手点 / 手录共用同一份读数闸门
+      const weightMsg = weightValueGateOf(step, "scale", weight01kg);
+      if (weightMsg) {
+        toast.error(weightMsg, sticky(`ic-zero:${o.order_no}`));
         announce("读数是零，这一刷不记账", `ic-zero:${o.order_no}`);
         return;
       }

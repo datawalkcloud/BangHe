@@ -18,6 +18,28 @@
 import type { WeighOrder } from "@/mock/types";
 
 /**
+ * 读数本身的闸门（与 Rust `orders.rs::capture`、mock `api.capture`、Excel 导入同一口径）：
+ *  - **手录皮重允许为 0**：线下/历史单有很多只给净重、没有毛重皮重，按「毛重列填净重、
+ *    皮重手录 0」落库，净重 = 毛重 − 0；
+ *  - **自动捕获（地磅 / 刷卡）的毛重、皮重都不可为 0**：秤上读 0 就是没上磅；
+ *  - 手录毛重仍须大于 0（净重必须为正）。
+ *
+ * 拦下回人话，放行回 `null`。
+ */
+export function weightValueGateOf(
+  type: "gross" | "tare",
+  source: "scale" | "manual",
+  value01kg: number,
+): string | null {
+  if (value01kg > 0) return null;
+  if (value01kg === 0 && type === "tare" && source === "manual") return null;
+  if (source === "scale") {
+    return "自动捕获的重量必须大于 0：请确认车辆已上磅、读数稳定；只有净重的单可在皮重格手录 0";
+  }
+  return "毛重必须大于 0；只有净重、没有皮重的单请把净重填进毛重，皮重手录 0";
+}
+
+/**
  * 这一捕该不该被价闸拦下：拦下回人话，放行回 `null`。
  *
  * `type` 是**这一捕要捕的类型**（毛重 / 皮重）：按质论价，毛重那一捕不设价闸（质量未定、先过磅收进来），

@@ -38,7 +38,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { announce } from "@/lib/voice-prompt";
 import { settleGateOf } from "@/lib/settle-gate";
-import { priceGateOf } from "@/lib/weigh-gate";
+import { priceGateOf, weightValueGateOf } from "@/lib/weigh-gate";
 import { TareCompareDialog, type TareDecision } from "@/components/workstation/TareCompareDialog";
 import { tareDev01kg, tareOverTolerance } from "@/lib/tare-ref";
 import type { DeviceConfig, WeighOrder } from "@/mock/types";
@@ -348,14 +348,19 @@ export function WeighPanel({
       blockOnPrice(priceMsg);
       return;
     }
-    if (value01kg <= 0) {
-      toast.error("读数必须大于 0");
+    // 读数下限：手录皮重允许 0（只有净重、没有毛重皮重的单），自动捕获与手录毛重仍须 > 0。
+    // 与 Rust `orders.rs::capture`、mock `api.capture` 同一口径。
+    const weightMsg = weightValueGateOf(type, source, value01kg);
+    if (weightMsg) {
+      toast.error(weightMsg);
       announce("读数是零，这一笔不记账", `ic-zero:${order.order_no}`);
       return;
     }
     // 皮重容差（05 §4 ②）：超差只附上警示文案照常捕获，不再拦下要授权；判定以服务端复算为准。
     // "超没超"取 `lib/tare-ref` 那一份判据——与皮重参考卡片上那个红色警示态必须是同一个数。
-    const tareDev = type === "tare" ? tareDev01kg(value01kg, mean01kg) : null;
+    // 手录皮重 0 是「无皮重」的记账口径，不是实测空车，不参与容差警示（与服务端一致）。
+    const zeroManualTare = type === "tare" && source === "manual" && value01kg === 0;
+    const tareDev = type === "tare" && !zeroManualTare ? tareDev01kg(value01kg, mean01kg) : null;
     const warning =
       tareDev != null && tareOverTolerance(value01kg, mean01kg, tolerancePct)
         ? `偏差 ${tareDev > 0 ? "+" : "-"}${weight(Math.abs(tareDev), false)} kg（容差 ±${tolerancePct}%）`
