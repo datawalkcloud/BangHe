@@ -100,32 +100,41 @@ export function usePaymentMethodLabel(): (code: string | null | undefined) => st
 }
 
 /**
- * 结算付款方式的唯一候选源：直付 + 代收方式（allowAgency 控制），剔除核销码。
- * PayForm / SettleForm / BatchPayDialog 都从这里取——别再各写一份渠道清单，
- * 那正是"批量付款里选不到村集体代付"这类半截口径的来源。
+ * 结算/付款的可选渠道：启用中的直付方式，剔除核销码。
+ * PayForm / SettleForm / BatchPayDialog / OrgPayDialog 都从这里取——别再各写一份渠道清单。
+ * 「这户的钱交给谁」由代发签约回答（`settlement.payee_choice`，见「往来结算 › 代发组织」），
+ * 不再借用代收方式当主体，所以这一份只有渠道、没有主体。
  */
-export function useSettlementMethods(allowAgency: boolean) {
+export function useSettlementMethods() {
   const { data } = usePaymentMethods();
   return useMemo(() => (data ?? [])
-    .filter(m => m.is_active === 1 && m.code !== "credit_writeoff"
-      && (m.kind === "direct" || (m.kind === "agency" && allowAgency)))
+    .filter(m => m.kind === "direct" && m.is_active === 1 && m.code !== "credit_writeoff")
     .sort((a, b) => a.sort - b.sort)
-    .map(m => ({
-      value: m.code,
-      label: m.kind === "agency" ? `${m.name}（代收付）` : m.name,
-      payee: m.kind === "agency" ? m.through_party_name : null,
-    })), [data, allowAgency]);
+    .map(m => ({ value: m.code, label: m.name })), [data]);
 }
 
-/** 代收方式候选：启用中的 agency 方式（农户默认代收、结算归集、付款挂账筛选共用） */
+/**
+ * 台账/流水「按付款方式筛选」的候选：直付 + 存量代收，**含已停用行**。
+ * 与上面那颗刻意不同：筛选要捞得到历史单据，而那些票的归集码
+ * （`settlement.agency_method_code ?? main_method`）很可能指向早已停用的方式。
+ */
+export function useMethodFilterOptions() {
+  const { data } = usePaymentMethods();
+  return useMemo(() => (data ?? [])
+    .filter(m => m.kind !== "group")
+    .sort((a, b) => a.sort - b.sort)
+    .map(m => ({ value: m.code, label: m.kind === "agency" ? `${m.name}（代收付）` : m.name })), [data]);
+}
+
+/** 存量代收方式（农户档案那个只读兼容的「默认代收方式」格用）：含停用行，否则历史值显示不出来 */
 export function useAgencyMethodOptions() {
   const { data = [], ...rest } = usePaymentMethods();
   const options = useMemo(
     () =>
       data
-        .filter((m) => m.kind === "agency" && m.is_active === 1)
+        .filter((m) => m.kind === "agency")
         .sort((a, b) => a.sort - b.sort)
-        .map((m) => ({ value: m.code, label: m.name, payee: m.through_party_name })),
+        .map((m) => ({ value: m.code, label: m.name, payee: m.through_party_name, disabled: m.is_active !== 1 })),
     [data],
   );
   return { options, ...rest };

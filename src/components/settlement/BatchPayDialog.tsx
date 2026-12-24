@@ -27,7 +27,7 @@ import { money, rmbUpper } from "@/lib/format";
 import { SETTLEMENT_SCAN_LIMIT } from "@/lib/reports-native";
 import { usePaymentMethods, usePaymentMethodLabel, useStaffNames, useSetting, useStation } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
-import { PaymentMethodCascader } from "@/components/settlement/PaymentMethodCascader";
+import { PaymentMethodPicker } from "@/components/settlement/PaymentMethodPicker";
 import { MoneyLine } from "@/components/business/NumField";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -259,9 +259,8 @@ export function BatchPayDialog({
             </div>
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
               支付渠道
-              <PaymentMethodCascader
+              <PaymentMethodPicker
                 rows={methods}
-                allowAgency={false}
                 value={method}
                 onChange={(code) => setMethod(code as PaymentMethod)}
                 invalid={method === ""}

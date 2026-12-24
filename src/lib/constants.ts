@@ -283,7 +283,11 @@ export const PAYMENT_METHOD: Record<string, string> = {
   credit_writeoff: "挂账核销",
 };
 
-/** 与 Rust `payment_methods::MethodDef` 对齐（snake_case 序列化，见 src-tauri/src/payment_methods.rs） */
+/**
+ * 与 Rust `payment_methods::MethodDef` 对齐（snake_case 序列化，见 src-tauri/src/payment_methods.rs）。
+ * `group` 是 0051 的分组节点、0055 起不再产生：库里删净了它，但 `kind` 的 CHECK 值域仍留着这个值
+ * （重建被外键指向的表不值当），所以类型上保留它，界面按「不认识的历史行」过滤掉即可。
+ */
 export type MethodKind = "direct" | "agency" | "group";
 export interface PaymentMethodDef {
   id: number;
@@ -292,8 +296,6 @@ export interface PaymentMethodDef {
   kind: MethodKind;
   through_party_id: number | null;
   through_party_name: string;
-  /** 所属分组（kind='group' 的行）；null=顶层。与 Rust MethodDef.parent_id 对齐 */
-  parent_id: number | null;
   tone: string | null;
   is_system: number;
   is_active: number;

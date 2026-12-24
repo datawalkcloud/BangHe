@@ -1,6 +1,11 @@
 //! 支付方式注册表（payment_method_def）的管理命令。
-//! 内置 6 种 is_system=1：不可改名/改类型/删除；用户可新增自定义方式，
-//! 其中 kind='agency' 即一条「代收付」方式（只绑收款单位，建批时读取档案账户），可增多条。
+//! 内置 6 种 is_system=1：不可改名/改类型/删除；用户可新增自定义**直付**渠道。
+//!
+//! `kind='agency'` 那批代收行自 0052/0053 起是**存量只读**：「这户的钱交给谁」改由
+//! `disbursement_org` + `party_disbursement_contract` + `settlement.payee_choice` 回答，
+//! 代收叶子在结算/付款侧已不可选，本模块也不再允许新建（见 [`save`] 的两道拒）。旧行留着
+//! 只为让历史流水与旧凭证还能反查当初的代收主体，启停/删除照旧走 [`referenced`] 闸。
+//! 同理，0051 的分组树（`kind='group'` / `parent_id`）由 0055 清干净后不再可写。
 use crate::{
     auth::AuthProfile,
     db::migrate::now_iso,
@@ -9,10 +14,6 @@ use crate::{
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
-
-/// 级联分组软上限：含叶子在内最多三层（如 乡镇 › 村）。结算点选界面按此优化，
-/// 不让选一个村要连点四五下。超限即拒绝、不静默截断。
-const MAX_DEPTH: usize = 3;
 
 fn db(e: rusqlite::Error) -> String {
     format!("支付方式读写失败：{e}")
@@ -31,8 +32,6 @@ pub struct MethodDef {
     pub is_active: i64,
     pub sort: i64,
     pub remark: Option<String>,
-    /// 所属分组；None=顶层。代收/直付叶子与分组节点都可挂到一个 kind='group' 行下。
-    pub parent_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -47,9 +46,6 @@ pub struct MethodSaveInput {
     pub kind: Option<String>,
     #[serde(default)]
     pub through_party_id: Option<i64>,
-    /// 归入的分组。省略/`None`＝不改动归属；`Some(0)`＝移回顶层；`Some(>0)`＝移入该分组节点。
-    #[serde(default)]
-    pub parent_id: Option<i64>,
     #[serde(default)]
     pub tone: Option<String>,
     #[serde(default)]
@@ -71,12 +67,11 @@ fn map_row(r: &Row<'_>) -> rusqlite::Result<MethodDef> {
         is_active: r.get(8)?,
         sort: r.get(9)?,
         remark: r.get(10)?,
-        parent_id: r.get(11)?,
     })
 }
 
 const COLS: &str = "SELECT m.id,m.code,m.name,m.kind,m.through_party_id,
-    COALESCE(vp.name,''),m.tone,m.is_system,m.is_active,m.sort,m.remark,m.parent_id
+    COALESCE(vp.name,''),m.tone,m.is_system,m.is_active,m.sort,m.remark
     FROM payment_method_def m LEFT JOIN party vp ON vp.id=m.through_party_id";
 
 fn get_one(c: &Connection, id: i64) -> Result<MethodDef, String> {
@@ -101,85 +96,6 @@ fn require_active_party(c: &Connection, pid: i64) -> Result<(), String> {
     ).optional().map_err(db)?.ok_or_else(|| "请选择启用中的收款单位".into())
 }
 
-/// 分组归属校验：`target` 必须存在、是 kind='group'、且不是自己。
-fn require_group_parent(c: &Connection, target: i64, self_id: Option<i64>) -> Result<(), String> {
-    if Some(target) == self_id {
-        return Err("分组不能挂到自身".into());
-    }
-    let row: Option<String> = c
-        .query_row("SELECT kind FROM payment_method_def WHERE id=?1", [target], |r| r.get(0))
-        .optional()
-        .map_err(db)?;
-    match row.as_deref() {
-        Some("group") => Ok(()),
-        Some(_) => Err("只能归入分组节点，收款方式不能作为上级".into()),
-        None => Err("上级分组不存在，请刷新后重试".into()),
-    }
-}
-
-/// 某节点自身的子树高度（叶子=1，含一层子分组=2…），受 MAX_DEPTH 上界截断防脏数据死循环。
-fn subtree_height(c: &Connection, id: i64) -> Result<usize, String> {
-    let mut total = 1usize;
-    let mut frontier = vec![id];
-    let mut guard = 0usize;
-    while !frontier.is_empty() && total < MAX_DEPTH + 1 {
-        let mut next: Vec<i64> = Vec::new();
-        for f in &frontier {
-            let mut st = c
-                .prepare("SELECT id FROM payment_method_def WHERE parent_id=?1")
-                .map_err(db)?;
-            let kids: Vec<i64> = st
-                .query_map([f], |r| r.get::<_, i64>(0))
-                .map_err(db)?
-                .collect::<Result<_, _>>()
-                .map_err(db)?;
-            next.extend(kids);
-        }
-        if !next.is_empty() {
-            total += 1;
-        }
-        frontier = next;
-        guard += 1;
-        if guard > MAX_DEPTH {
-            break;
-        }
-    }
-    Ok(total)
-}
-
-/// 把 node（None＝新建，无子树）挂进 parent_group 后，整棵子树最深能到第几层（含节点自身）。
-/// 顺带沿上级链校验：每个上级都是分组，且 parent_group 不是 node 的后代（否则成环）。
-fn would_depth(c: &Connection, node_id: Option<i64>, parent_group: i64) -> Result<usize, String> {
-    let subtree = match node_id {
-        Some(id) => subtree_height(c, id)?,
-        None => 1,
-    };
-    let mut depth = 1usize; // parent_group 自身在第 1 层，往上数它挂在哪
-    // parent_id 可空（顶层分组为 NULL）：必须按 Option<i64> 读，r.get::<i64> 撞 NULL 会抛
-    // "Invalid column type Null"。行由 require_group_parent 保证存在，故不用 .optional()。
-    let mut cur: Option<i64> = c
-        .query_row("SELECT parent_id FROM payment_method_def WHERE id=?1", [parent_group], |r| r.get::<_, Option<i64>>(0))
-        .map_err(db)?;
-    while let Some(id) = cur {
-        if node_id == Some(id) {
-            return Err("不能把分组移动到自己的下级里，会形成环".into());
-        }
-        let is_group: String = c
-            .query_row("SELECT kind FROM payment_method_def WHERE id=?1", [id], |r| r.get(0))
-            .optional()
-            .map_err(db)?
-            .ok_or_else(|| "上级分组链路异常，请刷新后重试".to_string())?;
-        if is_group != "group" {
-            return Err("分组树层级异常".into());
-        }
-        depth += 1;
-        cur = c
-            .query_row("SELECT parent_id FROM payment_method_def WHERE id=?1", [id], |r| r.get::<_, Option<i64>>(0))
-            .map_err(db)?;
-    }
-    Ok(subtree + depth)
-}
-
 fn valid_code(code: &str) -> bool {
     let b = code.as_bytes();
     !b.is_empty()
@@ -189,7 +105,18 @@ fn valid_code(code: &str) -> bool {
 pub fn save(c: &Connection, actor: &AuthProfile, input: MethodSaveInput) -> Result<MethodDef, String> {
     let kind = input.kind.clone().unwrap_or_else(|| "direct".into());
     if !matches!(kind.as_str(), "direct" | "agency" | "group") {
-        return Err("方式类型只能是直付、代收或分组".into());
+        return Err("方式类型只能是直付或代收付".into());
+    }
+    if input.id.is_none() {
+        // 分组树随 0055 退场：代收叶子在结算侧已不可选，分组就没有可分的东西了。
+        if kind == "group" {
+            return Err("支付方式不再支持分组，直接新增付款方式即可".into());
+        }
+        // 「这户的钱交给谁」自 0052 起由代发资格 + 签约回答，不再借用支付方式当主体。
+        // 旧代收行仍可改名/启停/删除，只是不再新增。
+        if kind == "agency" {
+            return Err("代收方式已停用，请到「往来结算 › 代发组织」启用代发资格并签约".into());
+        }
     }
     if let Some(name) = input.name.as_deref().map(str::trim) {
         if name.is_empty() {
@@ -211,9 +138,6 @@ pub fn save(c: &Connection, actor: &AuthProfile, input: MethodSaveInput) -> Resu
                 // 内置方式：只允许启停（走 toggle），不许改码/名/类型
                 if input.code.is_some() || input.name.is_some() || input.kind.is_some() {
                     return Err("内置支付方式不可修改编码、名称或类型".into());
-                }
-                if input.parent_id.is_some() {
-                    return Err("内置支付方式不能归入分组".into());
                 }
             }
             let mut sets: Vec<String> = Vec::new();
@@ -245,27 +169,10 @@ pub fn save(c: &Connection, actor: &AuthProfile, input: MethodSaveInput) -> Resu
                 }
                 if Some(pid) != cur.through_party_id {
                     if referenced(c, &cur.code)? {
-                        return Err("已有档案或单据使用此方式，请为其他单位新增支付方式".into());
+                        return Err("已有档案或单据使用此方式，不能改绑单位；新的代发关系请写到「往来结算 › 代发组织」".into());
                     }
                     require_active_party(c, pid)?;
                     push!("through_party_id", pid);
-                }
-            }
-            // 归组 / 移动 / 回顶层：Some(0)=顶层，Some(>0)=移入该分组。省略则不动归属。
-            // 只改 parent_id 不动 code/through_party_id，历史单据引用不受影响。
-            if let Some(req) = input.parent_id {
-                let want = if req == 0 { None } else { Some(req) };
-                if want != cur.parent_id {
-                    match want {
-                        None => push!("parent_id", None::<i64>),
-                        Some(pg) => {
-                            require_group_parent(c, pg, Some(id))?;
-                            if would_depth(c, Some(id), pg)? > MAX_DEPTH {
-                                return Err("分组层级过多，最多三级（如 乡镇 › 村）".into());
-                            }
-                            push!("parent_id", pg);
-                        }
-                    }
                 }
             }
             if !sets.is_empty() {
@@ -296,40 +203,18 @@ pub fn save(c: &Connection, actor: &AuthProfile, input: MethodSaveInput) -> Resu
             if dup {
                 return Err(format!("编码「{code}」已存在"));
             }
-            let through_party_id = match kind.as_str() {
-                "agency" => {
-                    let pid = input.through_party_id.ok_or("请选择收款单位")?;
-                    require_active_party(c, pid)?;
-                    Some(pid)
-                }
-                // 分组节点只是导航容器，不绑收款单位（CHECK 也禁止）
-                "group" => {
-                    if input.through_party_id.is_some() {
-                        return Err("分组节点不能指定收款单位".into());
-                    }
-                    None
-                }
-                _ => None,
-            };
-            // 归组：None/Some(0)＝顶层；Some(>0)＝挂到该分组下，新建无子树只校验自身深度。
-            let parent_id = match input.parent_id {
-                None | Some(0) => None,
-                Some(p) => {
-                    require_group_parent(c, p, None)?;
-                    if would_depth(c, None, p)? > MAX_DEPTH {
-                        return Err("分组层级过多，最多三级（如 乡镇 › 村）".into());
-                    }
-                    Some(p)
-                }
-            };
+            // 走到这里只可能是直付渠道：代收与分组在 `input.id.is_none()` 那道闸门就已被拒。
+            if input.through_party_id.is_some() {
+                return Err("直付方式不能指定代收主体".into());
+            }
             let sort = input.sort.unwrap_or_else(|| {
                 c.query_row("SELECT COALESCE(MAX(sort),0)+10 FROM payment_method_def", [], |r| r.get(0)).unwrap_or(0)
             });
             let tone = input.tone.clone().filter(|t| !t.is_empty());
             c.execute(
-                "INSERT INTO payment_method_def (code,name,kind,through_party_id,parent_id,tone,is_system,is_active,sort,remark,created_at,created_by)
-                 VALUES (?1,?2,?3,?4,?5,?6,0,1,?7,?8,?9,?10)",
-                params![code, name, kind, through_party_id, parent_id, tone, sort,
+                "INSERT INTO payment_method_def (code,name,kind,tone,is_system,is_active,sort,remark,created_at,created_by)
+                 VALUES (?1,?2,?3,?4,0,1,?5,?6,?7,?8)",
+                params![code, name, kind, tone, sort,
                         input.remark.as_deref().map(str::trim).filter(|s| !s.is_empty()), now_iso(), actor.id],
             )
             .map_err(db)?;
@@ -364,15 +249,6 @@ pub fn remove(c: &Connection, actor: &AuthProfile, id: i64) -> Result<String, St
     }
     if referenced(c, &cur.code)? {
         return Err("该支付方式已被单据或档案引用，不能删除，请改为停用".into());
-    }
-    if cur.kind == "group" {
-        // 删分组：先把直属子节点上挂到本组的父级（或顶层），再删本组——绝不级联删代收方式，
-        // 免得把仍在使用、但此刻没被引用的方式一并抹掉。子节点 code 不变，历史单据无影响。
-        c.execute(
-            "UPDATE payment_method_def SET parent_id=?2, updated_at=?3 WHERE parent_id=?1",
-            params![id, cur.parent_id, now_iso()],
-        )
-        .map_err(db)?;
     }
     c.execute("DELETE FROM payment_method_def WHERE id=?1", [id]).map_err(db)?;
     crate::system::try_audit(c, actor, "pmd.delete", "payment_method_def", &cur.code, "删除支付方式")?;

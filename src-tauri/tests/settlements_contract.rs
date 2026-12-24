@@ -617,14 +617,38 @@ fn payment_method_quick_creation() {
     let direct = save(serde_json::json!({ "name": "柜台转账" }));
     assert!(!direct.code.is_empty() && direct.through_party_id.is_none());
 
-    let village = |name: &str, phone: &str| {
+    // 0055 起「这户的钱交给谁」由代发签约回答，代收行只来自存量库，新增被当场拒。
+    let e = match banghe_lib::payment_methods::save(
+        &c,
+        &actor,
+        serde_json::from_value(serde_json::json!({ "name": "新代收", "kind": "agency" })).unwrap(),
+    ) {
+        Ok(_) => panic!("代收方式不该还能新增"),
+        Err(e) => e,
+    };
+    assert!(e.contains("代发组织"), "{e}");
+
+    let by_code = |code: &str| {
+        banghe_lib::payment_methods::list(&c)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.code == code)
+            .expect("存量代收行")
+    };
+    let village = |name: &str, code: &str, phone: &str| {
         let party = save_party(&c, &actor, serde_json::from_value(serde_json::json!({
             "party_type": "village_collective", "name": name, "phone": phone,
         })).unwrap()).unwrap();
-        save(serde_json::json!({ "name": name, "kind": "agency", "through_party_id": party.id }))
+        c.execute(
+            "INSERT INTO payment_method_def (code,name,kind,through_party_id,is_system,is_active,sort,created_at,created_by)
+             VALUES (?1,?2,'agency',?3,0,1,0,datetime('now'),1)",
+            params![code, name, party.id],
+        )
+        .unwrap();
+        by_code(code)
     };
-    let qing = village("青村", "13800001111");
-    let liu = village("柳村", "13800002222");
+    let qing = village("青村", "TQING01", "13800001111");
+    let liu = village("柳村", "TLIU001", "13800002222");
     assert_ne!(qing.code, liu.code);
     assert_ne!(qing.through_party_id, liu.through_party_id);
     assert_eq!(qing.through_party_name, "青村");

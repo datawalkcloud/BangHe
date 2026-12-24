@@ -2318,6 +2318,46 @@ fn migration_0048_preserves_method_links() {
     assert_eq!(violations, 0);
 }
 
+/// 0055 把 0051 的分组树清干净：子节点提到顶层、分组行删除、代收叶子那一行的 code 一字不改
+/// （历史单据引用的就是它）。另一条保险也得真跑得动：万一有脏引用指着分组，宁可留下那行，
+/// 也不许整段迁移回滚——回滚等于把库卡在 0054，开机就是那句 `database disk image is malformed` 之外
+/// 更糟的「schema_version 超出应用支持范围」白屏。
+#[test]
+fn migration_0055_clears_method_group_tree() {
+    let idx = MIGRATIONS
+        .iter()
+        .position(|m| m.name == "0055_retire_method_groups.sql")
+        .expect("0055 必须已在迁移清单里");
+    let mut c = in_memory_migrated("before", &MIGRATIONS[..idx]).unwrap();
+    c.execute_batch(
+        "INSERT INTO party (id,name,party_type,created_at,created_by)
+             VALUES (931,'村集体','village_collective','2026-01-01',1);
+         INSERT INTO payment_method_def (id,code,name,kind,through_party_id,parent_id,created_at,created_by)
+             VALUES (941,'grp_town','城管镇','group',NULL,NULL,'2026-01-01',1),
+                    (942,'grp_village','村1','group',NULL,941,'2026-01-01',1),
+                    (943,'agency_v1','村集体1','agency',931,942,'2026-01-01',1),
+                    (944,'grp_dirty','被档案占住的分组','group',NULL,NULL,'2026-01-01',1);
+         UPDATE party SET default_agency_method_code='grp_dirty' WHERE id=931;",
+    )
+    .unwrap();
+
+    migrate::apply_with(&mut c, "after", None, None, &MIGRATIONS[..=idx]).unwrap();
+
+    let leaf: (String, Option<i64>) = c
+        .query_row("SELECT code, parent_id FROM payment_method_def WHERE id=943", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(leaf, ("agency_v1".to_string(), None), "代收叶子只该被提到顶层，行与 code 都不许动");
+
+    let left: Vec<String> = {
+        let mut st = c.prepare("SELECT code FROM payment_method_def WHERE kind='group' ORDER BY code").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(left, vec!["grp_dirty".to_string()], "没被引用的分组删净；被档案占住的那行留下，FK 不许悬空");
+
+    let violations: i64 = c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(violations, 0, "0055 之后整库不许有悬挂引用");
+}
+
 #[test]
 fn migration_0047_keeps_farmer_references_and_print_history() {
     let idx = MIGRATIONS

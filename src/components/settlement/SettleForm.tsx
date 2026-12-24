@@ -40,7 +40,7 @@ import { actorId, useSession } from "@/store/session";
 import { useHotkey } from "@/hooks/useHotkey";
 import { usePaymentMethods, useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
 import { Choose } from "@/components/business/Choose";
-import { PaymentMethodCascader } from "@/components/settlement/PaymentMethodCascader";
+import { PaymentMethodPicker } from "@/components/settlement/PaymentMethodPicker";
 import { ComboBox } from "@/components/business/ComboBox";
 import { MoneyField, MoneyLine, PriceField, WeightField } from "@/components/business/NumField";
 import { ToneBadge } from "@/components/business/badges";
@@ -563,9 +563,8 @@ export function SettleForm({
         {!agencyPayee && <div className="flex flex-col gap-2">
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
             支付渠道
-            <PaymentMethodCascader
+            <PaymentMethodPicker
               rows={methods}
-              allowAgency={false}
               value={method}
               onChange={(v) => {
                 setMethod(v);

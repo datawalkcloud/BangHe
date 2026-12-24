@@ -61,7 +61,7 @@ export function OrgPayDialog({
   const can = useSession((s) => s.can);
   const methodLabel = usePaymentMethodLabel();
   /** 只列**实际渠道**（直付方式）。代收单位不是支付方式，不该出现在这里（§对现有实现的调整） */
-  const methodOptions = useSettlementMethods(false);
+  const methodOptions = useSettlementMethods();
   const [pickedOrg, setPickedOrg] = useState<number | null>(orgPartyId);
   const orgId = pickedOrg;
 

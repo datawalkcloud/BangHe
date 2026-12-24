@@ -9,7 +9,7 @@ import { money, rmbUpper } from "@/lib/format";
 import { unpaidFen } from "@/lib/settle-gate";
 import { usePaymentMethods, usePaymentMethodLabel, useStaffNames, useStation, useSetting } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
-import { PaymentMethodCascader } from "@/components/settlement/PaymentMethodCascader";
+import { PaymentMethodPicker } from "@/components/settlement/PaymentMethodPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -244,9 +244,8 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
         <>
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
             支付渠道
-            <PaymentMethodCascader
+            <PaymentMethodPicker
               rows={methods}
-              allowAgency={false}
               value={method}
               onChange={(v) => { setMethod(v); setTradeNo(""); setReviewed(""); }}
               disabled={pay.isPending}

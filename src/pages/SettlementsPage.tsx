@@ -20,7 +20,7 @@ import { dateTime, money, rmbUpper, weight } from "@/lib/format";
 import { searchKeyword } from "@/lib/ticket-code";
 import { useSession } from "@/store/session";
 import { toOrg, unpaidFen } from "@/lib/settle-gate";
-import { usePaymentMethodLabel, useSettlementMethods, useSetting, useStaffNames } from "@/hooks/useLookups";
+import { useMethodFilterOptions, usePaymentMethodLabel, useSetting, useStaffNames } from "@/hooks/useLookups";
 import { ALL, Choose } from "@/components/business/Choose";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { PaymentStatusBadge, ToneBadge } from "@/components/business/badges";
@@ -42,8 +42,8 @@ export function SettlementsPage() {
   const navigate = useNavigate();
   const names = useStaffNames();
   const methodLabel = usePaymentMethodLabel();
-  /** 筛选候选：启用中的结算可用方式（直付 + 代收付，剔除核销），与 PayForm/BatchPayDialog 同源 */
-  const methodOptions = useSettlementMethods(true);
+  /** 筛选候选：直付 + 存量代收（含停用），历史票按 agency_method_code ?? main_method 归集 */
+  const methodOptions = useMethodFilterOptions();
   const allowCredit = useSetting("settlement_allow_part_pay").bool;
 
   const [status, setStatus] = useState<SettlePayStatus | "all">("all");

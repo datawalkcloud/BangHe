@@ -18,7 +18,7 @@ import { dateTime, money, orDash, shiftDay, todayISO } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { searchKeyword } from "@/lib/ticket-code";
 import { exportCsvFile } from "@/lib/export-csv";
-import { usePaymentMethodLabel, usePaymentMethods, useSetting, useStaffNames, useStation } from "@/hooks/useLookups";
+import { useMethodFilterOptions, usePaymentMethodLabel, useSetting, useStaffNames, useStation } from "@/hooks/useLookups";
 import { useSilentReceiptPrint } from "@/components/print/receipt/useSilentPrint";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useSession } from "@/store/session";
@@ -47,7 +47,6 @@ export function PaymentsPage() {
   const dueDays = useSetting("payment_due_warn_hours").num / 24;
   const allowCredit = useSetting("settlement_allow_part_pay").bool;
   const methodLabel = usePaymentMethodLabel();
-  const { data: methods = [] } = usePaymentMethods();
 
   const [from, setFrom] = useState(shiftDay(todayISO(), -13));
   const [to, setTo] = useState(todayISO());
@@ -100,17 +99,10 @@ export function PaymentsPage() {
   }, [credits, methodFilter, payeeFilter, kwLower]);
   /** 组织名（流水/挂账行只显示 id，名字从简表里取；取不到就退回流水上的收款人快照）。
    *  useCallback 钉住引用，免得每次渲染都把 columns 打散重算。 */
-  const orgName = useCallback((id: number | null | undefined) => (id == null ? "" : orgs.find((o) => o.party_id === id)?.name ?? ""), [orgs]);  /** 筛选项：启用中的 direct + agency 方式；agency 加个"（代收付）"后缀避免与同名 direct 混淆 */
-  const methodOptions = useMemo(
-    () => [
-      { value: ALL, label: "全部" },
-      ...methods
-        .filter((m) => m.is_active === 1)
-        .sort((a, b) => a.sort - b.sort)
-        .map((m) => ({ value: m.code, label: m.kind === "agency" ? `${m.name}（代收付）` : m.name })),
-    ],
-    [methods],
-  );
+  const orgName = useCallback((id: number | null | undefined) => (id == null ? "" : orgs.find((o) => o.party_id === id)?.name ?? ""), [orgs]);
+  /** 筛选项：直付 + 存量代收（含停用行），与结算台账同一份候选 */
+  const methodChoices = useMethodFilterOptions();
+  const methodOptions = useMemo(() => [{ value: ALL, label: "全部" }, ...methodChoices], [methodChoices]);
 
   const totalFen = useMemo(() => shownPayments.filter((p) => p.reversed === 0).reduce((n, p) => n + p.amount_fen, 0), [shownPayments]);
   const reversedFen = useMemo(() => shownPayments.filter((p) => p.reversed === 1).reduce((n, p) => n + p.amount_fen, 0), [shownPayments]);

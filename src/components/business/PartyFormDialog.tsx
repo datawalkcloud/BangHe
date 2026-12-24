@@ -680,8 +680,8 @@ export function PartyFormDialog({
             <Label className="flex flex-col items-stretch gap-1 text-xs text-muted-foreground sm:col-span-2">
               默认代收方式（旧配置，仅存量核对待用时可见；留空＝直接付给本人）
               <Choose value={form.default_agency_method_code} onChange={v => patch({ default_agency_method_code: v })}
-                options={[{ value: "", label: agencyOptions.length ? "直接付款" : "尚无代收方式，请到「支付方式」新增" },
-                  ...agencyOptions.map(o => ({ value: o.value, label: o.label === o.payee ? o.label : `${o.label}（${o.payee}）` }))]} />
+                options={[{ value: "", label: "直接付款" },
+                  ...agencyOptions.map(o => ({ value: o.value, label: `${o.label === o.payee ? o.label : `${o.label}（${o.payee}）`}${o.disabled ? "（已停用）" : ""}` }))]} />
             </Label>
             <p className="text-xs text-muted-foreground sm:col-span-2">
               这一格只服务还没核对的存量档案。新的「哪家的粮款由谁代发」请写到 <b>往来结算 › 代发组织</b> 的签约里，
