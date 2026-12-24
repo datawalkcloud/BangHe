@@ -539,9 +539,20 @@ details.pane>summary::-webkit-details-marker{display:none}
 
 /* 页脚 */
 .foot{background:var(--ink-green);color:oklch(0.84 0.02 151);padding:66px 0 0}
-.foot-grid{display:grid;grid-template-columns:1.5fr repeat(4,1fr) 160px;gap:40px;padding-bottom:52px}
+.foot-grid{display:grid;grid-template-columns:1.7fr repeat(4,1fr) 160px;gap:40px;padding-bottom:52px}
 .foot .logo-txt strong{color:#fff}
 .foot-tag{margin:20px 0 0;font-size:13px;line-height:2;color:oklch(0.68 0.02 151);max-width:300px}
+/* 数从科技旗下产品：与云财官网（ui/public/home.html）同一块口径，换成本产品为主、云财为外链 */
+.foot-sis{margin-top:24px;padding-top:16px;border-top:1px solid oklch(0.28 0.03 151);max-width:300px}
+.foot-sis-k{display:block;margin-bottom:4px;font:700 10px/1 var(--mono);letter-spacing:.16em;color:oklch(0.6 0.02 151)}
+.foot-sis a{display:flex;align-items:baseline;gap:8px;padding:8px 0;font-size:13.5px;line-height:1.5}
+.foot-sis a b{flex:0 0 auto;font-weight:700;letter-spacing:.06em;color:#fff;white-space:nowrap}
+.foot-sis a i{font-style:normal;font-size:12.5px;color:oklch(0.68 0.02 151)}
+.foot-sis a em{margin-left:auto;font-style:normal;font:600 11px/1.4 var(--mono);letter-spacing:.02em;color:var(--leaf);white-space:nowrap}
+.foot-sis a[aria-current]{cursor:default}
+.foot-sis a[aria-current] em{color:oklch(0.55 0.02 151)}
+.foot-sis a:not([aria-current]):hover b,.foot-sis a:not([aria-current]):hover i{color:#fff}
+.foot-sis a:not([aria-current]):hover em{color:#fff;text-decoration:underline;text-underline-offset:3px}
 /* 页脚「关注公众号」独立列：二维码白底卡片浮在墨绿上 */
 .foot-gzh img{width:130px;height:130px;background:#fff;border-radius:8px;padding:8px}
 .foot h4{margin:0 0 16px;font:700 10px/1 var(--mono);letter-spacing:.18em;color:var(--leaf)}
@@ -602,6 +613,10 @@ dialog.sup[open]{animation:sup-in .16s ease-out}
 .sup-foot .sep{width:1px;height:11px;background:var(--border)}
 @media (max-width:560px){.sup-ch{grid-template-columns:1fr}.sup-c+.sup-c{border-left:0;border-top:var(--hair)}}
 
+@media (max-width:1360px){
+  /* 页脚有 6 个区块，窄于 1360 单行排会挤窄品牌列（旗下产品网址折行），提前收成两列 */
+  .foot-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 @media (max-width:1180px){
   .metrics{grid-template-columns:repeat(3,1fr)}
   .metrics>div:nth-child(3){border-right:0}
@@ -610,7 +625,7 @@ dialog.sup[open]{animation:sup-in .16s ease-out}
   .table-hint{display:block}
   .table-scroll::after{content:"";position:absolute;top:0;right:0;bottom:1px;width:52px;pointer-events:none;
     background:linear-gradient(90deg,transparent,var(--background))}
-  .specs,.cols.c3,.law,.rel,.foot-grid,.wall{grid-template-columns:minmax(0,1fr)}
+  .specs,.cols.c3,.law,.rel,.wall{grid-template-columns:minmax(0,1fr)}
   .sec-head{grid-template-columns:minmax(0,1fr);gap:22px;align-items:start}
   .final-in{grid-template-columns:minmax(0,1fr)}
   /* 首屏两列要 470+560+62=1092 才排得下，加上 --page 两侧 88 就是 1180；
@@ -684,6 +699,8 @@ dialog.sup[open]{animation:sup-in .16s ease-out}
   /* 页脚链接从 18px 抬到 42px，拇指点得中 */
   .foot ul li{margin:0}
   .foot ul a{display:block;padding:11px 0;border-bottom:1px solid oklch(0.22 0.02 151)}
+  .foot-grid>div:first-child{grid-column:1/-1}
+  .foot-sis{max-width:none}
   .foot-bar{gap:2px 20px}
   .foot-bar a{display:inline-block;padding:9px 0}
   .foot-grid{gap:26px}
@@ -1571,6 +1588,11 @@ dialog.sup[open]{animation:sup-in .16s ease-out}
           <span class="logo-txt"><strong>磅禾</strong><small>BANGHE</small></span>
         </a>
         <p class="foot-tag">开源免费的粮站收粮管理系统。地磅、证卡、化验、结算、票据接入一台电脑，断网可用，数据由企业自行掌握。</p>
+        <div class="foot-sis" aria-label="杭州数从科技旗下产品">
+          <span class="foot-sis-k">杭州数从科技 · 旗下产品</span>
+          <a href="#" aria-current="page"><b>磅禾</b><i>粮站收粮系统</i><em>当前站点</em></a>
+          <a href="https://yuncai.datawalk.cn/" target="_blank" rel="noopener noreferrer"><b>云财</b><i>企业财务系统</i><em>yuncai.datawalk.cn ↗</em></a>
+        </div>
       </div>
       <div><h4>产品</h4><ul><li><a href="#workstation">磅房工作台</a></li><li><a href="#ledger">台账与单据</a></li><li><a href="#">结算与付款</a></li><li><a href="#">出库与库存结存</a></li><li><a href="#">报表与大屏</a></li></ul></div>
       <div><h4>硬件</h4><ul><li><a href="#hardware">称重仪表</a></li><li><a href="#hardware">证卡阅读器</a></li><li><a href="#hardware">监控摄像头</a></li><li><a href="#hardware">票据打印</a></li><li><a href="#hardware">设备自诊断</a></li></ul></div>
@@ -1579,7 +1601,7 @@ dialog.sup[open]{animation:sup-in .16s ease-out}
       <div class="foot-gzh"><h4>关注公众号</h4><img src="./img/gzh-qrcode.jpg" alt="磅禾微信公众号二维码" width="130" height="130" loading="lazy"></div>
     </div>
     <div class="foot-bar">
-      <span>© 2026 磅禾 BANGHE</span><span class="sep"></span>
+      <span>© 2026 杭州数从科技 · 磅禾 BANGHE</span><span class="sep"></span>
       <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">浙ICP备2025207105号-4</a><span class="sep"></span>
       <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener">AGPL-3.0 开源协议</a><span class="sep"></span>
       <a href="https://gitee.com/datawalkcloud/BangHe" target="_blank" rel="noopener"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-2px" aria-hidden="true"><path d="M11.984 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.016 0zm6.09 5.333c.328 0 .593.266.592.593v1.482a.594.594 0 0 1-.593.592H9.777c-.982 0-1.778.796-1.778 1.778v5.63c0 .327.266.592.593.592h5.63c.982 0 1.778-.796 1.778-1.778v-.296a.593.593 0 0 0-.592-.593h-4.15a.592.592 0 0 1-.592-.592v-1.482a.593.593 0 0 1 .593-.592h6.815c.327 0 .593.265.593.592v3.408a4 4 0 0 1-4 4H5.926a.593.593 0 0 1-.593-.593V9.778a4.444 4.444 0 0 1 4.445-4.444h8.296Z"/></svg>&nbsp;Gitee 仓库</a><a href="https://github.com/datawalkcloud/BangHe" target="_blank" rel="noopener"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:-2px" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>&nbsp;GitHub 仓库</a><span class="sep"></span>
