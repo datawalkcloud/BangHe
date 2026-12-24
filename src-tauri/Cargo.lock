@@ -244,6 +244,7 @@ dependencies = [
  "jpeg-encoder",
  "openh264",
  "qrcode",
+ "quick-xml",
  "regex",
  "routon-idr",
  "rusqlite",
@@ -261,6 +262,7 @@ dependencies = [
  "thiserror 2.0.20",
  "ticket-core",
  "windows",
+ "zip",
 ]
 
 [[package]]
@@ -6044,6 +6046,7 @@ checksum = "caa8cd6af31c3b31c6631b8f483848b91589021b28fffe50adada48d4f4d2ed1"
 dependencies = [
  "arbitrary",
  "crc32fast",
+ "flate2",
  "indexmap 2.14.2",
  "memchr",
 ]

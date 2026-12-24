@@ -838,6 +838,8 @@ export interface AuditLog {
   entity: string;
   entity_no: string | null;
   reason: string | null;
+  /** 物理删除前的整行快照（真库 audit_log.before_json，仅 order.delete 写） */
+  before_json?: string | null;
   authorized_by: string | null;
   result: "ok" | "denied" | "error";
 }

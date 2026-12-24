@@ -106,6 +106,7 @@ import {
   DEMO_ALIGN,
   orderLabel,
   previewOrderNo,
+  STATION_MASTER_ID,
 } from "./masters";
 import {
   auditLogs,
@@ -2626,6 +2627,91 @@ export const api = {
       }
     }
     return o;
+  },
+
+  /**
+   * 物理删除磅单（不可逆，仅站长；与真库 `order_delete.rs` 同口径）。
+   * 级联清掉称重轨迹、化验、结算/付款、打印日志与审计以外的一切痕迹，审计里留 before_json 快照。
+   */
+  async deleteOrder(input: {
+    order_no: string;
+    reason: string;
+    confirm_paid?: boolean;
+    operator_id?: number;
+  }): Promise<{
+    order_no: string;
+    paid_amount_fen: number;
+    deleted_weigh_records: number;
+    deleted_qc_reports: number;
+    deleted_settlements: string[];
+    deleted_payments: number;
+    deleted_print_logs: number;
+    deleted_attachments: number;
+  } | null> {
+    await sleep(120);
+    const reason = input.reason.trim();
+    const o = orderOf(input.order_no);
+    if (!o) return null;
+    const bill = settlementOfOrder(o.id);
+    const paymentsOfOrder = payments.filter((p) => p.order_id === o.id || (bill && p.settlement_id === bill.id));
+    const paid = o.payment_status === "paid" || o.payment_status === "partial" || o.paid_amount_fen > 0 || paymentsOfOrder.length > 0;
+    if (paid && !input.confirm_paid) {
+      throw new Error(`该磅单已有付款流水（已付 ${(o.paid_amount_fen / 100).toFixed(2)} 元），物理删除会一并抹掉付款记录；请勾选「我已核对付款流水」并填写不少于 12 字的删除原因`);
+    }
+    const min = paid ? 12 : 6;
+    if ([...reason].length < min) {
+      throw new Error(`删除原因不得少于 ${min} 个字（物理删除不可逆，迎检要看得懂为什么删）`);
+    }
+    const now = localIso(new Date());
+    const operator = input.operator_id ?? STATION_MASTER_ID;
+    auditLogs.unshift({
+      id: o.id, at: now, actor_id: operator,
+      actor_name: users.find((u) => u.id === operator)?.display_name ?? "站长",
+      action: "order.delete", entity: "weigh_order", entity_no: o.order_no,
+      reason: `${reason}｜物理删除，原状态 ${o.status}，付款 ${o.payment_status}，已付 ${(o.paid_amount_fen / 100).toFixed(2)} 元`,
+      before_json: JSON.stringify({ order: o }),
+      authorized_by: null, result: "ok",
+    });
+    const report = {
+      order_no: o.order_no,
+      paid_amount_fen: o.paid_amount_fen,
+      deleted_weigh_records: 0,
+      deleted_qc_reports: 0,
+      deleted_settlements: [] as string[],
+      deleted_payments: 0,
+      deleted_print_logs: 0,
+      deleted_attachments: 0,
+    };
+    const idx = orders.findIndex((x) => x.order_no === o.order_no);
+    if (idx >= 0) orders.splice(idx, 1);
+    if (o.qc_report_id != null) {
+      const qi = qcReports.findIndex((r) => r.id === o.qc_report_id);
+      if (qi >= 0) { qcReports.splice(qi, 1); report.deleted_qc_reports = 1; }
+    }
+    if (bill) {
+      if (bill.orders.length <= 1) {
+        const si = settlements.findIndex((s) => s.id === bill.id);
+        if (si >= 0) { settlements.splice(si, 1); report.deleted_settlements.push(bill.settle_no); }
+      } else {
+        bill.orders = bill.orders.filter((x) => x.order_id !== o.id);
+        bill.order_count = bill.orders.length;
+        bill.total_goods_fen = bill.orders.reduce((s, x) => s + x.goods_amount_fen, 0);
+        bill.payable_fen = bill.total_goods_fen - bill.total_deduction_fen + bill.total_advance_fen;
+      }
+    }
+    for (const p of paymentsOfOrder) {
+      const pi = payments.findIndex((x) => x.pay_no === p.pay_no);
+      if (pi >= 0) { payments.splice(pi, 1); report.deleted_payments += 1; }
+    }
+    for (const pl of printsOf(o.order_no)) {
+      const pi = printLogs.findIndex((x) => x.id === pl.id);
+      if (pi >= 0) { printLogs.splice(pi, 1); report.deleted_print_logs += 1; }
+    }
+    if (o.card_no) {
+      const rc = cards.find((c) => c.card_no === normCard(o.card_no!) && c.status === "in_use");
+      if (rc) { rc.status = "in_pool"; rc.order_no = null; }
+    }
+    return report;
   },
 
   /** 补录 / 改派入仓去向：与真库 `order_assign_destination` 同一条归一与留痕口径 */

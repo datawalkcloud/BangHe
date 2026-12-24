@@ -70,7 +70,7 @@ export async function exportCsvFile(opts: {
       <button
         type="button"
         className="break-all text-left underline underline-offset-2 hover:opacity-80"
-        onClick={() => void openFile(path)}
+        onClick={() => void openSavedFile(path)}
       >
         {path}
       </button>
@@ -82,7 +82,8 @@ export async function exportCsvFile(opts: {
   );
 }
 
-async function openFile(path: string) {
+/** 用系统关联程序打开刚保存的文件（导出提示里可点，模板下载后也可点） */
+export async function openSavedFile(path: string) {
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     await invoke("export_open", { path });

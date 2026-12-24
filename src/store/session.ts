@@ -20,6 +20,8 @@ import type { AuthProfile, AuthSession, LoginOutcome, ActionOutcome } from "@/li
 export const PERMISSIONS: Record<string, Role[]> = {
   "order.create": ["station_master", "registrar", "weigher"],
   "order.void": ["station_master", "registrar", "weigher"],
+  /** 物理删除磅单（不可逆，仅站长；已付款需额外确认并填更长原因，与 Rust order_delete.rs 同源） */
+  "order.delete": ["station_master"],
   "order.reverse": ["station_master"],
   /** 补录/改派入仓去向：值仓的活（02 §11），站长兜底 */
   "order.destination": ["station_master", "keeper"],

@@ -83,6 +83,10 @@ jpeg-encoder = "0.6.1"
 # 成本比它省下的那点时间贵）。关掉之后它是一个零依赖的纯 Rust crate，运行时不多带 dll。
 # 不用 `image` 全家桶同理：那要为这一条路捎上 png/webp/tiff 的解码门面与色彩管理。
 jpeg-decoder = { version = "0.3.2", default-features = false }
+# 磅单 Excel 导入：xlsx 本质就是 zip 包里的几张 XML 表。直接在锁文件已有的 zip / quick-xml
+# 上解表头与单元格，不另引 calamine——现场装机常离线，多一个 crate 就多一处构建卡点。
+zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = "0.42.0"
 
 # 添加设备表单要「自动扫描本机连接的打印机」：热敏直连小票机走 ticket-core 的 usbprint 枚举，
 # A4 / 针式这类打印队列打印机则用系统 EnumPrintersW 按名字挑机。复用锁文件里 tauri 已带进来的

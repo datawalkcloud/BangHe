@@ -8,12 +8,14 @@
  * 手录来源的行整行淡黄底 + 「手录」徽章：颜色不是唯一提示，
  * 黑白打印时徽章文字仍然在（05 §6.2）。
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { DownloadIcon, PrinterIcon, SearchIcon, SlidersHorizontalIcon } from "lucide-react";
+import { DownloadIcon, FileDownIcon, PrinterIcon, SearchIcon, SlidersHorizontalIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { runningInTauri } from "@/lib/native";
+import { ordersApi, type OrderImportPreview, type OrderImportReport } from "@/lib/orders-native";
 import type { OrderRow } from "@/mock/api";
 import type { OrderFilters } from "@/mock/types";
 import type { OrderStatus, PaymentStatus, WeightSource } from "@/lib/constants";
@@ -21,7 +23,7 @@ import { searchKeyword } from "@/lib/ticket-code";
 import { ORDER_STATUS, PARTY_TYPE, PAYMENT_STATUS, WEIGHT_SOURCE, OPEN_STATUSES } from "@/lib/constants";
 import { money, orDash, priceNumber, shiftDay, toKg, toYuanPerKg, todayISO, weight, varietyLabel } from "@/lib/format";
 import { csvName } from "@/lib/csv";
-import { exportCsvFile } from "@/lib/export-csv";
+import { exportCsvFile, openSavedFile } from "@/lib/export-csv";
 import { useStaffNames, useVarieties, useCustomFields, useCustomFieldValueRows } from "@/hooks/useLookups";
 import { formatCustomFieldValue } from "@/lib/custom-fields";
 import { useHotkey } from "@/hooks/useHotkey";
@@ -113,6 +115,23 @@ export function OrdersPage() {
   });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchOpen, setBatchOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [importBusy, setImportBusy] = useState(false);
+  const importBusyRef = useRef(false);
+  const [importReport, setImportReport] = useState<OrderImportReport | null>(null);
+  /** 预览结果（只读校验）；确认导入前必须已有预览且全部行合法 */
+  const [importPreview, setImportPreview] = useState<OrderImportPreview | null>(null);
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  /** 校验/导入失败时的错误说明（含逐行原因）；有值时留在导入弹窗里展示，不弹结果窗 */
+  const [importError, setImportError] = useState<string | null>(null);
+  const [templateBusy, setTemplateBusy] = useState(false);
+  /** 物理删除待办：仅站长可见；已付款单要多一道勾选 + 更长原因 */
+  const [deleteTarget, setDeleteTarget] = useState<OrderRow | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [confirmPaid, setConfirmPaid] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const query = useQuery({
     queryKey: ["orders", filters],
@@ -278,6 +297,24 @@ export function OrdersPage() {
           >
             详情
           </Button>
+          {can("order.delete") && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="text-xs text-destructive"
+              title="物理删除磅单（仅站长，不可撤销）"
+              onClick={(e) => {
+                e.stopPropagation();
+                setDeleteTarget(r);
+                setDeleteReason("");
+                setConfirmPaid(false);
+              }}
+            >
+              <Trash2Icon />
+              删除
+            </Button>
+          )}
         </div>
       ),
     };
@@ -293,7 +330,7 @@ export function OrdersPage() {
         sortValue: (r) => formatCustomFieldValue(f, cfValueIndex.get(r.party_id)?.get(f.id)),
       }));
     return [...slots.filter((s) => !s.opt || show[s.opt]).map((s) => s.col), ...cfCols, actionColumn];
-  }, [show, showCf, activePartyFields, cfValueIndex, summary, navigate]);
+  }, [show, showCf, activePartyFields, cfValueIndex, summary, navigate, can]);
 
   async function exportCsv() {
     if (rows.length === 0) {
@@ -356,6 +393,182 @@ export function OrdersPage() {
     onError: () => toast.error("批量打印中断，已打印的张数在打印日志里可查"),
   });
 
+  /** 第一步：只读预览，后端逐行校验并返回全部列；不写库、不建档、不取号 */
+  async function runPreview(path: string) {
+    if (importBusyRef.current) return;
+    importBusyRef.current = true;
+    setPreviewBusy(true);
+    setImportError(null);
+    setImportPreview(null);
+    setPreviewPath(null);
+    try {
+      const preview = await ordersApi.previewOrdersExcel(path);
+      setImportPreview(preview);
+      setPreviewPath(path);
+    } catch (e) {
+      setImportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      importBusyRef.current = false;
+      setPreviewBusy(false);
+    }
+  }
+
+  /** 第二步：确认导入。后端会重新全量校验并整批写入，任何失败都不留数据 */
+  async function confirmImport() {
+    if (importBusyRef.current || !previewPath || !importPreview || importPreview.invalid > 0) return;
+    importBusyRef.current = true;
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      const report = await ordersApi.importOrdersExcel(previewPath);
+      setImportReport(report);
+      setImportOpen(false);
+      setDragOver(false);
+      setImportPreview(null);
+      setPreviewPath(null);
+      await query.refetch();
+      toast.success(`磅单导入完成：共 ${report.imported} 张，已全部写入`);
+    } catch (e) {
+      // 预览后文件被改动或写阶段冲突：清掉预览，要求重新校验
+      setImportPreview(null);
+      setPreviewPath(null);
+      setImportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      importBusyRef.current = false;
+      setImportBusy(false);
+    }
+  }
+
+  /** 弹窗里点「选择文件」：原生文件框选 .xlsx 后先预览校验 */
+  async function pickImportFile() {
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({
+        title: "选择磅单导入 Excel",
+        multiple: false,
+        filters: [{ name: "磅单导入模板", extensions: ["xlsx"] }],
+      });
+      if (typeof picked !== "string") return;
+      await runPreview(picked);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /**
+   * 弹窗打开期间接管系统拖拽：Tauri 把文件落点作为 webview 事件送进来，
+   * HTML5 drop 在原生拖拽开启时收不到，所以监听 onDragDropEvent。
+   * 只收 .xlsx，第一个命中文件先进入预览校验；监听失败不影响「选择文件」。
+   */
+  useEffect(() => {
+    if (!importOpen || !runningInTauri()) return;
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        const off = await getCurrentWebview().onDragDropEvent((event) => {
+          const p = event.payload;
+          if (p.type === "enter" || p.type === "over") {
+            setDragOver(true);
+          } else if (p.type === "leave") {
+            setDragOver(false);
+          } else if (p.type === "drop") {
+            setDragOver(false);
+            if (importBusyRef.current) return;
+            const xlsx = p.paths.find((f) => f.toLowerCase().endsWith(".xlsx"));
+            if (!xlsx) {
+              toast.error("只支持 .xlsx 文件，请按模板填写后拖入");
+              return;
+            }
+            void runPreview(xlsx);
+          }
+        });
+        if (disposed) off();
+        else unlisten = off;
+      } catch {
+        /* 拖拽通道装不上时退回「选择文件」 */
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+      setDragOver(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importOpen]);
+
+  /** 另存导入模板：模板字节在桌面程序里，选位置落盘后提示里可点开 */
+  async function saveTemplate() {
+    setTemplateBusy(true);
+    try {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const picked = await save({
+        title: "保存磅单导入模板",
+        defaultPath: "磅禾-磅单导入模板.xlsx",
+        filters: [{ name: "Excel 工作簿", extensions: ["xlsx"] }],
+      });
+      if (typeof picked !== "string") return;
+      const path = await ordersApi.saveImportTemplate(picked);
+      toast.success(
+        <>
+          已保存磅禾-磅单导入模板{" "}
+          <button
+            type="button"
+            className="break-all text-left underline underline-offset-2 hover:opacity-80"
+            onClick={() => void openSavedFile(path)}
+          >
+            {path}
+          </button>
+        </>,
+        { duration: 10_000 },
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTemplateBusy(false);
+    }
+  }
+
+  const deleteIsPaid = deleteTarget != null && (
+    deleteTarget.payment_status === "paid"
+    || deleteTarget.payment_status === "partial"
+    || deleteTarget.paid_amount_fen > 0
+  );
+  const deleteMinLen = deleteIsPaid ? 12 : 6;
+  const deleteReasonOk = [...deleteReason.trim()].length >= deleteMinLen;
+
+  /** 物理删除：真库事务内级联清理并把删除前整行写进审计，界面只负责二次确认与反馈 */
+  async function confirmDelete() {
+    if (!deleteTarget || !deleteReasonOk || (deleteIsPaid && !confirmPaid)) return;
+    setDeleteBusy(true);
+    try {
+      const report = await ordersApi.deleteOrder({
+        order_no: deleteTarget.order_no,
+        reason: deleteReason.trim(),
+        confirm_paid: confirmPaid,
+      });
+      if (report) {
+        const parts = [
+          `称重轨迹 ${report.deleted_weigh_records} 条`,
+          `化验 ${report.deleted_qc_reports} 张`,
+          `结算单 ${report.deleted_settlements.length} 张`,
+          `付款流水 ${report.deleted_payments} 笔`,
+          `打印日志 ${report.deleted_print_logs} 条`,
+        ];
+        toast.success(`已物理删除 ${report.order_no}（${parts.join(" · ")}；审计保留删除前快照）`);
+      } else {
+        toast.error("磅单不存在或已被删除，请刷新列表");
+      }
+      setDeleteTarget(null);
+      await query.refetch();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
@@ -363,6 +576,21 @@ export function OrdersPage() {
         description={`共 ${query.data?.total ?? 0} 张 · 净重 ${weight(summary?.net_01kg ?? 0)} · 应付 ${money(summary?.payable_fen ?? 0)}`}
         actions={
           <>
+            {runningInTauri() && can("order.create") && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setImportError(null);
+                  setImportPreview(null);
+                  setPreviewPath(null);
+                  setImportOpen(true);
+                }}
+              >
+                <UploadIcon />
+                导入磅单
+              </Button>
+            )}
             <Button
               size="sm"
               variant="outline"
@@ -550,6 +778,242 @@ export function OrdersPage() {
             <Button onClick={() => batch.mutate()} disabled={batch.isPending}>
               <PrinterIcon />
               开始送打
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={importOpen}
+        onOpenChange={(open) => {
+          if (!open && importBusy) return;
+          setImportOpen(open);
+        }}
+      >
+        <DialogContent className={cn("max-w-[520px]", importPreview && "w-[92vw] max-w-[1080px]")}>
+          <DialogHeader>
+            <DialogTitle className="text-sm">{importPreview ? "导入预览 · 确认后写入" : "导入磅单"}</DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed">
+              按模板填写后，把 .xlsx 文件拖到下方区域或点击选择文件；先预览校验全部行与全部列，
+              确认无误后再执行导入。只要有一行不合规就不能确认导入，不会出现部分成功、部分失败。
+            </DialogDescription>
+          </DialogHeader>
+          {importPreview ? (
+            <>
+              <div
+                className={cn(
+                  "rounded border px-2.5 py-2 text-xs leading-relaxed",
+                  importPreview.invalid > 0
+                    ? "border-destructive/40 bg-destructive/5 text-destructive"
+                    : "border-emerald-500/40 bg-emerald-500/5 text-emerald-700 dark:text-emerald-400",
+                )}
+              >
+                共 {importPreview.total} 行 · 校验通过 {importPreview.valid} 行 · 不通过 {importPreview.invalid} 行
+                {importPreview.invalid > 0
+                  ? "。存在不合法的行，不能确认导入；请按下方提示修正 Excel 后重新选择文件。"
+                  : "。全部通过，确认后将整批写入，任一行失败会整体回滚。"}
+                <span className="ml-1 break-all text-muted-foreground">（{previewPath}）</span>
+              </div>
+              <div className="max-h-[46vh] overflow-auto border text-xs">
+                <table className="w-max min-w-full border-collapse">
+                  <thead className="sticky top-0 z-10 bg-muted">
+                    <tr>
+                      <th className="border-b px-2 py-1.5 text-left font-medium">行号</th>
+                      {importPreview.headers.map((h) => (
+                        <th key={h} className="border-b px-2 py-1.5 text-left font-medium whitespace-nowrap">
+                          {h}
+                        </th>
+                      ))}
+                      <th className="border-b px-2 py-1.5 text-left font-medium">校验结果</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {importPreview.rows.map((r) => (
+                      <tr key={r.row} className={r.ok ? "" : "bg-destructive/5"}>
+                        <td className="border-b px-2 py-1 tnum">{r.row}</td>
+                        {importPreview.headers.map((_, i) => (
+                          <td key={i} className="border-b px-2 py-1 whitespace-nowrap">
+                            {r.cells[i] || <span className="text-muted-foreground">—</span>}
+                          </td>
+                        ))}
+                        <td
+                          className={cn(
+                            "border-b px-2 py-1",
+                            r.ok ? "text-emerald-700 dark:text-emerald-400" : "text-destructive",
+                          )}
+                        >
+                          {r.message}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <DialogFooter className="flex-row items-center justify-between gap-2 sm:justify-between">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void pickImportFile()}
+                  disabled={previewBusy || importBusy}
+                >
+                  <UploadIcon />
+                  重新选择文件
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setImportOpen(false)} disabled={importBusy}>
+                    取消
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => void confirmImport()}
+                    disabled={importBusy || previewBusy || importPreview.invalid > 0}
+                  >
+                    {importBusy ? "正在导入…" : `确认导入（${importPreview.valid} 张）`}
+                  </Button>
+                </div>
+              </DialogFooter>
+            </>
+          ) : (
+            <>
+              <div
+                className={cn(
+                  "flex flex-col items-center justify-center gap-2.5 rounded-lg border-2 border-dashed px-6 py-9 text-center transition-colors",
+                  dragOver ? "border-primary bg-primary/5" : "border-muted-foreground/30",
+                  (previewBusy || importBusy) && "opacity-70",
+                )}
+              >
+                <UploadIcon className={cn("size-8", dragOver ? "text-primary" : "text-muted-foreground")} />
+                <p className="text-sm">
+                  {previewBusy
+                    ? "正在校验，请稍候…"
+                    : dragOver
+                      ? "松开鼠标即可预览校验"
+                      : "把 Excel 文件拖到这里"}
+                </p>
+                <p className="text-xs text-muted-foreground">仅支持 .xlsx（Excel / WPS 工作簿），先校验后确认导入</p>
+                <Button size="sm" variant="outline" onClick={() => void pickImportFile()} disabled={previewBusy}>
+                  <UploadIcon />
+                  选择文件
+                </Button>
+              </div>
+              <DialogFooter className="flex-row items-center justify-between gap-2 sm:justify-between">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void saveTemplate()}
+                  disabled={templateBusy || previewBusy}
+                >
+                  <FileDownIcon />
+                  {templateBusy ? "保存中…" : "下载模板（磅禾-磅单导入模板.xlsx）"}
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => setImportOpen(false)} disabled={previewBusy}>
+                  取消
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+          {importError && (
+            <div className="rounded border border-destructive/40 bg-destructive/5 p-2.5 text-xs leading-relaxed text-destructive">
+              <div className="mb-1 font-medium">文件未导入，未写入任何数据</div>
+              <div className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{importError}</div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={importReport !== null} onOpenChange={(open) => { if (!open) setImportReport(null); }}>
+        <DialogContent className="max-w-[720px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm">磅单导入结果</DialogTitle>
+            <DialogDescription className="text-xs">
+              共 {importReport?.total ?? 0} 行 · 已全部写入 {importReport?.imported ?? 0} 张（整批校验通过，无失败行）
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[360px] overflow-y-auto border text-xs">
+            <table className="w-full border-collapse">
+              <thead className="sticky top-0 bg-muted">
+                <tr>
+                  <th className="border-b px-2 py-1.5 text-left font-medium">行号</th>
+                  <th className="border-b px-2 py-1.5 text-left font-medium">售粮人</th>
+                  <th className="border-b px-2 py-1.5 text-left font-medium">结果</th>
+                  <th className="border-b px-2 py-1.5 text-left font-medium">说明 / 单号</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(importReport?.rows ?? []).map((r) => (
+                  <tr key={r.row} className={r.ok ? "" : "bg-destructive/5"}>
+                    <td className="border-b px-2 py-1 tnum">{r.row}</td>
+                    <td className="border-b px-2 py-1">{r.party_name || "—"}</td>
+                    <td className="border-b px-2 py-1">{r.ok ? "成功" : "失败"}</td>
+                    <td className="border-b px-2 py-1">
+                      {r.ok ? (
+                        <>
+                          {r.order_no}
+                          {r.message && r.message !== "导入成功" && (
+                            <span className="ml-1 text-muted-foreground">（{r.message}）</span>
+                          )}
+                        </>
+                      ) : (
+                        r.message
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <DialogFooter>
+            <Button onClick={() => setImportReport(null)}>关闭</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
+        <DialogContent className="max-w-[520px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm text-destructive">物理删除磅单 {deleteTarget?.order_no}</DialogTitle>
+            <DialogDescription className="text-xs">
+              {deleteTarget?.party_name} · 应付 {money(deleteTarget?.payable_amount_fen ?? 0)} · 状态 {deleteTarget ? ORDER_STATUS[deleteTarget.status].label : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="rounded border border-destructive/40 bg-destructive/5 p-2.5 leading-relaxed">
+              磅单行、称重轨迹、化验单、结算与付款流水、打印日志及抓拍附件将<strong>一并从数据库抹除</strong>，
+              不可撤销。删除前整行与关联摘要会写入审计日志，迎检可查「谁、何时、为什么删」。
+              若只是账上作废，请改用详情页的「作废」。
+            </div>
+            {deleteIsPaid && (
+              <label className="flex cursor-pointer items-start gap-2 rounded border border-destructive/40 p-2.5">
+                <Checkbox
+                  checked={confirmPaid}
+                  onCheckedChange={(v) => setConfirmPaid(v === true)}
+                  className="mt-0.5"
+                />
+                <span className="leading-relaxed">
+                  该单已有付款流水（已付 {money(deleteTarget?.paid_amount_fen ?? 0)}），我已核对付款流水并确认线下处理完毕，
+                  同意一并删除付款记录。
+                </span>
+              </label>
+            )}
+            <InlineField label="删除原因">
+              <Input
+                value={deleteReason}
+                onChange={(e) => setDeleteReason(e.target.value)}
+                placeholder={deleteIsPaid ? "至少 12 字，写明付款流水如何核对与处理" : "至少 6 字，写明为什么把这整张磅单抹掉"}
+                className={bareControl}
+                autoFocus
+              />
+            </InlineField>
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setDeleteTarget(null)}>取消</Button>
+            <Button
+              variant="destructive"
+              disabled={deleteBusy || !deleteReasonOk || (deleteIsPaid && !confirmPaid)}
+              onClick={() => void confirmDelete()}
+            >
+              <Trash2Icon />
+              {deleteBusy ? "删除中…" : "确认物理删除"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -17,6 +17,8 @@ pub mod domain;
 pub mod ime;
 pub mod ledger;
 pub mod masters;
+pub mod order_import;
+pub mod order_delete;
 pub mod orders;
 pub mod outbound;
 pub mod payments;
@@ -223,6 +225,10 @@ pub fn run() {
             orders::order_open,
             orders::order_list,
             orders::order_create,
+            order_import::order_import_preview,
+            order_import::order_import_excel,
+            order_import::order_import_template_save,
+            order_delete::order_delete,
             orders::order_capture,
             orders::capture_photo,
             orders::qc_save,

@@ -87,6 +87,49 @@ export type VarietyAdjustInput = Parameters<typeof mock.setOrderVariety>[0];
 export type PriceAdjustInput = Parameters<typeof mock.setOrderPrice>[0];
 export type PrintLogInput = Parameters<typeof mock.logPrint>[0];
 
+/** Rust `order_import::OrderImportPreview`：导入前预览（逐行校验，不写库） */
+export interface OrderImportPreviewRow {
+  row: number;
+  cells: string[];
+  ok: boolean;
+  message: string;
+}
+
+export interface OrderImportPreview {
+  total: number;
+  valid: number;
+  invalid: number;
+  headers: string[];
+  rows: OrderImportPreviewRow[];
+}
+
+/** Rust `order_import::OrderImportReport`：Excel 逐行导入结果 */
+export interface OrderImportReport {
+  total: number;
+  imported: number;
+  failed: number;
+  rows: Array<{ row: number; order_no: string | null; party_name: string; ok: boolean; message: string }>;
+}
+
+/** Rust `order_delete::OrderDeleteInput`：物理删除磅单（仅站长） */
+export interface OrderDeleteInput {
+  order_no: string;
+  reason: string;
+  confirm_paid?: boolean;
+}
+
+/** Rust `order_delete::OrderDeleteReport`：级联清理摘要 */
+export interface OrderDeleteReport {
+  order_no: string;
+  paid_amount_fen: number;
+  deleted_weigh_records: number;
+  deleted_qc_reports: number;
+  deleted_settlements: string[];
+  deleted_payments: number;
+  deleted_print_logs: number;
+  deleted_attachments: number;
+}
+
 export const ordersApi = {
   /* -------------------------------------------------------------- 售粮人 */
   listParties: route1<[keyword: string, type?: Party["party_type"] | "all"], Party[]>("party_list", (kw, type) => mock.listParties(kw, type)),
@@ -131,6 +174,34 @@ export const ordersApi = {
   /** 制单后就地补改车牌 / 备注：不碰钱与状态，过磅结算期间都允许改（对齐 Rust order_update） */
   updateOrder: routeSave<WeighOrder | null, UpdateOrderInput>("order_update", (i) => mock.updateOrder(i)),
   capture: routeSave<WeighOrder | null, CaptureInput>("order_capture", (i) => mock.capture(i)),
+  /**
+   * 按最小模板批量导入磅单 Excel。解表、逐行校验、自动建档与落库全在 Rust `order_import.rs`，
+   * 前端只负责选文件与展示报告；浏览器预览没有原生文件选择通道，因此只支持桌面版。
+   */
+  previewOrdersExcel: (path: string): Promise<OrderImportPreview> =>
+    runningInTauri()
+      ? call<OrderImportPreview>("order_import_preview", { input: { path } })
+      : Promise.reject(new Error("导入磅单仅支持桌面版")),
+  importOrdersExcel: (path: string): Promise<OrderImportReport> =>
+    runningInTauri()
+      ? call<OrderImportReport>("order_import_excel", { input: { path } })
+      : Promise.reject(new Error("导入磅单仅支持桌面版")),
+  /**
+   * 把内嵌的最小导入模板另存到指定路径（路径由保存对话框选），返回实际落盘位置。
+   * 模板字节编进桌面程序，站长不必去仓库或安装目录找文件。
+   */
+  saveImportTemplate: (path: string): Promise<string> =>
+    runningInTauri()
+      ? call<string>("order_import_template_save", { path })
+      : Promise.reject(new Error("下载模板仅支持桌面版")),
+  /**
+   * 物理删除磅单（不可逆，仅站长）。真库在事务内级联清理称重轨迹、化验、结算/付款、
+   * 打印日志与附件，并把删除前快照写进审计；浏览器预览走 mock 同口径闸门。
+   */
+  deleteOrder: (input: OrderDeleteInput): Promise<OrderDeleteReport | null> =>
+    runningInTauri()
+      ? call<OrderDeleteReport | null>("order_delete", { input })
+      : mock.deleteOrder(input),
 
   /* -------------------------------------------------------------- 化验 */
   listQc: route1<[opts?: { onlyPending?: boolean; keyword?: string }], QcReport[]>("qc_list", (opts) => mock.listQc(opts)),

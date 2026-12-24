@@ -1474,7 +1474,7 @@ fn check_agency_links(conn:&Connection,id:i64)->Result<(),String>{
 
 const PARTY_TYPES: &[&str] = &["farmer", "large_grower", "broker", "cooperative", "company", "village_collective"];
 
-fn id_card_fp(no: &str) -> Option<String> {
+pub(crate) fn id_card_fp(no: &str) -> Option<String> {
     // 归一口径必须与落库的 `id_card_no_enc`（`str::trim().to_uppercase()`）一致：否则末位 `x`/`X`
     // 算出两个指纹，`idx_party_fp` 唯一索引与建档查重双双放行 → 同一身份证重复建档。
     let no = no.trim().to_uppercase();
@@ -1490,7 +1490,7 @@ fn id_card_fp(no: &str) -> Option<String> {
 /// `upper(replace(replace(trim(...), '-',''),' ',''))` 同口径。
 /// 空白与 `-` 都不算号码的一部分；归一后为空一律 `None`（存 NULL），
 /// 因为 NULL 不占 `uk_party_phone` 的唯一位——「没填电话」不该互相顶掉。
-fn phone_key(raw: Option<&String>) -> Option<String> {
+pub(crate) fn phone_key(raw: Option<&String>) -> Option<String> {
     let s: String = raw?
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
@@ -1500,7 +1500,7 @@ fn phone_key(raw: Option<&String>) -> Option<String> {
 }
 
 /// 该号码是否已被别的档案占用，返回占用方姓名。`except_id` = 编辑时排除自己。
-fn phone_holder(conn: &Connection, phone: &str, except_id: Option<i64>) -> Result<Option<String>, String> {
+pub(crate) fn phone_holder(conn: &Connection, phone: &str, except_id: Option<i64>) -> Result<Option<String>, String> {
     let taken = match except_id {
         Some(id) => conn
             .query_row(
@@ -3115,7 +3115,7 @@ pub(crate) fn agency_payee(conn: &Connection, code: &str) -> Result<String, Stri
 }
 
 /// 03 §3.1 规则 3 的唯一同构：0.1kg × 分/吨 ÷ 10000 = 分，四舍五入只在最终金额处发生。
-fn amount_fen(settle_01kg: i64, price_fen_per_ton: i64) -> i64 {
+pub(crate) fn amount_fen(settle_01kg: i64, price_fen_per_ton: i64) -> i64 {
     let n = settle_01kg as i128 * price_fen_per_ton as i128;
     ((n + 5000) / 10000) as i64
 }

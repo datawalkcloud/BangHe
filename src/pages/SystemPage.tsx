@@ -499,6 +499,7 @@ const AUDIT_ACTION: Record<string, string> = {
   // 具体改了哪一格由 reason 带（"车牌 X → Y"），动作码这一层保持通用才不会日后加列时撒谎。
   "order.update": "修改磅单登记项",
   "order.void": "作废磅单",
+  "order.delete": "物理删除磅单",
   "order.reverse": "红冲",
   "order.destination": "登记入仓去向",
   "tare.override": "皮重越差授权",
