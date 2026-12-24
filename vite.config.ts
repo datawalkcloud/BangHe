@@ -36,8 +36,8 @@ export default defineConfig(() => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // 3. tell Vite to ignore watching `src-tauri` and temp scratch (locked exe 会让 FSWatcher EBUSY 崩掉)
+      ignored: ["**/src-tauri/**", "**/.scratch/**"],
     },
   },
 }));
