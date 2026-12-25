@@ -39,7 +39,7 @@ import { orDash, weight, weightUnit, weightUnitLabel } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { exportCsvFile } from "@/lib/export-csv";
 import { actorId, useActor, useSession } from "@/store/session";
-import { useDeviceStore, useScaleTick, type ReaderProbe } from "@/store/device";
+import { useDeviceStore, useScaleTick, reloadScaleStream, type ReaderProbe } from "@/store/device";
 import { DeviceStatusLight, ToneBadge } from "@/components/business/badges";
 import { Choose } from "@/components/business/Choose";
 import { PAGE_CARD, CallOut, EmptyState, InfoGrid, PageHeader, SectionTitle } from "@/components/business/layout";
@@ -816,6 +816,14 @@ export function DevicesPage() {
     void queryClient.invalidateQueries({ queryKey: ["devices"] });
     void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     void queryClient.invalidateQueries({ queryKey: ["audits"] });
+    // 改了正在读的那台地磅的串口/波特率/单位：只写库不会让旧读线程跟上，端口还抱着改动前那个
+    // COM 口，界面会一直报旧端口离线（「改成 COM1 存了，横幅还写 COM2」）。重开一次读数流，
+    // scale_start 会停旧线程、按新台账重开端口。只在真机·启用的磅上做；没在流/读别的磅时它是空操作。
+    if (d.kind === "scale" && d.is_mock === 0 && d.is_enabled === 1) {
+      void reloadScaleStream(d.code).then((err) => {
+        if (err) toast.error(`读数流重开失败：${err}`);
+      });
+    }
   }
 
   const createDevice = useMutation({

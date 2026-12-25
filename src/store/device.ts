@@ -765,3 +765,37 @@ export async function selectScale(code: string): Promise<string | null> {
   set({ error: failure });
   return failure;
 }
+
+/**
+ * 设备中心改完这台磅的配置后，让**正在跑的读数流**按新台账重开一次端口。
+ *
+ * 为什么需要它：`read_loop` 是用「改动之前」那份模板起线程的，改串口 / 波特率 / 单位只写了
+ * `device_config`，线程仍抱着旧 COM 口读，界面就会一直报旧端口离线——现场最典型的「把串口改成
+ * COM1 存了，报错横幅还写 COM2、状态也不转绿」。`scale_start` 是「停旧线程 + 重读台账 + 开新
+ * 端口」，重开一次读数流就跟上最新配置，不必重启应用。
+ *
+ * 只在读数流当前确实绑在这台磅上时重开：单槽流被别的磅占着、或还没开流时**不劫持**——那份配置
+ * 会在工作台按默认磅 `openRealScale` 时自然生效，这里硬起反而把界面挪到一台没在用的磅上。
+ * 浏览器预览没有串口通道，直接回 `null`。
+ *
+ * 返回失败原因（中文短句），成功回 `null`；调用方负责 toast 与失效 `["devices"]`。
+ */
+export async function reloadScaleStream(code: string): Promise<string | null> {
+  if (!runningInTauri()) return null;
+  const set = (patch: Partial<ScaleState>) => useDeviceStore.getState().setScale(patch);
+  const live = await nativeScale.status();
+  const snap = live.available ? live.data : undefined;
+  // 读数流没在这台磅上（没在流、或正在读别的磅）：不动单槽流，配置已落库，下次开流自然生效
+  if (!snap?.running || snap.code !== code) return null;
+  // 新帧到位前先压掉旧端口的报错，否则横幅还挂着「串口 COM2…」，看着像改动没生效
+  set({ source: "live", connected: false, stable: false, error: "正在按新配置重开串口…" });
+  let failure: string | null = null;
+  try {
+    const res = await nativeScale.start(code);
+    failure = res.error ?? null;
+  } catch (e) {
+    failure = e instanceof Error ? e.message : String(e);
+  }
+  set({ error: failure });
+  return failure;
+}
