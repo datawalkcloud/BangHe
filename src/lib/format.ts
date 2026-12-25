@@ -87,9 +87,11 @@ export function price(fenPerTon: number | null | undefined): string {
   return `${priceNumber(fenPerTon)} 元/公斤`;
 }
 
-/** 分/吨 → 元/公斤的纯数值，用于比较、输入回填与拼接 */
+/** 分/吨 → 元/公斤的纯数值，用于比较、输入回填与拼接。
+ *  必须一次除以 100000：先 `/1000` 再 `/100` 会在 182.2 这类中间值上二次舍入，
+ *  1.822 会变成 1.8219999999999998，导出表格里直接露出长尾（2026-12-25 现场报「导出的磅单单价不对」）。 */
 export function toYuanPerKg(fenPerTon: number): number {
-  return fenPerTon / 1000 / 100;
+  return fenPerTon / 100000;
 }
 
 /** 元/公斤，2 位小数、最多 3 位（0.001 元/公斤 = 1 元/吨），不带货币符 */
