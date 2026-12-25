@@ -213,6 +213,7 @@ fn qc_input(no: &str) -> SaveQcInput {
         impurity_deduct_01kg: 0,
         inspector_id: None,
         reject_reason: None,
+        base_report_id: None,
     }
 }
 
@@ -732,6 +733,7 @@ fn qc_recheck_chain_and_reject_flow() {
             impurity_deduct_01kg: 50,
             inspector_id: None,
             reject_reason: None,
+            base_report_id: None,
         },
     )
     .unwrap()
@@ -749,7 +751,7 @@ fn qc_recheck_chain_and_reject_flow() {
     let e = save_qc(
         &conn,
         &actor(3, "inspector"),
-        SaveQcInput { order_no: no.clone(), grade: None, decision: "reject".into(), test_method: "visual".into(), indicators: vec![], moisture_deduct_01kg: 0, impurity_deduct_01kg: 0, inspector_id: None, reject_reason: None },
+        SaveQcInput { order_no: no.clone(), grade: None, decision: "reject".into(), test_method: "visual".into(), indicators: vec![], moisture_deduct_01kg: 0, impurity_deduct_01kg: 0, inspector_id: None, reject_reason: None, base_report_id: None },
     )
     .unwrap_err();
     assert!(e.contains("理由") || e.contains("指标"), "先卡理由/指标必填：{e}");
@@ -766,6 +768,7 @@ fn qc_recheck_chain_and_reject_flow() {
             impurity_deduct_01kg: 0,
             inspector_id: None,
             reject_reason: Some("霉变超上限，拒收退粮".into()),
+            base_report_id: None,
         },
     )
     .unwrap()

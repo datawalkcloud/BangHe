@@ -6,9 +6,11 @@
  *  扣水、扣杂公斤数一律由化验员人工填写，写进化验单并留痕。
  *
  * 交互（0914 改版）：没有"保存"按钮——当前磅单存在即可编辑，录入停手后自动保存；
- * 未制单（或岗位无权）时整屏输入全部禁用。每次自动保存仍走 saveQc 的
- * "复检/更正"语义（新增一张有效单、旧单保留），所以只有内容真的变了、
- * 且过了必检项闸门才会发一次写请求，不会逐键打爆化验单链。
+ * 未制单（或岗位无权）时整屏输入全部禁用。只有内容真的变了、且过了必检项闸门才会
+ * 发一次写请求。**一次录入会话只出一张单**（写一个数进一个单）：会话里的第一次
+ * 保存走 saveQc 的"首检/复检"语义新增一张有效单，之后的每次自动保存都带着这张单
+ * 就地更新它——否则填水分、定级、改扣杂各存一轮，一车粮会堆出一串"复检（已失效）"；
+ * 换单再回来算新会话，改动会另立复检单，旧单照旧降级留档。
  *
  * **化验前必须先定品种**（新单在制单时就带着品种，这一行是给存量单 / 被清空的单兜底的）：
  * 化验的指标集与扣量基准全部来自品种档案（`variety.enabled_indicators` / `std_*`），
@@ -230,6 +232,13 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
   /** 本次请求携带的签名与发出时的改动序号，成功后转正，防在飞期间又改了字被误判"已保存" */
   const submitSigRef = useRef<string | null>(null);
   const submitSeqRef = useRef(-1);
+  /**
+   * 本次录入会话已经落库的那张有效化验单：后续自动保存带它做 `base_report_id`，
+   * 让服务端就地更新而不是每改一格就另立一张复检单。换单即清空。
+   */
+  const sessionReportIdRef = useRef<number | null>(null);
+  /** 发出保存时所在的磅单号：在飞期间换单成功回来，不把旧单的落库结果记到新会话头上 */
+  const submitOrderNoRef = useRef<string | null>(null);
   const markTouched = () => {
     editSeqRef.current += 1;
   };
@@ -252,6 +261,7 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
     editSeqRef.current = 0;
     savedSigRef.current = null;
     submitSigRef.current = null;
+    sessionReportIdRef.current = null;
   }, [orderNo]);
 
   // 拿到原化验单时回填（复检/更正就地续改），内容与原单一致时签名先对齐、不触发自动保存
@@ -304,9 +314,12 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
       const payload = payloadOf(metas, buf, grade, decision, method, moistureDeduct, impurityDeduct, rejectReason);
       submitSigRef.current = JSON.stringify(payload);
       submitSeqRef.current = editSeqRef.current;
+      submitOrderNoRef.current = order!.order_no;
       return api.saveQc({
         order_no: order!.order_no,
         inspector_id: actorId(),
+        // 本会话已经存出过一张有效单：带上它就地更新，不再另立复检单
+        base_report_id: sessionReportIdRef.current,
         ...payload,
       });
     },
@@ -318,6 +331,9 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
         return;
       }
       savedSigRef.current = submitSigRef.current;
+      // 本会话的首次落库成功：后续自动保存都刷这一张，不再堆复检单。
+      // 在飞期间若已换单（orderNo 变了），这条结果属于上一张单，不能记到新会话头上。
+      if (submitOrderNoRef.current === orderNo) sessionReportIdRef.current = r.id;
       // 在飞期间又改了字：保持"动过手"状态，让回填让位、改完自动再存一版
       if (editSeqRef.current === submitSeqRef.current) editSeqRef.current = 0;
       toast.success(`化验单 ${r.report_no} 已保存（留样 ${r.retention_no ?? "—"}）`);

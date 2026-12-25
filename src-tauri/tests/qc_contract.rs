@@ -176,6 +176,7 @@ fn accept_qc(conn: &Connection, no: &str) -> banghe_lib::orders::QcReport {
             impurity_deduct_01kg: 0,
             inspector_id: None,
             reject_reason: None,
+            base_report_id: None,
         },
     )
     .unwrap()
@@ -196,6 +197,7 @@ fn recheck_qc(conn: &Connection, no: &str) -> banghe_lib::orders::QcReport {
             impurity_deduct_01kg: 0,
             inspector_id: None,
             reject_reason: None,
+            base_report_id: None,
         },
     )
     .unwrap()
@@ -237,6 +239,79 @@ fn queue_keeps_order_whose_first_report_was_replaced_by_recheck() {
     assert_eq!(first_back.is_effective, 0, "首检已被复检替换为留档");
     assert_eq!(detail.report.indicators.len(), 1);
     assert_eq!(first_back.indicators.len(), 2, "指标明细按 sort_order 全量带出");
+}
+
+/// 同一次录入会话的连续保存 = 就地更新原单（写一个数，进一个单）。
+///
+/// 化验区是"停手即存"：一车粮从填水分到定级要存好几轮，若每轮都走复检链，
+/// 列表里会堆出一串"复检（已失效）"留档。带 `base_report_id`（且它仍是本单有效单）
+/// 时单号不变、不新增行、不降级，明细按最新一次替换；不带（或号已失效）才另立新单。
+#[test]
+fn same_session_save_updates_effective_report_in_place() {
+    let conn = db();
+    ensure_users(&conn);
+    let party = new_party(&conn, "张续", "410101199001010041");
+    let no = new_order(&conn, party, "a");
+    let first = accept_qc(&conn, &no);
+
+    let again = save_qc(
+        &conn,
+        &actor(3, "inspector"),
+        SaveQcInput {
+            order_no: no.clone(),
+            grade: Some("二等".into()),
+            decision: "accept".into(),
+            test_method: "nir".into(),
+            indicators: vec![QcIndicatorInput { code: "moisture".into(), name: "水分".into(), value_num: Some(1450), value_text: None, unit: "0.01pct".into(), std_value: Some(1400), over_std: 1 }],
+            moisture_deduct_01kg: 50,
+            impurity_deduct_01kg: 0,
+            inspector_id: None,
+            reject_reason: None,
+            base_report_id: Some(first.id),
+        },
+    )
+    .unwrap()
+    .expect("同会话续改应就地保存");
+    assert_eq!(again.id, first.id, "同会话续改不许新增化验单");
+    assert_eq!(again.report_no, first.report_no, "单号不变，不浪费 ZJ 号段");
+    assert_eq!(again.is_recheck, 0, "就地更新不改变首检性质");
+    assert_eq!(again.grade.as_deref(), Some("二等"));
+    assert_eq!(again.moisture_deduct_01kg, 50);
+    assert_eq!(again.indicators.len(), 1, "明细按最新一次整体替换");
+    assert_eq!(again.indicators[0].value_num, Some(1450));
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM qc_report WHERE order_id = ?1", params![first.order_id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "一车粮的一次录入只留一张单");
+
+    // base 指向的单已不是本单有效单（被独立复检替换）→ 退回复检链，不许改写留档
+    let second = recheck_qc(&conn, &no);
+    assert_eq!(second.is_recheck, 1, "不带 base 的再录仍是复检另立新单");
+    let stale = save_qc(
+        &conn,
+        &actor(3, "inspector"),
+        SaveQcInput {
+            order_no: no.clone(),
+            grade: Some("三等".into()),
+            decision: "accept".into(),
+            test_method: "nir".into(),
+            indicators: vec![QcIndicatorInput { code: "moisture".into(), name: "水分".into(), value_num: Some(1500), value_text: None, unit: "0.01pct".into(), std_value: Some(1400), over_std: 1 }],
+            moisture_deduct_01kg: 0,
+            impurity_deduct_01kg: 0,
+            inspector_id: None,
+            reject_reason: None,
+            base_report_id: Some(first.id),
+        },
+    )
+    .unwrap()
+    .expect("失效 base 应退回复检链");
+    assert_ne!(stale.id, second.id, "留档单不许被就地改写");
+    assert_eq!(stale.is_recheck, 1);
+    assert_eq!(stale.first_report_id, Some(first.id), "复检仍挂回首检");
+    let eff: i64 = conn
+        .query_row("SELECT COUNT(*) FROM qc_report WHERE order_id = ?1 AND is_effective = 1", params![first.order_id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(eff, 1, "同单同时刻唯一有效报告（不变式 7）");
 }
 
 /// 样品号与留样号：一单一号、号段到天、复检沿用（§3.5 的那条例外，0025 纳入统一取号）。
@@ -329,6 +404,7 @@ fn effective_report_and_labels_stay_one_per_order() {
             impurity_deduct_01kg: 0,
             inspector_id: None,
             reject_reason: Some("水分 18.00% 超拒收红线".into()),
+            base_report_id: None,
         },
     )
     .unwrap()

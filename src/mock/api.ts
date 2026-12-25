@@ -1973,6 +1973,8 @@ export const api = {
     impurity_deduct_01kg: number;
     inspector_id: number;
     reject_reason?: string | null;
+    /** 同一次录入会话的续改：指向本会话刚落库的有效单时**就地更新**，不另立新单（与 Rust `save_qc` 同口径） */
+    base_report_id?: number | null;
   }): Promise<QcReport | null> {
     await sleep(120);
     const o = orderOf(input.order_no);
@@ -1983,6 +1985,31 @@ export const api = {
       throw new Error("本单还没有定收购品种，请先在化验区选定品种再录化验");
     }
     const now = localIso(new Date());
+    // 同会话续改＝写一个数进一个单：号仍是本单有效单时刷回原单，不堆复检留档
+    const base =
+      input.base_report_id != null
+        ? qcReports.find((r) => r.id === input.base_report_id && r.order_id === o.id && r.is_effective === 1)
+        : undefined;
+    if (base) {
+      base.grade = (input.grade as QcReport["grade"]) ?? null;
+      base.decision = input.decision;
+      base.reject_reason = input.reject_reason ?? null;
+      base.moisture_deduct_01kg = input.moisture_deduct_01kg;
+      base.impurity_deduct_01kg = input.impurity_deduct_01kg;
+      base.test_method = input.test_method;
+      base.inspector_id = input.inspector_id;
+      base.inspected_at = now;
+      base.indicators = input.indicators.map((x, i) => ({ ...x, sort_order: i }));
+      o.qc_at = now;
+      o.grade = base.grade;
+      o.inspector_id = input.inspector_id;
+      if (base.decision === "reject") {
+        o.status = "rejected";
+      } else if (o.gross_weight_01kg == null && o.tare_weight_01kg == null) {
+        o.status = "qc_done";
+      }
+      return base;
+    }
     const report: QcReport = {
       id: qcReports.length + 1,
       report_no: `ZJ${station.code}${now.slice(0, 10).replace(/-/g, "")}${String(qcReports.length + 1).padStart(6, "0")}`,

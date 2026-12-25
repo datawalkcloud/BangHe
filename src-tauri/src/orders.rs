@@ -2853,6 +2853,12 @@ pub struct SaveQcInput {
     pub inspector_id: Option<i64>,
     #[serde(default)]
     pub reject_reason: Option<String>,
+    /// 同一次录入会话里连续保存时带上**本会话刚落过库的那张有效单**：就地更新原单，
+    /// 不另发单号、不降级复检。化验区是"停手即存"，一次录完要改好几格，
+    /// 若每格都走复检链，一车粮会堆出一串"复检（已失效）"留档（写一个数进一个单）。
+    /// 缺省或指向的单已不再是本单有效单时，退回复检链语义（另立新单、旧单留档）。
+    #[serde(default)]
+    pub base_report_id: Option<i64>,
 }
 
 const DECISIONS: &[&str] = &["accept", "conditional", "reject"];
@@ -2902,44 +2908,82 @@ pub fn save_qc(conn: &Connection, actor: &AuthProfile, input: SaveQcInput) -> Re
         return Err("磅单挂的品种已被删除，无法保存化验".into());
     }
 
-    // 复检链（不变式 7）：旧的唯一有效报告先降级，新的挂回首检
-    let mut is_recheck = 0i64;
-    let mut first_report_id: Option<i64> = None;
-    if let Some(prev_id) = prev_qc {
-        let prev: Option<(i64, Option<i64>)> = conn
-            .query_row("SELECT is_recheck, first_report_id FROM qc_report WHERE id = ?1 AND is_effective = 1", params![prev_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .map_err(|e| format!("读取原化验单失败：{e}"))?;
-        if let Some((_prev_recheck, prev_first)) = prev {
-            is_recheck = 1;
-            first_report_id = Some(prev_first.unwrap_or(prev_id));
-            conn.execute("UPDATE qc_report SET is_effective = 0 WHERE order_id = ?1 AND is_effective = 1", params![order_id])
-                .map_err(|e| format!("降级原化验单失败：{e}"))?;
-        }
-    }
-
     let now = now_iso();
-    let report_no = next_no(conn, "ZJ")?;
-    // 两枚号与留样到期日都落在**磅单**上（0027）：这里只保证这一单有号，值由下面的
-    // `load_qc` 从 weigh_order 一起带出来——所以不接返回值，接了就是没用的局部变量。
-    order_sample_label(conn, order_id, SampleLabel::Sample)?;
-    order_sample_label(conn, order_id, SampleLabel::Retention)?;
-    order_retention_until(conn, order_id)?;
-    conn.execute(
-        "INSERT INTO qc_report (report_no, order_id, variety_id, grade, decision, reject_reason,
-                moisture_deduct_01kg, impurity_deduct_01kg, test_method, is_recheck, first_report_id,
-                is_effective, inspector_id, inspected_at, created_at, created_by)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?13, ?12)",
-        params![
-            report_no, order_id, variety_id, input.grade, input.decision,
-            input.reject_reason.filter(|s| !s.trim().is_empty()),
-            input.moisture_deduct_01kg.max(0), input.impurity_deduct_01kg.max(0),
-            input.test_method, is_recheck, first_report_id,
-            actor.id, now,
-        ],
-    )
-    .map_err(|e| format!("保存化验单失败：{e}"))?;
-    let report_id = conn.last_insert_rowid();
+    // 同会话续改就地更新（写一个数进一个单）：`base_report_id` 指着的单**仍是本磅单唯一
+    // 有效化验单**时，这次保存只是把同一轮录入的后续改动刷回原单——不发新号、不降级、
+    // 不留复检链。号对不上（首检、或原单已被别的路径替换）才走下面的复检链。
+    let in_place = match input.base_report_id {
+        Some(base) => conn
+            .query_row(
+                "SELECT 1 FROM qc_report WHERE id = ?1 AND order_id = ?2 AND is_effective = 1",
+                params![base, order_id],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| format!("读取原化验单失败：{e}"))?
+            .is_some(),
+        None => false,
+    };
+    let report_id = if in_place {
+        let base = input.base_report_id.unwrap_or_default();
+        // 两枚号与留样到期日挂在磅单上（0027）；号段早于挂号迁移的历史有效单在这里补齐（幂等）
+        order_sample_label(conn, order_id, SampleLabel::Sample)?;
+        order_sample_label(conn, order_id, SampleLabel::Retention)?;
+        order_retention_until(conn, order_id)?;
+        conn.execute(
+            "UPDATE qc_report SET grade = ?1, decision = ?2, reject_reason = ?3,
+                    moisture_deduct_01kg = ?4, impurity_deduct_01kg = ?5, test_method = ?6,
+                    inspector_id = ?7, inspected_at = ?8
+             WHERE id = ?9 AND is_effective = 1",
+            params![
+                input.grade, input.decision,
+                input.reject_reason.filter(|s| !s.trim().is_empty()),
+                input.moisture_deduct_01kg.max(0), input.impurity_deduct_01kg.max(0),
+                input.test_method, actor.id, now, base,
+            ],
+        )
+        .map_err(|e| format!("更新化验单失败：{e}"))?;
+        conn.execute("DELETE FROM qc_indicator WHERE report_id = ?1", params![base])
+            .map_err(|e| format!("清理原化验指标失败：{e}"))?;
+        base
+    } else {
+        // 复检链（不变式 7）：旧的唯一有效报告先降级，新的挂回首检
+        let mut is_recheck = 0i64;
+        let mut first_report_id: Option<i64> = None;
+        if let Some(prev_id) = prev_qc {
+            let prev: Option<(i64, Option<i64>)> = conn
+                .query_row("SELECT is_recheck, first_report_id FROM qc_report WHERE id = ?1 AND is_effective = 1", params![prev_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+                .map_err(|e| format!("读取原化验单失败：{e}"))?;
+            if let Some((_prev_recheck, prev_first)) = prev {
+                is_recheck = 1;
+                first_report_id = Some(prev_first.unwrap_or(prev_id));
+                conn.execute("UPDATE qc_report SET is_effective = 0 WHERE order_id = ?1 AND is_effective = 1", params![order_id])
+                    .map_err(|e| format!("降级原化验单失败：{e}"))?;
+            }
+        }
+        let report_no = next_no(conn, "ZJ")?;
+        // 两枚号与留样到期日都落在**磅单**上（0027）：这里只保证这一单有号，值由下面的
+        // `load_qc` 从 weigh_order 一起带出来——所以不接返回值，接了就是没用的局部变量。
+        order_sample_label(conn, order_id, SampleLabel::Sample)?;
+        order_sample_label(conn, order_id, SampleLabel::Retention)?;
+        order_retention_until(conn, order_id)?;
+        conn.execute(
+            "INSERT INTO qc_report (report_no, order_id, variety_id, grade, decision, reject_reason,
+                    moisture_deduct_01kg, impurity_deduct_01kg, test_method, is_recheck, first_report_id,
+                    is_effective, inspector_id, inspected_at, created_at, created_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?13, ?12)",
+            params![
+                report_no, order_id, variety_id, input.grade, input.decision,
+                input.reject_reason.filter(|s| !s.trim().is_empty()),
+                input.moisture_deduct_01kg.max(0), input.impurity_deduct_01kg.max(0),
+                input.test_method, is_recheck, first_report_id,
+                actor.id, now,
+            ],
+        )
+        .map_err(|e| format!("保存化验单失败：{e}"))?;
+        conn.last_insert_rowid()
+    };
     for (i, x) in input.indicators.iter().enumerate() {
         conn.execute(
             "INSERT INTO qc_indicator (report_id, code, name, value_num, value_text, unit, std_value, over_std, sort_order)
