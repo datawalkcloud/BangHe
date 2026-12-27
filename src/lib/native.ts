@@ -66,6 +66,32 @@ export interface NativeCameraDetect {
   message: string;
 }
 
+/**
+ * 与 Rust `camera::AutoDetect` 对齐（camelCase）。一键探测的回值：除了 {@link NativeCameraDetect}
+ * 那两件，还带着**探成功的那条驱动名**（`onvif` / `hikvision_isapi`），界面照它写台账，
+ * 现场不必知道也不需要选。
+ */
+export interface NativeAutoDetect {
+  driver: string;
+  config: Record<string, string>;
+  message: string;
+}
+
+/**
+ * 与 Rust `onvif::OnvifDevice` 对齐（camelCase）。WS-Discovery 扫到的一台内网摄像机：
+ * `ip` 取自**那条应答报文的源地址**（不是它自己报的 XAddr host，见 onvif.rs 边界①），
+ * `port`/`path` 是它的 ONVIF 服务位置。名称与厂商来自 Scopes，**不需要口令**，
+ * 所以现场可以先认机器、再回去填账号点检测。
+ */
+export interface NativeOnvifDevice {
+  ip: string;
+  port: number;
+  path: string;
+  name: string;
+  hardware: string;
+  vendor: string;
+}
+
 /** 与 Rust `printer::PrintOutcome` 对齐 */
 export interface NativePrintOutcome {
   ok: boolean;
@@ -373,6 +399,40 @@ export const nativeCamera = {
       port: input.port?.trim() ? Number(input.port.trim()) : null,
       user: input.user ?? null,
       password: input.password ?? null,
+    }),
+
+  /**
+   * 探测内网 ONVIF 摄像机（跨品牌：大华 / 宇视 / TP-LINK / Axis / OpenIPC…）。
+   * `onvifPath` 是扫描阶段拿到的服务路径（如 `/onvif/device_service`），填了就先试它，
+   * 省掉一轮候选路径；留空则按常见路径逐个探。
+   */
+  detectOnvif: (input: { host: string; port?: string; user?: string; password?: string; onvifPath?: string }) =>
+    call<NativeCameraDetect>("camera_detect_onvif", {
+      host: input.host,
+      port: input.port?.trim() ? Number(input.port.trim()) : null,
+      user: input.user ?? null,
+      password: input.password ?? null,
+      onvifPath: input.onvifPath?.trim() || null,
+    }),
+
+  /**
+   * 扫一遍局域网的 ONVIF 摄像机（WS-Discovery 探针）。**不需要口令**，所以没填账号也能先看到有几台机。
+   * 组播一轮没结果会自动改定向广播再试一轮，最坏约 6 秒。
+   */
+  discoverOnvif: () => call<NativeOnvifDevice[]>("camera_onvif_discover"),
+
+  /**
+   * 一键探测：**不问现场用的是哪种协议**。后端先按 ONVIF 问摄像机自己拿端点，
+   * 拿不到再退海康 ISAPI 私有探测；两条都不通才回一句带下一步动作的话。
+   * 回值的 `driver` 就是要写进台账的那一档，界面据此落库——现场自始至终不必选驱动。
+   */
+  detectAuto: (input: { host: string; port?: string; user?: string; password?: string; onvifPath?: string }) =>
+    call<NativeAutoDetect>("camera_detect_auto", {
+      host: input.host,
+      port: input.port?.trim() ? Number(input.port.trim()) : null,
+      user: input.user ?? null,
+      password: input.password ?? null,
+      onvifPath: input.onvifPath?.trim() || null,
     }),
 };
 

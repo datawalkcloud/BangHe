@@ -6,6 +6,7 @@
  *   export const api = { orders: (f) => invoke<PageResult<WeighOrder>>("order_list", { f }) , ... }
  * 页面与组件一行不改（05 §8）。
  */
+import type { BankEdit } from "@/lib/party-bank-edit";
 import type {
   AppSetting,
   AuditLog,
@@ -72,7 +73,7 @@ import type {
   ReconcileResult,
   ReconcileRow,
 } from "./types";
-import type { CardStatus, DeviceStatus, OrderStatus, PaperKind, PaymentMethod, PrintChannel } from "@/lib/constants";
+import type { CardStatus, DeviceStatus, FundAccount, FundAccountSaveInput, OrderStatus, PaperKind, PaymentMethod, PaymentMethodDef, PrintChannel } from "@/lib/constants";
 import { DEFAULT_GRADE_TEMPLATE, PARTY_TYPE, VOID_REASON_MIN } from "@/lib/constants";
 import { CUSTOM_FIELD_ENTITY } from "./types";
 import { stamp, type PrintVerify } from "@/lib/print-guard";
@@ -271,6 +272,107 @@ let disSeq = 0;
 let disContractSeq = 0;
 let disSeeded = false;
 
+/* ===================== 企业资金账户（0056，浏览器预览侧同口径） ===================== */
+const FUND_METHOD_NAME: Record<string, string> = { cash: "现金", bank: "银行转账", wechat: "微信", alipay: "支付宝", transfer: "社保卡/一卡通" };
+const mockFundAccountNos = new Map<number, string>();
+let fundAccountSeq = 6;
+/** 支付方式注册表（§9.36）：浏览器预览与真库同形，付款渠道下拉在演示模式也能选 */
+const mockPaymentMethods: PaymentMethodDef[] = [
+  ["cash", "现金", "success", 10],
+  ["bank", "银行转账", "info", 20],
+  ["wechat", "微信", "info", 30],
+  ["alipay", "支付宝", "warning", 40],
+  ["transfer", "社保卡/一卡通", "info", 50],
+  ["credit_writeoff", "挂账核销", "neutral", 60],
+].map(([code, name, tone, sort], i) => ({
+  id: i + 1,
+  code: String(code),
+  name: String(name),
+  kind: "direct" as const,
+  through_party_id: null,
+  through_party_name: "",
+  tone: String(tone),
+  is_system: 1,
+  is_active: 1,
+  sort: Number(sort),
+  remark: null,
+}));
+let pmdSeq = 6;
+const fundAccounts: FundAccount[] = [
+  ["ZJ001", "农行基本户", "bank", "basic", "中国农业银行", "示例粮站", "6228480000006852", 1],
+  ["ZJ002", "工行一般户", "bank", "general", "中国工商银行", "示例粮站", "6222000000003291", 0],
+  ["ZJ003", "农商行收粮专户", "bank", "special", "农村商业银行", "示例粮站", "6217000000008866", 0],
+  ["ZJ004", "出纳现金", "cash", null, null, null, null, 1],
+  ["ZJ005", "企业微信", "wechat", null, null, null, "wx_demo_5621", 1],
+  ["ZJ006", "企业支付宝", "alipay", null, null, null, "ali_demo_3398", 1],
+].map(([code, name, method, btype, bank, holder, no, isDef], i) => {
+  const id = i + 1;
+  if (no) mockFundAccountNos.set(id, String(no));
+  return {
+    id,
+    code: String(code),
+    name: String(name),
+    method_code: String(method),
+    method_name: FUND_METHOD_NAME[String(method)] ?? String(method),
+    bank_account_type: (btype as FundAccount["bank_account_type"]) ?? null,
+    bank_name: (bank as string | null) ?? null,
+    account_name: (holder as string | null) ?? null,
+    account_tail: no ? String(no).slice(-4) : null,
+    is_default: Number(isDef),
+    enabled: 1,
+    sort_order: (i + 1) * 10,
+    remark: null,
+    created_at: "2026-01-01T08:00:00.000+08:00",
+    updated_at: null,
+    today_out_fen: 0,
+    month_out_fen: 0,
+  } satisfies FundAccount;
+});
+
+function fundAccountView(a: FundAccount): FundAccount {
+  const day = disToday();
+  const ym = day.slice(0, 7);
+  const valid = payments.filter((p) => p.reversed === 0 && p.payer_account_id === a.id);
+  return {
+    ...a,
+    method_name: FUND_METHOD_NAME[a.method_code] ?? a.method_name ?? a.method_code,
+    today_out_fen: valid.filter((p) => p.paid_at.slice(0, 10) === day).reduce((n, p) => n + p.amount_fen, 0),
+    month_out_fen: valid.filter((p) => p.paid_at.slice(0, 7) === ym).reduce((n, p) => n + p.amount_fen, 0),
+  };
+}
+
+/** 与 Rust `fund_accounts::resolve_payer` 同口径：后端权威校验 + 快照 */
+function mockResolvePayer(method: string, payerAccountId?: number | null) {
+  if (method === "credit_writeoff") {
+    if (payerAccountId != null) throw new Error("挂账核销不涉及实际资金支付，不能选择付款账户");
+    return null;
+  }
+  let chosen = payerAccountId ?? null;
+  if (chosen == null) {
+    const cands = fundAccounts.filter((a) => a.method_code === method && a.enabled === 1).sort((a, b) => b.is_default - a.is_default || a.sort_order - b.sort_order || a.id - b.id);
+    const pick = cands.find((a) => a.is_default === 1) ?? (cands.length === 1 ? cands[0] : undefined);
+    if (pick) chosen = pick.id;
+    else if (method === "bank") {
+      throw new Error(cands.length === 0 ? "银行转账必须选择付款账户，请先到「资金账户」维护银行账户" : "银行转账必须明确选择付款账户");
+    } else return null;
+  }
+  const acc = fundAccounts.find((a) => a.id === chosen);
+  if (!acc) throw new Error("付款账户不存在或已删除，请刷新后重新选择");
+  if (acc.enabled !== 1) throw new Error(`付款账户「${acc.name}」已停用，不能用于新增付款`);
+  if (acc.method_code !== method) throw new Error(`付款账户「${acc.name}」是「${FUND_METHOD_NAME[acc.method_code] ?? acc.method_code}」账户，与当前支付方式不匹配`);
+  return { id: acc.id, name: acc.name, bank_name: acc.bank_name, holder_name: acc.account_name, account_tail: acc.account_tail };
+}
+
+function payerFields(p: ReturnType<typeof mockResolvePayer>) {
+  return {
+    payer_account_id: p?.id ?? null,
+    payer_account_name: p?.name ?? null,
+    payer_bank_name: p?.bank_name ?? null,
+    payer_holder_name: p?.holder_name ?? null,
+    payer_account_tail: p?.account_tail ?? null,
+  };
+}
+
 function disToday(): string {
   return localIso(new Date()).slice(0, 10);
 }
@@ -404,7 +506,85 @@ function disSeed(): void {
 // 不能等用户先点进代发组织页才有数据（真库那边由站长建好资格与签约，形状一致）。
 disSeed();
 
+export type PartyBankInput = { party_id: number; bank_name: string; holder: string; account_no: string };
+type MockBank = PartyBankInput & { id: number; is_default: boolean };
+let bankSeq = 0;
+const partyBanks: MockBank[] = [];
+
+function activeBanks(partyId: number) {
+  const p = disParty(partyId);
+  const primary = p?.bank_account?.trim();
+  const holder = p?.bank_account_name?.trim() || p?.name || "";
+  const bank = p?.bank_name?.trim() || "";
+  const old = partyBanks.findIndex(a => a.party_id === partyId && a.is_default);
+  if (old >= 0 && (partyBanks[old].account_no !== primary || partyBanks[old].bank_name !== bank || partyBanks[old].holder !== holder)) partyBanks.splice(old, 1);
+  if (primary && !partyBanks.some(a => a.party_id === partyId && a.is_default)) {
+    partyBanks.unshift({ id: ++bankSeq, party_id: partyId, holder, bank_name: bank, account_no: primary, is_default: true });
+  }
+  return partyBanks.filter(a => a.party_id === partyId);
+}
+
+function planMockBanks(partyId: number | null, name: string, edit: BankEdit) {
+  const current = partyId == null ? [] : activeBanks(partyId);
+  const byId = new Map(current.map(a => [a.id, a]));
+  const expected = new Set(edit.expected_ids);
+  if (expected.size !== edit.expected_ids.length || expected.size !== current.length || current.some(a => !expected.has(a.id)))
+    throw new Error("收款账户已变更，请刷新档案后重新提交");
+  if (edit.rows.length && edit.rows.filter(r => r.is_default).length !== 1)
+    throw new Error("请选择一个默认收款账户");
+
+  const seen = new Set<string>();
+  const rows = edit.rows.map(r => {
+    const old = r.id == null ? undefined : byId.get(r.id);
+    if (r.id != null && (!old || !byId.delete(r.id))) throw new Error("账户重复或不属于当前农户单位");
+    const account_no = r.account_no.trim() || old?.account_no || "";
+    if ((!old || r.account_no.trim()) && !/^\d{4,40}$/.test(account_no)) throw new Error("收款账号需为 4 至 40 位数字");
+    if (seen.has(account_no)) throw new Error("存在重复的收款账号");
+    seen.add(account_no);
+    const bank_name = r.bank_name.trim();
+    if (!bank_name && old?.bank_name !== "") throw new Error("请填写开户银行");
+    const holder = r.holder.trim() || name.trim();
+    const unchanged = old && old.account_no === account_no && old.holder === holder &&
+      old.bank_name === bank_name && old.is_default === r.is_default;
+    return { id: unchanged ? old.id : null, account_no, holder, bank_name, is_default: r.is_default };
+  });
+  const primary = rows.find(r => r.is_default);
+  return {
+    fields: {
+      bank_name: primary?.bank_name ?? "",
+      bank_account: primary?.account_no ?? "",
+      bank_account_name: edit.rows.find(r => r.is_default)?.holder.trim() ?? "",
+    },
+    commit(savedId: number) {
+      for (let i = partyBanks.length - 1; i >= 0; i--) {
+        if (partyBanks[i].party_id === savedId) partyBanks.splice(i, 1);
+      }
+      for (const r of rows) partyBanks.push({ ...r, id: r.id ?? ++bankSeq, party_id: savedId });
+    },
+  };
+}
+
+function payeeFields(partyId: number, method: string, id?: number | null) {
+  if (id == null) return {};
+  const a = activeBanks(partyId).find(x => x.id === id);
+  if (!a || method !== "bank") throw new Error("收款账户已变更或不属于实际收款方");
+  return { payee_account_id: id, payee_account_tail: a.account_no.slice(-4), payee_holder_name: a.holder, payee_bank_name: a.bank_name };
+}
+
 export const api = {
+  async partyBankAccounts(partyId: number) {
+    return activeBanks(partyId).map(({ id, holder, bank_name, account_no, is_default }) =>
+      ({ id, holder, bank_name, tail: account_no.slice(-4), is_default }));
+  },
+  async addPartyBankAccount(input: PartyBankInput) {
+    if (activeBanks(input.party_id).some(a => a.account_no === input.account_no)) throw new Error("该收款账户已存在");
+    partyBanks.push({ ...input, id: ++bankSeq, is_default: false });
+  },
+  async disablePartyBankAccount(partyId: number, id: number) {
+    const i = partyBanks.findIndex(a => a.party_id === partyId && a.id === id && !a.is_default);
+    if (i < 0) throw new Error("账户不可停用");
+    partyBanks.splice(i, 1);
+  },
   /* ------------------------------------------------------------ 元信息 */
   async station(): Promise<Station> {
     await sleep(0);
@@ -695,6 +875,190 @@ export const api = {
     return Array.from(map.entries())
       .map(([pid, rows]) => ({ party: parties.find((p) => p.id === pid)!, rows }))
       .sort((a, b) => b.rows.length - a.rows.length);
+  },
+
+  /* ------------------------------------------------------ 支付方式注册表（§9.36） */
+  async paymentMethods(): Promise<PaymentMethodDef[]> {
+    await sleep(0);
+    return mockPaymentMethods.map((m) => ({ ...m }));
+  },
+
+  async savePaymentMethod(input: { id?: number; code?: string; name?: string; kind?: string; through_party_id?: number | null; tone?: string; sort?: number; remark?: string }): Promise<PaymentMethodDef> {
+    await sleep(40);
+    const cur = input.id != null ? mockPaymentMethods.find((m) => m.id === input.id) : undefined;
+    if (input.id != null && !cur) throw new Error("支付方式不存在");
+    if (cur?.is_system === 1 && (input.code != null || input.name != null || input.kind != null)) {
+      throw new Error("内置支付方式不可修改编码、名称或类型");
+    }
+    const name = input.name?.trim();
+    if (name && mockPaymentMethods.some((m) => m.id !== input.id && m.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error("已有同名支付方式，请换一个名称");
+    }
+    if (cur) {
+      Object.assign(cur, {
+        name: name || cur.name,
+        tone: input.tone !== undefined ? input.tone || null : cur.tone,
+        sort: input.sort ?? cur.sort,
+        remark: input.remark !== undefined ? input.remark?.trim() || null : cur.remark,
+      } as Partial<PaymentMethodDef>);
+      return { ...cur };
+    }
+    const code = input.code?.trim().toLowerCase() || `custom_${(pmdSeq + 1).toString(16)}${Date.now().toString(16).slice(-6)}`;
+    if (mockPaymentMethods.some((m) => m.code === code)) throw new Error(`编码「${code}」已存在`);
+    const created: PaymentMethodDef = {
+      id: ++pmdSeq,
+      code,
+      name: name || "新支付方式",
+      kind: (input.kind as PaymentMethodDef["kind"]) ?? "direct",
+      through_party_id: null,
+      through_party_name: "",
+      tone: input.tone || "neutral",
+      is_system: 0,
+      is_active: 1,
+      sort: input.sort ?? mockPaymentMethods.reduce((mx, m) => Math.max(mx, m.sort), 0) + 10,
+      remark: input.remark?.trim() || null,
+    };
+    mockPaymentMethods.push(created);
+    return { ...created };
+  },
+
+  async setPaymentMethodActive(id: number, active: boolean): Promise<PaymentMethodDef> {
+    await sleep(30);
+    const m = mockPaymentMethods.find((x) => x.id === id);
+    if (!m) throw new Error("支付方式不存在");
+    m.is_active = active ? 1 : 0;
+    return { ...m };
+  },
+
+  async deletePaymentMethod(id: number): Promise<string> {
+    await sleep(30);
+    const i = mockPaymentMethods.findIndex((x) => x.id === id);
+    if (i < 0) throw new Error("支付方式不存在");
+    const m = mockPaymentMethods[i];
+    if (m.is_system === 1) throw new Error("内置支付方式不能删除，可以停用");
+    if (payments.some((p) => p.method === m.code)) throw new Error("该支付方式已被单据或档案引用，不能删除，请改为停用");
+    mockPaymentMethods.splice(i, 1);
+    return m.code;
+  },
+
+  /* ------------------------------------------------------ 企业资金账户（0056） */
+  async fundAccounts(): Promise<FundAccount[]> {
+    await sleep(0);
+    return fundAccounts.map(fundAccountView).sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+  },
+
+  async saveFundAccount(input: FundAccountSaveInput): Promise<FundAccount> {
+    await sleep(60);
+    const name = input.name.trim();
+    if (!name) throw new Error("请填写账户名称");
+    const method = input.method_code.trim();
+    if (!method) throw new Error("请选择支付方式");
+    if (method === "credit_writeoff") throw new Error("挂账核销不涉及实际资金支付，不能设置资金账户");
+    const cur = input.id != null ? fundAccounts.find((a) => a.id === input.id) : undefined;
+    if (input.id != null && !cur) throw new Error("资金账户不存在或已删除");
+    if (fundAccounts.some((a) => a.id !== input.id && a.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error("已有同名资金账户，请换一个名称");
+    }
+    const referenced = cur ? payments.some((p) => p.payer_account_id === cur.id) : false;
+    if (cur && cur.method_code !== method && referenced) throw new Error("该资金账户已发生付款，不能修改支付方式；请停用旧账户后新建");
+    const isBank = method === "bank";
+    const methodChanged = !!cur && cur.method_code !== method;
+    const type = isBank ? (input.bank_account_type ?? (cur?.method_code === "bank" ? cur.bank_account_type : null)) : null;
+    if (isBank && !type) throw new Error("银行账户请选择账户性质（基本户/一般户/专用户/临时户/其他）");
+    if (!isBank && input.bank_account_type) throw new Error("只有银行账户需要选择账户性质");
+    const bankName = isBank ? (input.bank_name?.trim() || (cur?.method_code === "bank" ? cur.bank_name : null)) : input.bank_name?.trim() || null;
+    if (isBank && !bankName) throw new Error("银行账户请填写开户银行及支行全称");
+    const holder = isBank ? (input.account_name?.trim() || (cur?.method_code === "bank" ? cur.account_name : null)) : input.account_name?.trim() || null;
+    if (isBank && !holder) throw new Error("银行账户请填写开户户名");
+    const noIn = (input.account_no ?? "").trim().replace(/\s+/g, "") || null;
+    let tail = cur?.account_tail ?? null;
+    if (noIn) {
+      if (isBank && (noIn.length < 4 || noIn.length > 32 || !/^\d+$/.test(noIn))) throw new Error("银行账号应为 4~32 位数字");
+      if (!isBank && noIn.length < 4) throw new Error("账号（尾号）至少填写 4 位");
+      if (cur && referenced && mockFundAccountNos.get(cur.id) !== noIn) throw new Error("该资金账户已发生付款，不能直接更换账号；请停用旧账户后新建");
+      tail = noIn.slice(-4);
+    } else if (!cur) {
+      if (isBank) throw new Error("银行账户请填写完整账号");
+    } else if (methodChanged) {
+      if (isBank) throw new Error("更换支付方式为银行转账后请重新填写完整账号");
+      tail = null;
+      mockFundAccountNos.delete(cur.id);
+    } else if (isBank && !mockFundAccountNos.get(cur.id)) {
+      throw new Error("银行账户请填写完整账号");
+    }
+    const enabled = input.enabled ?? true;
+    const wantDef = input.is_default ?? false;
+    if (wantDef && !enabled) throw new Error("停用中的账户不能设为默认账户");
+    if (!cur) {
+      const id = ++fundAccountSeq;
+      if (noIn) mockFundAccountNos.set(id, noIn);
+      if (wantDef) fundAccounts.forEach((a) => { if (a.method_code === method) a.is_default = 0; });
+      const created: FundAccount = { id, code: input.code?.trim() || `ZJ${String(id).padStart(3, "0")}`, name, method_code: method, method_name: FUND_METHOD_NAME[method] ?? method, bank_account_type: isBank ? type : null, bank_name: bankName, account_name: holder, account_tail: tail, is_default: wantDef ? 1 : 0, enabled: enabled ? 1 : 0, sort_order: input.sort_order ?? (fundAccounts.filter((a) => a.method_code === method).length + 1) * 10, remark: input.remark?.trim() || null, created_at: localIso(new Date()), updated_at: null, today_out_fen: 0, month_out_fen: 0 };
+      fundAccounts.push(created);
+      return fundAccountView(created);
+    }
+    if (noIn) mockFundAccountNos.set(cur.id, noIn);
+    if (enabled) {
+      if (input.is_default === true) {
+        fundAccounts.forEach((a) => { if (a.method_code === method && a.id !== cur.id) a.is_default = 0; });
+        cur.is_default = 1;
+      } else if (input.is_default === false) cur.is_default = 0;
+    } else cur.is_default = 0;
+    Object.assign(cur, {
+      code: input.code?.trim() || cur.code,
+      name,
+      method_code: method,
+      method_name: FUND_METHOD_NAME[method] ?? method,
+      bank_account_type: isBank ? type : null,
+      bank_name: bankName,
+      account_name: holder,
+      account_tail: tail,
+      enabled: enabled ? 1 : 0,
+      sort_order: input.sort_order ?? cur.sort_order,
+      remark: input.remark?.trim() || null,
+      updated_at: localIso(new Date()),
+    } satisfies Partial<FundAccount>);
+    return fundAccountView(cur);
+  },
+
+  async setFundAccountActive(id: number, active: boolean): Promise<FundAccount> {
+    await sleep(40);
+    const a = fundAccounts.find((x) => x.id === id);
+    if (!a) throw new Error("资金账户不存在或已删除");
+    a.enabled = active ? 1 : 0;
+    if (!active) a.is_default = 0;
+    a.updated_at = localIso(new Date());
+    return fundAccountView(a);
+  },
+
+  async setFundAccountDefault(id: number): Promise<FundAccount> {
+    await sleep(40);
+    const a = fundAccounts.find((x) => x.id === id);
+    if (!a) throw new Error("资金账户不存在或已删除");
+    if (a.enabled !== 1) throw new Error("停用中的账户不能设为默认账户，请先启用");
+    fundAccounts.forEach((x) => { if (x.method_code === a.method_code && x.id !== id) x.is_default = 0; });
+    a.is_default = 1;
+    a.updated_at = localIso(new Date());
+    return fundAccountView(a);
+  },
+
+  async deleteFundAccount(id: number): Promise<string> {
+    await sleep(40);
+    const i = fundAccounts.findIndex((x) => x.id === id);
+    if (i < 0) throw new Error("资金账户不存在或已删除");
+    if (payments.some((p) => p.payer_account_id === id)) throw new Error("该资金账户已发生付款，只能停用，不能删除");
+    const [removed] = fundAccounts.splice(i, 1);
+    mockFundAccountNos.delete(id);
+    return removed.code;
+  },
+
+  async revealFundAccount(id: number): Promise<string> {
+    await sleep(30);
+    const a = fundAccounts.find((x) => x.id === id);
+    if (!a) throw new Error("资金账户不存在或已删除");
+    const no = mockFundAccountNos.get(id);
+    if (!no) throw new Error(`资金账户「${a.name}」没有登记完整账号`);
+    return no;
   },
 
   async listPayments(from: string, to: string): Promise<PaymentRecord[]> {
@@ -1171,7 +1535,8 @@ export const api = {
    * 每一次写入都进 audit_log，与工作台的关键动作同表（01 §F7.2）。
    */
   async saveParty(
-    input: Partial<Party> & {
+    request: Partial<Party> & {
+      bank_edit?: BankEdit;
       name: string;
       id_card_no: string;
       party_type: Party["party_type"];
@@ -1182,17 +1547,23 @@ export const api = {
     },
   ): Promise<Party> {
     await sleep(120);
+    const { bank_edit, ...restInput } = request;
+    if (request.id != null && !disParty(request.id)) throw new Error("农户单位不存在");
+    const banks = bank_edit && planMockBanks(request.id ?? null, request.name, bank_edit);
+    const input = { ...restInput, ...banks?.fields };
     const idx = input.id != null ? parties.findIndex((p) => p.id === input.id) : -1;
     // 证号 / 手机号占用先查后写：报错点出既有档案姓名，与真库 party_save 同一套文案
     assertPartyUnique(input.id_card_no, input.phone, idx >= 0 ? parties[idx].id : null);
     if (idx >= 0) {
       const { custom_values, ...rest } = input;
       const next: Party = { ...parties[idx], ...rest, phone: phoneKey(input.phone), id: parties[idx].id };
+      const pending = custom_values && planCustomFieldValues("party", next.party_type, custom_values);
       parties[idx] = next;
+      banks?.commit(next.id);
       // 自定义字段按**保存后**的身份过滤，与真库同一条：顺手把农户改成合作社时，
       // 新身份下可见的必填字段要一起判、可见的格要一起写
-      if (custom_values) {
-        commitCustomFieldValues("party", next.id, next.party_type, planCustomFieldValues("party", next.party_type, custom_values));
+      if (pending) {
+        commitCustomFieldValues("party", next.id, next.party_type, pending);
       }
       next.custom_fields = valuesOfParty(next.id);
       auditMaster("party.update", "party", next.code, input.operator_id);
@@ -1216,6 +1587,7 @@ export const api = {
       address: input.address ?? "",
       bank_name: input.bank_name ?? null,
       bank_account: input.bank_account ?? null,
+      bank_account_name: input.bank_account_name ?? null,
       credit_limit_fen: input.credit_limit_fen ?? 0,
       default_warehouse_id: input.default_warehouse_id ?? null,
       default_slot_id: input.default_slot_id ?? null,
@@ -1229,6 +1601,7 @@ export const api = {
       custom_fields: [],
     };
     parties.unshift(created);
+    banks?.commit(created.id);
     if (pending) commitCustomFieldValues("party", created.id, created.party_type, pending);
     created.custom_fields = valuesOfParty(created.id);
     auditMaster("party.create", "party", created.code, input.operator_id);
@@ -1463,21 +1836,42 @@ export const api = {
     return devices.map((d) => ({ ...d }));
   },
 
-  /** 设备自检：mock 下恒定返回一次探测结果，界面据此演示"测试面板" */
-  async testDevice(code: string): Promise<{ ok: boolean; message: string; elapsedMs: number }> {
+  /**
+   * 设备自检：mock 下恒定返回一次探测结果，界面据此演示"测试面板"。
+   * 摄像机分**两条通道**报（抓拍 / 实时画面），字段与 Rust `DeviceTestOutcome` 逐字对齐；
+   * 非摄像机不给这两个字段——前端靠"没有"区分"这台机没这个概念"与"有但测挂了"。
+   */
+  async testDevice(code: string): Promise<{
+    ok: boolean;
+    message: string;
+    elapsedMs: number;
+    snapshotOk?: boolean;
+    streamOk?: boolean;
+  }> {
     await sleep(260);
     const d = devices.find((x) => x.code === code);
     if (!d) return { ok: false, message: "设备不存在", elapsedMs: 0 };
+    if (d.kind === "camera") {
+      const stream = `RTSP 可拉：rtsp://${d.config.host}:554${d.config.rtspUrl ?? "/Streaming/Channels/102"}`;
+      return d.last_status === "online"
+        ? {
+            ok: true,
+            message: `已抓到一帧 JPEG（${d.config.snapshotUrl ?? "/picture"}）｜实时画面 ${stream}`,
+            elapsedMs: 620,
+            snapshotOk: true,
+            streamOk: true,
+          }
+        : {
+            ok: false,
+            message: `抓拍：${d.last_error ?? "无响应"}｜实时画面：${d.last_error ?? "无响应"}`,
+            elapsedMs: 2000,
+            snapshotOk: false,
+            streamOk: false,
+          };
+    }
     if (d.last_status === "online") return { ok: true, message: `握手成功，帧族解析正常（${d.driver}）`, elapsedMs: 240 };
     if (d.last_status === "error") return { ok: false, message: d.last_error ?? "自检失败", elapsedMs: 2000 };
     return { ok: false, message: "无响应，请检查供电与连线（超时 2000 ms）", elapsedMs: 2000 };
-  },
-
-  async setDeviceMock(code: string, mock: boolean): Promise<DeviceConfig[]> {
-    await sleep(60);
-    const d = devices.find((x) => x.code === code);
-    if (d) d.is_mock = mock ? 1 : 0;
-    return devices.map((x) => ({ ...x }));
   },
 
   async setDeviceEnabled(code: string, enabled: boolean): Promise<DeviceConfig[]> {
@@ -2083,6 +2477,8 @@ export const api = {
      */
     expected_org_party_id?: number | null;
     payee_choice?: "self" | "org" | "unset" | null;
+    /** 当场付款的我方资金账户 id（0056） */
+    payee_account_id?: number | null; payer_account_id?: number | null;
   }): Promise<{ order: WeighOrder; settlement: Settlement } | null> {
     await sleep(160);
     // 改价事由：**选填**，与 Rust `orders.rs::settle`、本文件 `setOrderPrice` 同一套判据。
@@ -2149,6 +2545,9 @@ export const api = {
      */
     const payMethod: PaymentMethod | null =
       input.pay_now && input.payment_method ? input.payment_method : null;
+    // 当场付款：与真库 `orders.rs::settle` 同口径，先解析我方付款账户（银行转账无可用账户/停用/方式不符均在此拦）
+    const receiver = paidFen > 0 && payMethod ? payeeFields(o.party_id, payMethod, input.payee_account_id) : {};
+    const payer = paidFen > 0 && payMethod ? mockResolvePayer(payMethod, input.payer_account_id) : null;
     Object.assign(o, {
       package_deduct_01kg: input.package_deduct_01kg,
       moisture_deduct_01kg: input.moisture_deduct_01kg,
@@ -2275,6 +2674,7 @@ export const api = {
         payee_name: payeeName,
         payee_party_id: payeePartyId ?? o.party_id,
         payee_purpose: payeeChoice === "org" ? "agency" : "self",
+        ...payerFields(payer), ...receiver,
         paid_at: now,
         operator_id: input.settler_id,
         voucher_no: null,
@@ -2772,7 +3172,7 @@ export const api = {
   },
 
   /** 登记付款：已结算单转 paid */
-  async recordPayment(input: { settle_no: string; amount_fen: number; method: PaymentMethod; operator_id: number; trade_no?: string | null; account?: string | null; confirm_terminated?: boolean; expected_account_tail?: string | null; remark?: string | null; target: { original_choice: string; party_id: number; contract_id: number | null; reason?: string } }): Promise<Settlement | null> {
+  async recordPayment(input: { settle_no: string; amount_fen: number; method: PaymentMethod; operator_id: number; trade_no?: string | null; account?: string | null; confirm_terminated?: boolean; expected_account_tail?: string | null; remark?: string | null; payee_account_id?: number | null; payer_account_id?: number | null; target: { original_choice: string; party_id: number; contract_id: number | null; reason?: string } }): Promise<Settlement | null> {
     await sleep(120);
     const s = settlements.find((x) => x.settle_no === input.settle_no);
     if (!s) return null;
@@ -2780,6 +3180,7 @@ export const api = {
     const unpaidNow = Math.max(0, s.payable_fen - s.paid_fen);
     if (input.amount_fen > unpaidNow) throw new Error(`结算单 ${s.settle_no}：本次付款超出未付余额`);
     if (input.method !== "cash" && !input.trade_no?.trim()) throw new Error("非现金付款请填交易流水号");
+    const payer = mockResolvePayer(input.method, input.payer_account_id);
     const target = input.target;
     const original = s.payee_choice ?? "unset";
     const toOrg = target.party_id !== s.party_id;
@@ -2790,14 +3191,15 @@ export const api = {
         ((original === "unset" || (original === "self" && toOrg)) && (s.paid_fen > 0 || s.agency_method_code ||
           (toOrg && (current?.id !== target.contract_id || current?.org_party_id !== target.party_id))))) throw new Error(stale);
     const payeePartyId = target.party_id;
+    const receiver = payeeFields(payeePartyId, input.method, input.payee_account_id);
     const payeePurpose = toOrg ? "agency" : "self";
     let payeeAccount = input.account?.trim() || null;
     if (toOrg) {
       const org = disParty(payeePartyId);
       if (!org || org.status !== "active" || !disOrgs.some((o) => o.party_id === payeePartyId && o.status === "active")) throw new Error("代发组织不可用");
       payeeAccount = input.method === "cash" ? null : org.bank_account?.trim() || null;
-      if (input.method !== "cash" && !payeeAccount) throw new Error("组织档案缺少收款账户");
-      if (input.expected_account_tail && payeeAccount?.slice(-4) !== input.expected_account_tail) throw new Error("组织账户已变更，请重新确认");
+      if (input.method !== "cash" && !payeeAccount && !receiver.payee_account_id) throw new Error("组织档案缺少收款账户");
+      if (input.expected_account_tail && (receiver.payee_account_tail ?? payeeAccount?.slice(-4)) !== input.expected_account_tail) throw new Error("组织账户已变更，请重新确认");
       if ((!target.contract_id || current?.id !== target.contract_id) && !input.confirm_terminated) throw new Error("请复核原签约依据");
       if (original !== "org") s.payee_name = org.name;
     }
@@ -2822,9 +3224,10 @@ export const api = {
       method: input.method,
       trade_no: input.trade_no ?? null,
       payee_name: s.payee_name,
-      account: payeeAccount,
+      account: receiver.payee_account_id ? null : payeeAccount,
       payee_party_id: payeePartyId,
       payee_purpose: payeePurpose,
+      ...payerFields(payer), ...receiver,
       paid_at: now,
       operator_id: input.operator_id,
       voucher_no: null,
@@ -2863,6 +3266,8 @@ export const api = {
       if (line.amount_fen > unpaid) throw new Error(`结算单 ${s.settle_no}：本次付款 ${(line.amount_fen / 100).toFixed(2)} 元超出未付余额 ${(unpaid / 100).toFixed(2)} 元`);
       tickets.push(s);
     }
+    const receivers = new Map(tickets.map(s => [s.id, payeeFields(s.party_id, input.method, input.payee_account_id)]));
+    const batchPayer = mockResolvePayer(input.method, input.payer_account_id);
     const nowD = new Date();
     const ym = `${nowD.getFullYear()}${String(nowD.getMonth() + 1).padStart(2, "0")}`;
     // 与真库同口径：业务单号纯数字（0026 退役字母前缀），汇总号走 HZ 独立计数器
@@ -2888,6 +3293,7 @@ export const api = {
         method: input.method,
         trade_no: input.trade_no ?? null,
         payee_name: s.payee_name,
+        ...payerFields(batchPayer), ...receivers.get(s.id),
         paid_at: now,
         operator_id: input.operator_id ?? 0,
         voucher_no: null,
@@ -3301,7 +3707,7 @@ export const api = {
         total_fen: list.filter((r) => r.reversed === 0).reduce((a, r) => a + r.amount_fen, 0),
         party_count: new Set(list.map((r) => r.party_id)).size,
         settle_count: list.length,
-        account_tail: disAccountTail(list[0].account),
+        account_tail: list[0].payee_account_tail ?? disAccountTail(list[0].account),
         reversed: list.some((r) => r.reversed === 1) ? 1 : 0,
       }))
       .sort((a, b) => b.paid_at.localeCompare(a.paid_at));
@@ -3569,7 +3975,8 @@ export const api = {
     const org = disOrgs.find((o) => o.party_id === input.org_party_id);
     if (!org || org.status !== "active") throw new Error(`「${disParty(input.org_party_id)?.name ?? "该组织"}」的代发资格已停用，请到「代发组织」重新启用或改付本人`);
     const orgParty = disParty(input.org_party_id)!;
-    if (input.method !== "cash" && !orgParty.bank_account) throw new Error(`「${orgParty.name}」档案里没有登记银行账号，请先补全档案或改用现金登记`);
+    const receiver = payeeFields(orgParty.id, input.method, input.payee_account_id);
+    if (input.method !== "cash" && !orgParty.bank_account && !receiver.payee_account_id) throw new Error(`「${orgParty.name}」档案里没有登记银行账号，请先补全档案或改用现金登记`);
     const day = disToday();
     // 先整体复核，任一票不过就一行都不写
     const targets: { s: Settlement; fen: number }[] = [];
@@ -3595,6 +4002,7 @@ export const api = {
       if (line.amount_fen > unpaid) throw new Error(`结算单 ${line.settle_no}：本次付款 ${(line.amount_fen / 100).toFixed(2)} 元超出未付余额 ${(unpaid / 100).toFixed(2)} 元`);
       targets.push({ s, fen: line.amount_fen });
     }
+    const orgPayer = mockResolvePayer(input.method, input.payer_account_id);
     disSeq += 1;
     const batchNo = `HZ${station.code}${day.replace(/-/g, "").slice(0, 6)}${String(disSeq).padStart(6, "0")}`;
     const now = localIso(new Date());
@@ -3617,9 +4025,10 @@ export const api = {
         method: input.method,
         trade_no: input.trade_no?.trim() || null,
         payee_name: orgParty.name,
-        account: orgParty.bank_account ?? null,
+        account: receiver.payee_account_id ? null : orgParty.bank_account ?? null,
         payee_party_id: orgParty.id,
         payee_purpose: "agency",
+        ...payerFields(orgPayer), ...receiver,
         paid_at: now,
         operator_id: users[0]?.id ?? 1,
         voucher_no: null,

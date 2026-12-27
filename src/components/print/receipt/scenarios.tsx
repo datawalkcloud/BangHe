@@ -658,6 +658,8 @@ const PAY_FIELDS: FieldDef[] = [
   mk("payee_name", "实际收款方", "基本信息", "text"),
   mk("payee_purpose_label", "收款性质", "基本信息", "enum"),
   mk("method_label", "支付方式", "基本信息", "enum"),
+  mk("payee_account_label", "收款账户", "基本信息", "text"),
+  mk("payer_account_label", "付款账户", "基本信息", "text"),
   mk("trade_no", "交易流水", "关联", "text"),
   mk("voucher_no", "凭证号", "关联", "text"),
   mk("settle_no", "结算单号", "关联", "text"),
@@ -1029,6 +1031,14 @@ const PAY_SPEC: ScenarioSpec = {
       case "payee_purpose_label":
         return p.payee_purpose === "agency" ? "代付粮款（由代发组织领取）" : p.payee_purpose === "self" ? "付给售粮人本人" : "历史代收，渠道未记录";
       case "method_label": return PAYMENT_METHOD[p.method];
+      case "payee_account_label":
+        return p.payee_account_tail
+          ? [p.payee_bank_name, p.payee_holder_name, "尾号 " + p.payee_account_tail].filter(Boolean).join(" · ")
+          : "—";
+      case "payer_account_label":
+        return p.payer_account_name
+          ? `${p.payer_account_name}${p.payer_account_tail ? `（尾号 ${p.payer_account_tail}）` : ""}`
+          : "未登记";
       case "trade_no": return p.trade_no ?? "—";
       case "voucher_no": return p.voucher_no ?? "—";
       case "settle_no": return p.settle_no ?? "—";

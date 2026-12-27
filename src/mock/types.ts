@@ -539,6 +539,16 @@ export interface PaymentRecord {
   payee_party_id?: ID | null;
   /** 收款用途（本人直付 / 代付粮款）；null 同上 */
   payee_purpose?: PayeePurpose | null;
+  /** 我方付款资金账户（0056）：id + 付款那一刻的账户快照；历史流水为 null（未登记） */
+  payee_account_id?: ID | null;
+  payer_account_id?: ID | null;
+  payer_account_name?: string | null;
+  payer_bank_name?: string | null;
+  payer_holder_name?: string | null;
+  payer_account_tail?: string | null;
+  payee_account_tail?: string | null;
+  payee_bank_name?: string | null;
+  payee_holder_name?: string | null;
   paid_at: string;
   operator_id: ID;
   voucher_no: string | null;
@@ -556,6 +566,9 @@ export interface BatchPayInput {
   lines: BatchPayLine[];
   method: PaymentMethod;
   trade_no?: string | null;
+  /** 我方付款资金账户 id（0056）：同一汇总批次共用 */
+  payee_account_id?: ID | null;
+  payer_account_id?: ID | null;
   operator_id?: ID;
 }
 
@@ -742,6 +755,9 @@ export interface OrgPayInput {
   expected_account_tail?: string | null;
   operator_id?: ID;
   remark?: string | null;
+  /** 我方付款资金账户 id（0056）：整批共用 */
+  payee_account_id?: ID | null;
+  payer_account_id?: ID | null;
 }
 
 /** 单据上改收款方。已付过款的单会被命令层拒绝（部分付款后锁定收款主体）。 */

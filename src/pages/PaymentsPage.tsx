@@ -18,7 +18,8 @@ import { dateTime, money, orDash, shiftDay, todayISO } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { searchKeyword } from "@/lib/ticket-code";
 import { exportCsvFile } from "@/lib/export-csv";
-import { useMethodFilterOptions, usePaymentMethodLabel, useSetting, useStaffNames, useStation } from "@/hooks/useLookups";
+import { useFundAccounts, useMethodFilterOptions, usePaymentMethodLabel, useSetting, useStaffNames, useStation } from "@/hooks/useLookups";
+import { payerAccountLabel } from "@/components/settlement/PayerAccountPicker";
 import { useSilentReceiptPrint } from "@/components/print/receipt/useSilentPrint";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useSession } from "@/store/session";
@@ -59,6 +60,9 @@ export function PaymentsPage() {
    */
   const [methodFilter, setMethodFilter] = useState("");
   const [payeeFilter, setPayeeFilter] = useState("");
+  /** 付款账户筛选：""=全部、"none"=历史未登记，其余＝fund_account.id */
+  const [payerFilter, setPayerFilter] = useState("");
+  const { data: fundAccounts = [] } = useFundAccounts();
   const [orgPayFor, setOrgPayFor] = useState<number | null>(null);
 
   const { data: payments = [], isPending } = useQuery({
@@ -83,14 +87,17 @@ export function PaymentsPage() {
   const shownPayments = useMemo(() => {
     let list = methodFilter ? payments.filter((p) => p.method === methodFilter) : payments;
     if (payeeFilter) list = list.filter((p) => String(p.payee_party_id ?? "") === payeeFilter);
+    if (payerFilter) {
+      list = list.filter((p) => (payerFilter === "none" ? p.payer_account_id == null : String(p.payer_account_id ?? "") === payerFilter));
+    }
     if (payState) list = list.filter((p) => (payState === "reversed" ? p.reversed === 1 : p.reversed === 0));
     if (kwLower) {
       list = list.filter((p) =>
-        [p.pay_no, p.party_name, p.payee_name, p.settle_no, p.order_no, p.trade_no, p.voucher_no, p.batch_no].some(hitKw),
+        [p.pay_no, p.party_name, p.payee_name, p.settle_no, p.order_no, p.trade_no, p.voucher_no, p.batch_no, p.payer_account_name, p.payer_account_tail, p.payee_bank_name, p.payee_holder_name, p.payee_account_tail].some(hitKw),
       );
     }
     return list;
-  }, [payments, methodFilter, payeeFilter, payState, kwLower]);
+  }, [payments, methodFilter, payeeFilter, payerFilter, payState, kwLower]);
   const shownCredits = useMemo(() => {
     let list = methodFilter ? credits.filter((c) => (c.settlement.main_method ?? c.settlement.agency_method_code) === methodFilter) : credits;
     if (payeeFilter) list = list.filter((c) => String(c.settlement.payee_party_id ?? "") === payeeFilter);
@@ -149,6 +156,27 @@ export function PaymentsPage() {
       },
       { key: "method", header: "方式", cell: (p) => methodLabel(p.method) },
       {
+        key: "payer",
+        header: "付款账户",
+        cell: (p) =>
+          p.payer_account_name ? (
+            <span className="text-xs">
+              {p.payer_account_name}
+              {p.payer_account_tail ? <span className="tnum text-muted-foreground">（尾号 {p.payer_account_tail}）</span> : null}
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground">未登记</span>
+          ),
+        sortValue: (p) => p.payer_account_name ?? "",
+      },
+      {
+        key: "payeeAccount",
+        header: "收款账户",
+        cell: (p) => p.payee_account_tail
+          ? <span className="text-xs">{p.payee_bank_name} · {p.payee_holder_name} · 尾号 {p.payee_account_tail}</span>
+          : <span className="text-muted-foreground">—</span>,
+      },
+      {
         key: "ref",
         header: "关联单据",
         cell: (p) =>
@@ -202,13 +230,16 @@ export function PaymentsPage() {
     }
     await exportCsvFile({
       filename: csvName(`付款流水_${methodFilter ? methodLabel(methodFilter) + "_" : ""}${from}_${to}`),
-      headers: ["付款流水号", "付款时间", "售粮人", "收款人", "汇总单号", "金额元", "方式", "结算单号", "磅单号", "交易流水", "凭证号", "经手人", "状态"],
+      headers: ["付款流水号", "付款时间", "售粮人", "收款人", "汇总单号", "金额元", "方式", "付款账户", "付款账户尾号", "收款银行", "收款户名", "收款账户尾号", "结算单号", "磅单号", "交易流水", "凭证号", "经手人", "状态"],
       rows: shownPayments.map((p) => [
         p.pay_no,
         dateTime(p.paid_at),
         p.party_name, p.payee_name, p.batch_no ?? "",
         p.amount_fen / 100,
         methodLabel(p.method),
+        p.payer_account_name ?? "",
+        p.payer_account_tail ?? "",
+        p.payee_bank_name ?? "", p.payee_holder_name ?? "", p.payee_account_tail ?? "",
         p.settle_no ?? "",
         p.order_no ?? "",
         p.trade_no ?? "",
@@ -310,6 +341,19 @@ export function PaymentsPage() {
                 value={methodFilter === "" ? ALL : methodFilter}
                 onChange={(v) => setMethodFilter(v === ALL ? "" : v)}
                 options={methodOptions}
+              />
+            </InlineField>
+            <InlineField label="付款账户" className="w-56">
+              <Choose
+                aria-label="付款账户"
+                className={bareControl}
+                value={payerFilter === "" ? ALL : payerFilter}
+                onChange={(v) => setPayerFilter(v === ALL ? "" : v)}
+                options={[
+                  { value: ALL, label: "全部" },
+                  { value: "none", label: "未登记" },
+                  ...fundAccounts.map((a) => ({ value: String(a.id), label: `${payerAccountLabel(a)}${a.enabled === 1 ? "" : "（停用）"}` })),
+                ]}
               />
             </InlineField>
             <InlineField label="付款状态" className="w-36">

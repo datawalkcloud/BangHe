@@ -1,5 +1,5 @@
 /**
- * 工作台「过磅画面」的前端通道：Rust 侧一条 RTSP 会话 + H.264 软解，**帧由事件推下来**
+ * 工作台「过磅画面」的前端通道：Rust 侧一条 RTSP 会话 + H.264/H.265 软解，**帧由事件推下来**
  * （实现在 `src-tauri/src/camera_stream.rs`，04 §4 方案 A 的第二条路）。
  *
  * 为什么不像业务接口那样并进 `src/lib/api.ts` 的展开链：这条不是请求/响应，是每秒十来帧的
@@ -20,6 +20,8 @@ import { runningInTauri, type NativeResult } from "@/lib/native";
 export const CAMERA_FRAME_EVENT = "device://camera-frame";
 /** 状态事件名，与 Rust `camera_stream::CAMERA_STATUS_EVENT` 同源 */
 export const CAMERA_STATUS_EVENT = "device://camera-status";
+/** 台账写成功后广播的事件名，与 Rust `devices::DEVICE_CONFIG_CHANGED_EVENT` 同源 */
+export const DEVICE_CONFIG_CHANGED_EVENT = "device://config-changed";
 
 /** 一帧：`dataUrl` 直接喂 `<img>`，其余用来把"这一帧多大、多久、第几张"说清。 */
 export interface CameraFrame {
@@ -149,6 +151,33 @@ export function subscribeCameraStream(
   return () => {
     disposed = true;
     unlisteners.splice(0).forEach((off) => off());
+  };
+}
+
+/**
+ * 订阅设备台账写成功后的广播（payload 带 `code`）。
+ *
+ * 画面格收到自己这一路的配置变更就重订：清掉旧帧与旧报错、退订旧会话、按新台账重开。
+ * 后端在发这条事件前已经停掉了按旧参数建起来的 RTSP 会话，所以重订不会撞上旧连接。
+ */
+export function subscribeDeviceConfigChanged(onChanged: (code: string) => void): () => void {
+  if (!runningInTauri()) return () => {};
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) =>
+      listen<{ code: string }>(DEVICE_CONFIG_CHANGED_EVENT, (e) => {
+        if (!disposed) onChanged(e.payload.code);
+      }),
+    )
+    .then((off) => {
+      if (disposed) off();
+      else unlisten = off;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
   };
 }
 

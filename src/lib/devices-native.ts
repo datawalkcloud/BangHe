@@ -2,7 +2,7 @@
  * 设备台账的原生通道（02 §M9、03 §9.20 `device_config`；页面 `src/pages/DevicesPage.tsx`）。
  *
  * 后端在 `src-tauri/src/devices.rs`：这一轮把
- * 台账读、启用/停用、Mock 切换、配置写入、联机探测回写、登记新设备七件事全部换成
+ * 台账读、启用/停用、配置写入、联机探测回写、登记新设备全部换成
  * SQLite，`device_config` 表从 0001 建好到现在第一次有人读写它。
  *
  * 三条与 `settlements-native.ts` 同样的纪律：
@@ -49,9 +49,6 @@ export const devicesApi = {
   /** 一次真自检：读台账 → 派发到本机通道 → 实测耗时；探不到的一律 ok:false，不当绿标 */
   testDevice: (code: string): Promise<DeviceTestResult> =>
     runningInTauri() ? call("device_test", { code }) : mock.testDevice(code),
-
-  setDeviceMock: (code: string, mockOn: boolean): Promise<DeviceList> =>
-    runningInTauri() ? call("device_mock", { code, mock: mockOn }) : mock.setDeviceMock(code, mockOn),
 
   setDeviceEnabled: (code: string, enabled: boolean): Promise<DeviceList> =>
     runningInTauri() ? call("device_enabled", { code, enabled }) : mock.setDeviceEnabled(code, enabled),

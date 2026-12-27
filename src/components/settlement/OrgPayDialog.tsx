@@ -1,3 +1,4 @@
+import { usePayeeAccount } from "@/components/business/PartyBankAccounts";
 /**
  * 按代发组织汇总登记付款（规划文档 §页面与操作「付款挂账 › 按组织汇总」）。
  *
@@ -27,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { DataTable, type Column } from "@/components/ui/data-table";
 import { Input } from "@/components/ui/input";
 import { ToneBadge } from "@/components/business/badges";
+import { PayerAccountPicker, usePayerAccount } from "@/components/settlement/PayerAccountPicker";
 import { CallOut, SectionTitle } from "@/components/business/layout";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { InlineField, bareControl } from "@/components/business/InlineField";
@@ -87,6 +89,8 @@ export function OrgPayDialog({
   const [pickedS, setPickedS] = useState<Set<string>>(new Set());
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [method, setMethod] = useState("");
+  const payAcct = usePayerAccount(method);
+  const receiver = usePayeeAccount(open ? orgId : null, method, true);
   const [tradeNo, setTradeNo] = useState("");
   const [done, setDone] = useState<BatchPayResult | null>(null);
 
@@ -147,7 +151,8 @@ export function OrgPayDialog({
         method: method as never,
         total_fen: totalFen,
         trade_no: tradeNo.trim() || null,
-        expected_account_tail: method === "cash" ? null : org?.account_tail ?? null,
+        expected_account_tail: method === "cash" ? null : receiver.tail ?? org?.account_tail ?? null,
+        payee_account_id: receiver.id, payer_account_id: payAcct.payerId,
       }),
     onSuccess: (r) => {
       setDone(r);
@@ -275,6 +280,16 @@ export function OrgPayDialog({
             <InlineField label="交易流水号" className="w-64">
               <Input value={tradeNo} onChange={(e) => setTradeNo(e.target.value)} placeholder={method === "cash" ? "现金可不填" : "银行回单上的流水号"} className={bareControl} />
             </InlineField>
+            {payAcct.needed && (
+              <PayerAccountPicker
+                className="w-64"
+                accounts={payAcct.accounts}
+                value={payAcct.payerId}
+                onChange={payAcct.setPayerId}
+                disabled={submit.isPending}
+                invalid={payAcct.invalid}
+              />
+            )}
           </div>
         )}
 
@@ -282,7 +297,8 @@ export function OrgPayDialog({
           <p className="text-sm text-muted-foreground">先确认收款方，再选支付方式——账户以组织档案的现值为准，登记后落进流水快照。</p>
         )}
 
-        {org && !done && method !== "cash" && (
+        {org && !done && receiver.picker}
+        {org && !done && method !== "cash" && method !== "bank" && (
           <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs">
             <span>户名 <b className="text-foreground">{org.bank_account_name || org.name}</b></span>
             <span>开户行 {org.bank_name ?? "未登记"}</span>
@@ -334,7 +350,7 @@ export function OrgPayDialog({
               <Button variant="outline" size="sm" onClick={onClose}>取消</Button>
               <Button
                 size="sm"
-                disabled={!can("pay.record") || !method || chosen.length === 0 || !!badLine || needTrade || !org || org.status !== "active" || (method !== "cash" && !org.account_tail) || submit.isPending}
+                disabled={!can("pay.record") || !method || chosen.length === 0 || !!badLine || needTrade || payAcct.invalid || receiver.invalid || !org || org.status !== "active" || (method !== "cash" && !org.account_tail && !receiver.id) || submit.isPending}
                 onClick={() => submit.mutate()}
               >
                 {submit.isPending ? "登记中…" : `登记已付${org ? org.name : ""} ${money(totalFen)}`}

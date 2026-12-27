@@ -1,3 +1,4 @@
+import { PartyBankAccounts } from "@/components/business/PartyBankAccounts";
 /**
  * 售粮人档案详情（05 §3 `/parties/$id`）。
  *
@@ -399,6 +400,10 @@ export function PartyDetailBody({
                   ]}
                 />
               </div>
+            </Card2>
+
+            <Card2 title="收款账户">
+              <PartyBankAccounts key={partyId} partyId={partyId} />
             </Card2>
 
             <Card2

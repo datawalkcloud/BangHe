@@ -1,3 +1,4 @@
+import { usePayeeAccount } from "@/components/business/PartyBankAccounts";
 /** 单笔补付。收款选择只保存在当前表单，确认时与流水一起提交。 */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,6 +11,7 @@ import { unpaidFen } from "@/lib/settle-gate";
 import { usePaymentMethods, usePaymentMethodLabel, useStaffNames, useStation, useSetting } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { PaymentMethodPicker } from "@/components/settlement/PaymentMethodPicker";
+import { PayerAccountPicker, usePayerAccount } from "@/components/settlement/PayerAccountPicker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,6 +39,7 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
   const [amountYuan, setAmountYuan] = useState("");
   const [method, setMethod] = useState<PaymentMethod | "">("");
   const [tradeNo, setTradeNo] = useState("");
+  const payAcct = usePayerAccount(method);
   // 默认不预选：即便旧单标为 self，也让用户自己确认「本人领取 / 组织代发」，未选前不放开付款区
   const [choice, setChoice] = useState<"self" | number | null>(null);
   const [remark, setRemark] = useState("");
@@ -69,22 +72,7 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
   const recipient = lockedOrg ? settlement.payee_name : selectedOrg ? signed.org_name : settlement.party_name;
   const payeeOrg = org.data;
   const selected = methods.find((m) => m.code === method && m.kind === "direct" && m.is_active === 1);
-  const { data: party } = useQuery({
-    queryKey: ["party", settlement.party_id],
-    queryFn: () => api.getParty(settlement.party_id),
-    enabled: !toOrg && !needsChoice && method === "bank",
-  });
-  const isTransfer = method === "bank";
-  const profileAccount = party?.bank_account?.trim() ?? "";
-  const accountTail = profileAccount.length > 4 ? profileAccount.slice(-4) : profileAccount;
-  const accountHolder = party?.bank_account_name?.trim() || party?.name || "";
-  /** null＝还没手动决定（转账且有档案账号时默认带上）；true/false＝点过那枚选择器 */
-  const [attachOverride, setAttachOverride] = useState<boolean | null>(null);
-  // 组织代发的单：收款账户是那家组织（后端 `apply_ticket_payment` 一律取组织档案、忽略此处传值），
-  // 绝不能再把**农户**的卡带进流水——这正是「明明付给村集体、流水却存了农户卡」的由来。
-  const orgDesignatedForAccount = toOrg || needsChoice;
-  const attachAccount = !orgDesignatedForAccount && isTransfer && !!profileAccount && (attachOverride ?? true);
-  const payAccount = attachAccount ? profileAccount : null;
+  const receiver = usePayeeAccount(needsChoice ? null : toOrg ? orgId : settlement.party_id, method, toOrg);
   /** 直连打印失败时 hook 给出的兜底预览框，没发起过出票就是 null，不占 DOM */
   const { print: printReceipt, preview: printFallback } = useSilentReceiptPrint();
 
@@ -98,12 +86,12 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
         ? `超出未付余额 ${money(left)}`
         : "";
   const tradeErr = method && method !== "cash" && !tradeNo.trim() ? "非现金付款请填写交易流水号" : "";
-  const reviewKey = JSON.stringify([orgId, contractId, method, amountFen, tradeNo, payeeOrg?.account_tail]);
+  const reviewKey = JSON.stringify([orgId, contractId, method, amountFen, tradeNo, receiver.id, payeeOrg?.account_tail]);
   const loading = ((canChoose || lockedOrg) && contract.isPending) || (toOrg && org.isPending);
   const failed = ((canChoose || lockedOrg) && contract.isError) || (toOrg && org.isError);
-  const missingAccount = toOrg && method && method !== "cash" && payeeOrg && !payeeOrg.account_tail;
+  const missingAccount = toOrg && method && method !== "cash" && payeeOrg && !payeeOrg.account_tail && !receiver.id;
   const blocked = !can("pay.record") || ambiguous || loading || failed || !!needsChoice || !selected ||
-    !!(amountErr || tradeErr || missingAccount) || (needsReview && reviewed !== reviewKey);
+    !!(amountErr || tradeErr || missingAccount) || payAcct.invalid || receiver.invalid || (needsReview && reviewed !== reviewKey);
 
   /**
    * 登记成功后自动出结算凭证（票面用返回值，不用手上这份缓存）：`payment_add` 回的是
@@ -137,9 +125,9 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
         method: method as PaymentMethod,
         operator_id: actorId(),
         trade_no: tradeNo.trim() || null,
-        account: payAccount,
+        payee_account_id: receiver.id, payer_account_id: payAcct.payerId,
         confirm_terminated: needsReview && reviewed === reviewKey,
-        expected_account_tail: toOrg && method !== "cash" ? payeeOrg?.account_tail ?? null : null,
+        expected_account_tail: toOrg && method !== "cash" ? receiver.tail ?? payeeOrg?.account_tail ?? null : null,
         remark: remark.trim() || null,
         target: { original_choice: original, party_id: orgId ?? settlement.party_id, contract_id: contractId ?? null, reason: remark.trim() || undefined },
       }),
@@ -155,7 +143,7 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
       setAmountYuan("");
       setTradeNo("");
       setMethod("");
-      setAttachOverride(null);
+      receiver.reset();
       for (const key of [
         ["settlement", settleNo],
         ["settlement-of-order"],
@@ -199,7 +187,7 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
                   const active = choice === o.id;
                   return (
                     <button key={o.id} type="button" aria-pressed={active} disabled={pay.isPending}
-                      onClick={() => { setChoice(o.id); setRemark(""); setAttachOverride(null); setMethod(""); setTradeNo(""); }}
+                      onClick={() => { setChoice(o.id); setRemark(""); receiver.reset(); setMethod(""); setTradeNo(""); }}
                       className={`relative flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
                         active
                           ? "border-primary bg-primary/[0.06] shadow-sm ring-1 ring-primary/20"
@@ -235,7 +223,7 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
         {toOrg && !loading && !failed && (
           <div className="space-y-1 text-xs text-muted-foreground">
             <p>售粮人 {settlement.party_name} · 确认后记为粮站已付给代发单位</p>
-            {payeeOrg && method !== "cash" && <p>户名 {payeeOrg.bank_account_name || payeeOrg.name} · {payeeOrg.bank_name || "开户行未登记"} · {payeeOrg.account_tail ? "尾号 " + payeeOrg.account_tail : "未登记账号"}</p>}
+            {payeeOrg && method !== "cash" && method !== "bank" && <p>户名 {payeeOrg.bank_account_name || payeeOrg.name} · {payeeOrg.bank_name || "开户行未登记"} · {payeeOrg.account_tail ? "尾号 " + payeeOrg.account_tail : "未登记账号"}</p>}
             {missingAccount && <p className="text-destructive">请先补全组织收款账户。</p>}
           </div>
         )}
@@ -253,6 +241,16 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
               exclude={["credit_writeoff"]}
             />
           </Label>
+          {payAcct.needed && (
+            <PayerAccountPicker
+              accounts={payAcct.accounts}
+              value={payAcct.payerId}
+              onChange={payAcct.setPayerId}
+              disabled={pay.isPending}
+              invalid={payAcct.invalid}
+            />
+          )}
+          {receiver.picker}
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
             <span>本次金额（元）</span>
             <KeypadInput
@@ -311,28 +309,6 @@ function TicketPayment({ settlement, onPaid }: { settlement: Settlement; onPaid?
               disabled={pay.isPending}
             />
           </div>
-          {isTransfer && profileAccount && !orgDesignatedForAccount && (
-            <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-              <span>收款账户（来自农户档案）</span>
-              <Button
-                type="button"
-                variant={attachAccount ? "default" : "outline"}
-                className="h-9 justify-between text-sm"
-                onClick={() => setAttachOverride(!attachAccount)}
-              >
-                <span className="truncate">
-                  {party?.bank_name?.trim() || "银行"} ····{accountTail}
-                  {accountHolder ? `（${accountHolder}）` : ""}
-                </span>
-                {attachAccount && <CheckIcon className="size-4 shrink-0" />}
-              </Button>
-              <span className="text-[11px]">
-                {attachAccount
-                  ? "这笔转账将记到该账户；不需要就点掉。"
-                  : "未选用档案账户，这笔转账不记收款账号。"}
-              </span>
-            </div>
-          )}
           {needsReview && (
             <label className="flex items-start gap-2 rounded-md bg-destructive/10 p-2 text-xs text-destructive">
               <input type="checkbox" checked={reviewed === reviewKey} disabled={!!(amountErr || tradeErr) || !selected}

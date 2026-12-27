@@ -140,6 +140,12 @@ export function useAgencyMethodOptions() {
   return { options, ...rest };
 }
 
+/* ------------------------------------------------------ 企业资金账户（§9.39，0056） */
+/** 整表（含停用行）：维护页要看得到停用行，付款/结算下拉按 enabled + method_code 过滤 */
+export function useFundAccounts() {
+  return useQuery({ queryKey: ["fund-accounts"], queryFn: () => api.fundAccounts(), staleTime: 300_000 });
+}
+
 /* ------------------------------------------------------ 开户银行字典（§9.33） */
 /** 银行整表（含停用行与网点行，维护页要看得到；下拉侧按 is_active 过滤） */
 export function useBanks() {

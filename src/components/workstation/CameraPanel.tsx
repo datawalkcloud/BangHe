@@ -10,14 +10,14 @@
  *
  * 画面从哪来（三条通道，逐台按台账判）：
  *  - 本机 USB 摄像头（`transport=local`）：WebView2 `getUserMedia` 直接开流；
- *  - 内网 IP 摄像机（海康 ISAPI / 大华 CGI）：服务端按台账开**一条 RTSP 会话**、软解 H.264
- *    子码流，一帧一张 JPEG 由 `device://camera-frame` 推屏（`IpCameraLive` + `camera_stream_*`，
- *    见 `src/lib/camera-stream.ts`）。放在服务端是两桩硬事：海康只认 Digest，web 侧给不出认证头；
- *    且口令只存在于台账，不该下发到页面。子码流若是 H.265，这一格会直接说明去哪儿改。
+ *  - 内网 IP 摄像机（海康 ISAPI / 大华 CGI / TP-LINK）：服务端按台账开**一条 RTSP 会话**、
+ *    软解 H.264 子码流或 H.265 主码流，一帧一张 JPEG 由 `device://camera-frame` 推屏
+ *    （`IpCameraLive` + `camera_stream_*`，见 `src/lib/camera-stream.ts`）。放在服务端是两桩硬事：
+ *    海康只认 Digest，web 侧给不出认证头；且口令只存在于台账，不该下发到页面。
  *  - 两者都不可得（Mock 档、没填地址）：这一格回一句人话，不当绿标也不拦作业。
  *
  * 三条边界不变：
- *  1. 画面不可用（离线、401、子码流不是 H.264、浏览器预览没有这条通道）时只降级为占位 + 文字说明，
+ *  1. 画面不可用（离线、401、不是 H.264/H.265、浏览器预览没有这条通道）时只降级为占位 + 文字说明，
  *     绝不阻断称重与结算（04 §4 失败降级、H6）；磅单上以「无抓拍」标记留痕。
  *  2. 画面里有人像与车牌，属个人信息：不外传、不上传云端；缩略图常驻，
  *     点开放大才按需拉原图并记 `pii.read` 审计（04 §4 隐私）。
@@ -381,7 +381,7 @@ function ZoomBody({ cam, order }: { cam: DeviceConfig; order: CameraOrderRef | n
 
 /**
  * 没画面时的那句话：只说"此刻为什么没画面、去设备中心拧哪一颗螺丝"。
- * 拉流本身的失败（401、连不上、子码流是 H.265）由 `IpCameraLive` 带着服务端原话显示，不到这里来。
+ * 拉流本身的失败（401、连不上、编码不支持）由 `IpCameraLive` 带着服务端原话显示，不到这里来。
  */
 function noFrameHint(cam: DeviceConfig): string {
   if (cam.is_mock === 1) return "这台是模拟画面，不是真摄像机：到设备中心切回真实设备";

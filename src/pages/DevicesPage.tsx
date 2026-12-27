@@ -12,6 +12,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CameraIcon,
   CheckIcon,
+  CopyIcon,
   CreditCardIcon,
   DownloadIcon,
   PencilIcon,
@@ -25,8 +26,9 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { nativeCamera, nativeIdcard, nativePrinter, nativeSerial, runningInTauri, toNativePaper, type NativeLocalCamera, type NativePaper, type NativePrinterDevice, type NativePrinterStatus, type NativeReaderStatus, type NativeWindowsPrinter } from "@/lib/native";
+import { nativeCamera, nativeIdcard, nativePrinter, nativeSerial, runningInTauri, toNativePaper, type NativePaper, type NativePrinterDevice, type NativePrinterStatus, type NativeReaderStatus, type NativeWindowsPrinter } from "@/lib/native";
 import { localCameraSpec, probeLocalCamera } from "@/lib/local-camera";
+import { CameraQuickAdd } from "@/components/business/CameraQuickAdd";
 import { LocalCameraLive } from "@/components/business/LocalCameraLive";
 import { IdCardText } from "@/components/business/IdCardText";
 import { IpCameraLive, ipCameraSpec } from "@/components/business/IpCameraLive";
@@ -120,8 +122,10 @@ const DEVICE_SPEC: Record<DeviceKind, { prefix: string; drivers: string[]; field
   },
   camera: {
     prefix: "cam",
-    // local_uvc = 本机 USB / 内置摄像头（Media Foundation 扫描回填）；hikvision_isapi / dahua_cgi 走内网 IP
-    drivers: ["local_uvc", "hikvision_isapi", "dahua_cgi", "mock"],
+    // local_uvc = 本机 USB / 内置摄像头（Media Foundation 扫描回填）；hikvision_isapi / dahua_cgi 走内网 IP；
+    // onvif = 走 ONVIF 标准的内网机（大华、宇视、TP-LINK、Axis 这类没有统一私有路径的机型，
+    // 由 WS-Discovery 扫出来 + GetProfiles 探出抓拍/拉流地址，见 src-tauri/src/onvif.rs）
+    drivers: ["local_uvc", "hikvision_isapi", "onvif", "dahua_cgi", "mock"],
     // mock 驱动走这份兜底；真机网络（海康 / 大华）的字段由 networkCameraFields 按驱动给
     fields: [
       { key: "host", label: "地址（IP）", placeholder: "192.168.1.64", required: true },
@@ -177,6 +181,8 @@ const DRIVER_LABEL: Record<string, string> = {
   // 现场到货的是 iDR 系列免驱机型（docs/design/04 §3.2），没有更细的型号编号
   routon_sdtapi: "精伦 iDR（免驱 USB）",
   mock: "Mock（演示设备）",
+  // 摄像头：onvif 是行话，现场看到的是「自动扫内网」这件事本身
+  onvif: "ONVIF 网络摄像机",
   // 打印机：前半句是机器类型，括号里是出纸通道（直连 vs 打印队列）
   escpos_usbprint: "USB 热敏小票机（ESC/POS 直连）",
   raw_escpos: "USB 热敏小票机（旧标识，同上）",
@@ -224,15 +230,81 @@ const CAMERA_NET: Record<string, { snapshot?: string; preview?: string; rtsp?: s
     rtsp: "/Streaming/Channels/102",
   },
   dahua_cgi: { snapshot: "/cgi-bin/snapshot.cgi?channel=1", rtsp: "/cam/realmonitor?channel=1&subtype=1" },
+  // ONVIF：这三条路径**没有厂商通用形状**，正是它要被自动探测的原因（GetSnapshotUri /
+  // GetStreamUri 各机型回的不一样），所以这里刻意留空，只由 `camera_detect_onvif` 回填。
+  onvif: {},
 };
+
+/**
+ * 哪些驱动「填 IP + 账号 + 口令就够，其余靠自动检测」。海康走私有 ISAPI 探测，
+ * ONVIF 走标准 SOAP 探测（还能先扫一遍局域网），两家的折叠表单与按钮文案同一套。
+ */
+const CAMERA_DETECT_DRIVERS = ["hikvision_isapi", "onvif"];
+
+/**
+ * 自动检测**全权负责**的几项：探到了才写，没探到就该是空的。
+ * `runCameraDetect` 回填时按这张表清掉上一轮的残留，保存时也按这张表把折叠项带进台账。
+ */
+const DETECT_OWNED_KEYS = ["port", "snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort", "auth", "onvifPath"];
+
+/**
+ * 把现场直接粘进来的一整条 RTSP 地址（`rtsp://admin:qwer1234@192.168.1.60:554/stream2`）
+ * 拆成台账里那几栏。**只在前端拆**：拆完回填 `host`/`user`/`password`/`rtspUrl`(仅路径)/`rtspPort`，
+ * 落库结构与手填、自动检测那几路完全一致——口令进口令栏（后端按 SECRET_KEYS 单存 secret_json），
+ * `rtspUrl` 只留路径段。这样既给了「一句话粘贴」的傻瓜入口，又保住了 `camera_stream.rs:175`
+ * 「host 一律以台账为准、URL 里的 host 不作数」这条 SSRF 收敛：我们从没把 URL 里的 host 直接
+ * 当成连接目标塞进拉流路径，而是把它显式落到可见的「地址(IP)」栏，磅员看得见、也能改。
+ *
+ * 返回 `null` 表示不像一条完整 rtsp:// 地址（比如只填了路径）——交回原字段自己处理，别硬拆。
+ */
+function splitRtspUrl(raw: string): { host: string; user?: string; password?: string; rtspUrl: string; rtspPort?: string } | null {
+  const s = raw.trim();
+  if (!/^rtsp:\/\//i.test(s)) return null;
+  const rest = s.slice("rtsp://".length);
+  const slash = rest.indexOf("/");
+  const authority = slash === -1 ? rest : rest.slice(0, slash);
+  const path = slash === -1 ? "" : rest.slice(slash);
+  // authority = [user[:pass]@]host[:port]。用最后一个 @ 分口令与主机：口令里可能带 @，取末段才是 host:port。
+  const at = authority.lastIndexOf("@");
+  let hostpart = authority;
+  let user: string | undefined;
+  let password: string | undefined;
+  if (at !== -1) {
+    const cred = authority.slice(0, at);
+    hostpart = authority.slice(at + 1);
+    const colon = cred.indexOf(":");
+    if (colon === -1) user = cred;
+    else {
+      user = cred.slice(0, colon);
+      password = cred.slice(colon + 1);
+    }
+  }
+  let host = hostpart;
+  let rtspPort: string | undefined;
+  if (hostpart.startsWith("[")) {
+    // IPv6 主机带方括号：[fe80::1]:554
+    const rb = hostpart.indexOf("]");
+    host = rb === -1 ? hostpart : hostpart.slice(0, rb + 1);
+    const col = rb === -1 ? -1 : hostpart.indexOf(":", rb);
+    if (col !== -1) rtspPort = hostpart.slice(col + 1);
+  } else {
+    const col = hostpart.lastIndexOf(":");
+    if (col !== -1) {
+      host = hostpart.slice(0, col);
+      rtspPort = hostpart.slice(col + 1);
+    }
+  }
+  if (!host) return null;
+  return { host, user: user || undefined, password: password || undefined, rtspUrl: path, rtspPort: rtspPort || undefined };
+}
 
 /**
  * 内网摄像机的登记字段。
  *
- * 海康 ISAPI（`hikvision_isapi`）默认**只露 IP + 登录用户 + 口令**：HTTP 端口、认证方式、
- * 抓拍/预览路径、RTSP 地址与端口都由 `camera_detect` 探测回填（见「自动检测参数」按钮），
- * 现场不必照文档抄一栏。`advanced` 打开时才把这些项逐项摆出来，供特殊情况手改。
- * 大华 CGI（`dahua_cgi`）本轮没有可靠的自动探测，端口/路径/认证仍全程手填。
+ * 海康 ISAPI（`hikvision_isapi`）与 ONVIF（`onvif`）默认**只露 IP + 登录用户 + 口令**：
+ * HTTP 端口、认证方式、抓拍/预览路径、RTSP 地址与端口都由 `camera_detect*` 探测回填
+ * （见「自动检测参数」按钮），现场不必照文档抄一栏。`advanced` 打开时才把这些项摆出来，
+ * 供特殊情况手改。大华 CGI（`dahua_cgi`）本轮没有可靠的自动探测，端口/路径/认证仍全程手填。
  */
 function networkCameraFields(driver: string, advanced: boolean): FieldSpec[] {
   const net = CAMERA_NET[driver];
@@ -241,7 +313,7 @@ function networkCameraFields(driver: string, advanced: boolean): FieldSpec[] {
     { key: "user", label: "登录用户", placeholder: "admin" },
     { key: "password", label: "登录密码", placeholder: "留空＝匿名", input: "password" },
   ];
-  // 海康探测回填的这几项：折叠时不进表单，但仍在 buildSubmitConfig 里从 cfg 带出去落库
+  // 探测回填的这几项：折叠时不进表单，但仍在 buildSubmitConfig 里从 cfg 带出去落库
   const hikAdvanced: FieldSpec[] = [
     { key: "snapshotUrl", label: "抓图路径", placeholder: net?.snapshot ?? "/ISAPI/Streaming/channels/101/picture" },
     { key: "previewUrl", label: "预览路径", placeholder: net?.preview ?? "/ISAPI/Streaming/channels/102/picture" },
@@ -250,7 +322,7 @@ function networkCameraFields(driver: string, advanced: boolean): FieldSpec[] {
     { key: "port", label: "HTTP 端口", placeholder: "80" },
     { key: "auth", label: "认证方式", options: ["digest", "basic", "none"] },
   ];
-  if (driver !== "hikvision_isapi") {
+  if (!CAMERA_DETECT_DRIVERS.includes(driver)) {
     // 大华：地址 + 三条路径 + 两个端口 + 用户口令 + 认证，全程手填（口令排在中段，与旧表单一致）
     return [
       base[0],
@@ -264,7 +336,21 @@ function networkCameraFields(driver: string, advanced: boolean): FieldSpec[] {
       { key: "auth", label: "认证方式", options: ["digest", "basic"] },
     ];
   }
-  return advanced ? [...base, ...hikAdvanced] : base;
+  if (driver !== "onvif") return advanced ? [...base, ...hikAdvanced] : base;
+  // ONVIF 高级项：多一条服务路径（扫描回填，重测时省一轮候选探测），占位符不写海康那两条
+  const onvifAdvanced: FieldSpec[] = [
+    ...hikAdvanced.map((f) =>
+      f.key === "rtspUrl"
+        ? { ...f, label: "实时画面地址（默认子码流）", placeholder: "由 ONVIF 接口自报" }
+        : f.key === "snapshotUrl" || f.key === "previewUrl"
+          ? { ...f, placeholder: "由自动检测填写" }
+          : f,
+    ),
+    { key: "rtspMainUrl", label: "主码流地址（高清，接口自报）", placeholder: "由 ONVIF GetStreamUri 自报" },
+    { key: "rtspMainPort", label: "主码流端口", placeholder: "与主码流同端口时留空" },
+    { key: "onvifPath", label: "ONVIF 服务路径", placeholder: "/onvif/device_service" },
+  ];
+  return advanced ? [...base, ...onvifAdvanced] : base;
 }
 
 /** 一栏关键参数随驱动动态化：打印机纸型、本机摄像头靠扫描回填（无需手填 host），其余照 DEVICE_SPEC 原样 */
@@ -295,12 +381,11 @@ interface DeviceForm {
   driver: string;
   cfg: Record<string, string>;
   isDefault: boolean;
-  isMock: boolean;
 }
 
 function emptyDeviceForm(): DeviceForm {
   const spec = DEVICE_SPEC.scale;
-  return { kind: "scale", code: "", name: "", driver: spec.drivers[0], cfg: {}, isDefault: false, isMock: false };
+  return { kind: "scale", code: "", name: "", driver: spec.drivers[0], cfg: {}, isDefault: false };
 }
 
 export function DevicesPage() {
@@ -311,24 +396,34 @@ export function DevicesPage() {
   const { data: devices = [], isPending } = useQuery({ queryKey: ["devices"], queryFn: () => api.listDevices() });
   const [selected, setSelected] = useState<string | null>(null);
   const active = devices.find((d) => d.code === selected) ?? devices.find((d) => d.is_default === 1) ?? devices[0] ?? null;
+  /**
+   * 右侧联机测试面板的失效键：同一台机改了驱动 / 参数 / 启用或 Mock 状态后，
+   * 上一次「联机测试通过 · 已打开 c922…」就不再属于这份配置，必须随保存立即作废。
+   * 不含 last_status：自检回写状态灯不该把正在测的面板重挂载掉。
+   */
+  const activeTestKey = active
+    ? JSON.stringify([active.code, active.driver, active.is_mock, active.is_enabled, active.config])
+    : "none";
 
   /** 分组视图：all 平铺全部设备；其余每个值对应一种设备类型，点该 tab 只看这一类 */
   const [groupTab, setGroupTab] = useState<"all" | DeviceKind>("all");
   const visibleDevices = groupTab === "all" ? devices : devices.filter((d) => d.kind === groupTab);
 
   const toggle = useMutation({
-    mutationFn: (input: { code: string; enabled?: boolean; mock?: boolean }) =>
-      input.enabled !== undefined ? api.setDeviceEnabled(input.code, input.enabled) : api.setDeviceMock(input.code, input.mock ?? false),
+    mutationFn: (input: { code: string; enabled: boolean }) => api.setDeviceEnabled(input.code, input.enabled),
     onSuccess: (_r, input) => {
       // 开关只有徽标变化容易“看不到生效”，补一句中文反馈；停用的设备仍列在台账里，不隐身
       const name = devices.find((d) => d.code === input.code)?.name ?? input.code;
-      toast.success(
-        input.enabled !== undefined
-          ? `${name} 已${input.enabled ? "启用" : "停用"}`
-          : `${name} 已切到${input.mock ? " Mock 模拟" : "真实设备"}`,
-      );
+      toast.success(`${name} 已${input.enabled ? "启用" : "停用"}`);
       void queryClient.invalidateQueries({ queryKey: ["devices"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      // 启停也会改变正在跑的读数流的前提：若当前流正绑这台磅，按新台账重开
+      // （停用时 scale_start 会回中文原因，界面不会继续挂着旧端口的绿标）
+      if (devices.find((d) => d.code === input.code)?.kind === "scale") {
+        void reloadScaleStream(input.code).then((err) => {
+          if (err && input.enabled) toast.error(`读数流重开失败：${err}`);
+        });
+      }
     },
     onError: (e: Error) => toast.error(`操作失败：${e.message}`),
   });
@@ -341,8 +436,14 @@ export function DevicesPage() {
   const [editing, setEditing] = useState<DeviceConfig | null>(null);
   const isEdit = editing !== null;
 
-  /** 待确认删除的设备（错录清理）；null＝无。有业务历史的真删会被后端拒 */
+  /** 待确认删除的设备（错录清理）；null＝无。删除一律放行（照片与读数保留） */
   const [pendingDelete, setPendingDelete] = useState<DeviceConfig | null>(null);
+  /** 删除失败时的原始原因，留在确认框里让用户看清为什么没删成 */
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  function requestDelete(d: DeviceConfig) {
+    setDeleteError(null);
+    setPendingDelete(d);
+  }
 
   /** 「扫描本机打印机」两路结果：热敏直连（VID/PID）与系统队列（按名字）各存一份，null＝还没扫过 */
   const [printScan, setPrintScan] = useState<{ escpos: NativePrinterDevice[]; queues: NativeWindowsPrinter[] } | null>(null);
@@ -354,15 +455,19 @@ export function DevicesPage() {
   const [readerScanState, setReaderScanState] = useState<"idle" | "running" | "done">("idle");
   const [readerHint, setReaderHint] = useState<string | null>(null);
 
-  /** 本机 USB / 内置摄像头列表（Media Foundation 扫描回填，可多选一） */
-  const [cameraScan, setCameraScan] = useState<NativeLocalCamera[] | null>(null);
-  const [camScanState, setCamScanState] = useState<"idle" | "running" | "done">("idle");
-  const [camHint, setCamHint] = useState<string | null>(null);
-
-  /** 海康自动检测：状态 + 结论一句话；camAdvanced＝是否展开高级参数手改（默认折叠只填 IP+账号密码） */
+  /** 海康 / ONVIF 自动检测：状态 + 结论一句话；camAdvanced＝是否展开高级参数手改（默认折叠只填 IP+账号密码） */
   const [camDetectState, setCamDetectState] = useState<"idle" | "running" | "done">("idle");
   const [camDetectMsg, setCamDetectMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [camAdvanced, setCamAdvanced] = useState(false);
+  /**
+   * 新增相机时是否展开「手动填参数」区。默认折叠——一键向导已能扫描+列出+登记，
+   * 现场绝大多数人不需要看到端口/路径/检测这些。手填这条路保留（点向导里的「我自己填参数」
+   * 或这个开关即展开），只是不再和向导的扫描按钮并列摆着，避免三个扫描入口。
+   */
+  const [camManual, setCamManual] = useState(false);
+  /** 相机「整条 RTSP 地址」粘贴框的临时文本（不入库，只用于拆字段回填）+ 一句校验提示 */
+  const [rtspPaste, setRtspPaste] = useState("");
+  const [rtspPasteMsg, setRtspPasteMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   /** 本机串口列表（地磅登记表单「串口」下拉的数据源） */
   const [serialScan, setSerialScan] = useState<string[] | null>(null);
@@ -377,11 +482,11 @@ export function DevicesPage() {
     setReaderProbe(null);
     setReaderScanState("idle");
     setReaderHint(null);
-    setCameraScan(null);
-    setCamScanState("idle");
-    setCamHint(null);
     setCamDetectState("idle");
     setCamDetectMsg(null);
+    setCamManual(false);
+    setRtspPaste("");
+    setRtspPasteMsg(null);
     setSerialScan(null);
     setSerialScanState("idle");
     setSerialHint(null);
@@ -415,10 +520,38 @@ export function DevicesPage() {
       driver: d.driver,
       cfg,
       isDefault: d.is_default === 1,
-      isMock: d.is_mock === 1,
     });
     setEditing(d);
     resetDeviceProbeScans();
+    setAddOpen(true);
+  }
+
+  /**
+   * 照这台相机预填一张**新登记**表单（04 §4.2.2）。现场第二台、第三台几乎都是同型号、
+   * 同一套账号，只有 IP 不同——所以带走驱动与已验证过的路径/端口/认证，唯独
+   * **不带 host**（新那台必须填自己的地址，否则两台相机抓的是同一台，磅单上的图会张冠李戴）、
+   * **不带「过磅抓拍」**（上限 3 台，归属由新那台自己勾）。
+   */
+  function cloneCamera(d: DeviceConfig) {
+    const cfg: Record<string, string> = {};
+    for (const [k, v] of Object.entries(d.config)) {
+      if (k === "host" || k === "captureOnWeigh") continue;
+      cfg[k] = String(v);
+    }
+    setForm({
+      kind: "camera",
+      code: nextCode("camera"),
+      name: `${d.name} 2`,
+      driver: d.driver,
+      cfg,
+      isDefault: false,
+    });
+    setEditing(null);
+    resetDeviceProbeScans();
+    // 打开高级参数：让现场一眼看见"哪些是抄来的"，改 IP 后仍可自己再检一次
+    setCamAdvanced(true);
+    // 克隆是「已知参数、只改 IP」，直接展开手填区，不必再走一键向导
+    setCamManual(true);
     setAddOpen(true);
   }
 
@@ -454,7 +587,14 @@ export function DevicesPage() {
           delete cfg.transport;
           delete cfg.deviceName;
           delete cfg.deviceId;
-          // 内网机：抓图 / 预览 / 拉流三条路径预填成该驱动默认值，但已手填过的不动（现场换驱动不该丢掉自己配的通道号）
+          // **换内网驱动 = 上一台的端点作废**：海康的 `/ISAPI/...`、ONVIF 探到的 `/tmp/snapshot...`
+          // 和大华的 `/cgi-bin/snapshot.cgi` 是三套不同东西，留着旧值会让切完驱动后表单里
+          // 挂着一串新驱动根本用不上的路径（实测海康→ONVIF 就复现了），现场照它保存必 404。
+          const wasNetwork = CAMERA_NET[f.driver] !== undefined;
+          if (wasNetwork && f.driver !== driver) {
+            for (const k of ["snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort", "auth", "onvifPath"]) delete cfg[k];
+          }
+          // 内网机：抓图 / 预览 / 拉流三条路径预填成该驱动默认值（ONVIF 没有默认值，靠自动检测回填）
           const snap = CAMERA_NET[driver]?.snapshot;
           const preview = CAMERA_NET[driver]?.preview;
           const rtsp = CAMERA_NET[driver]?.rtsp;
@@ -478,9 +618,55 @@ export function DevicesPage() {
   }
 
   /**
-   * 海康「自动检测参数」：拿已填的 IP +（可选）端口 + 用户 + 口令去探一次，
-   * 成功就把 HTTP 端口、认证方式、抓拍/预览路径、RTSP 地址与端口回填进配置，
-   * 现场不用自己填。浏览器预览没有原生通道，明说一句并保留驱动默认路径（之后联机测试再验）。
+   * 「整条 RTSP 地址」粘贴框：把 `rtsp://admin:qwer1234@192.168.1.60:554/stream2` 这类一整串
+   * 拆成 host / user / password / rtspUrl(路径) / rtspPort 回填（见 [`splitRtspUrl`]）。
+   * 拆成功就把「手动填参数」和「高级参数」展开，让现场看到到底填了什么、对不对；
+   * 拆不动（不像完整 rtsp:// 地址）只提示、不改任何已填字段，避免把别人手填的值冲掉。
+   */
+  function applyRtspPaste(raw: string) {
+    setRtspPaste(raw);
+    if (!raw.trim()) {
+      setRtspPasteMsg(null);
+      return;
+    }
+    const parts = splitRtspUrl(raw);
+    if (!parts) {
+      setRtspPasteMsg({ ok: false, text: "这不像一条完整 rtsp:// 地址（要形如 rtsp://账号:口令@IP:554/路径）。只填拉流路径请直接用下面的「RTSP 地址」栏。" });
+      return;
+    }
+    if (!parts.host) {
+      setRtspPasteMsg({ ok: false, text: "没从这条地址里解析出主机 IP，请检查格式。" });
+      return;
+    }
+    if (!parts.rtspUrl || parts.rtspUrl === "/") {
+      setRtspPasteMsg({ ok: false, text: "这条地址只有主机没有拉流路径（如 rtsp://…:554/stream2），拉不了流。" });
+      return;
+    }
+    setForm((f) => ({
+      ...f,
+      cfg: {
+        ...f.cfg,
+        host: parts.host,
+        ...(parts.user ? { user: parts.user } : {}),
+        ...(parts.password ? { password: parts.password } : {}),
+        rtspUrl: parts.rtspUrl,
+        ...(parts.rtspPort ? { rtspPort: parts.rtspPort } : {}),
+      },
+    }));
+    // 整条粘贴＝已给了明确端点，之前那台机的自动检测结论不再适用；展开手填/高级让人核对拆出来的值。
+    setCamDetectState("idle");
+    setCamDetectMsg(null);
+    setCamManual(true);
+    setCamAdvanced(true);
+    const from = parts.password ? "（含账号口令）" : parts.user ? "（含账号）" : "";
+    setRtspPasteMsg({ ok: true, text: `已拆出 地址 ${parts.host}${parts.rtspPort ? ` · RTSP 口 ${parts.rtspPort}` : ""} · 拉流路径 ${parts.rtspUrl}${from}，已填入下方。过磅抓拍若要用这台，仍需自动检测或手填 HTTP 抓图路径。` });
+  }
+
+  /**
+   * 「自动检测参数」：拿已填的 IP +（可选）端口 + 用户 + 口令去探一次，成功就把 HTTP 端口、
+   * 认证方式、抓拍/预览路径、RTSP 地址与端口回填进配置，现场不用自己填。
+   * 海康走私有 ISAPI 探测，ONVIF 走标准 SOAP 探测（`onvifPath` 是扫描拿到的服务路径，填了先试它）。
+   * 浏览器预览没有原生通道，明说一句并保留驱动默认路径（之后联机测试再验）。
    */
   async function runCameraDetect() {
     const host = (form.cfg.host ?? "").trim();
@@ -495,12 +681,21 @@ export function DevicesPage() {
     }
     setCamDetectState("running");
     setCamDetectMsg(null);
-    const r = await nativeCamera.detect({
-      host,
-      port: form.cfg.port,
-      user: form.cfg.user,
-      password: form.cfg.password,
-    });
+    const r =
+      form.driver === "onvif"
+        ? await nativeCamera.detectOnvif({
+            host,
+            port: form.cfg.port,
+            user: form.cfg.user,
+            password: form.cfg.password,
+            onvifPath: form.cfg.onvifPath,
+          })
+        : await nativeCamera.detect({
+            host,
+            port: form.cfg.port,
+            user: form.cfg.user,
+            password: form.cfg.password,
+          });
     setCamDetectState("done");
     if (!r.available) {
       setCamDetectMsg({ ok: false, text: r.error ?? "没有原生设备通道，无法探测" });
@@ -515,7 +710,20 @@ export function DevicesPage() {
       setCamDetectMsg({ ok: false, text: "检测没有返回结果，请在「高级参数」里手填。" });
       return;
     }
-    setForm((f) => ({ ...f, cfg: { ...f.cfg, ...detected.config } }));
+    const prevRtsp = (form.cfg.rtspUrl ?? "").trim();
+    setForm((f) => {
+      // 探测 owns 的这几项要**整批换掉**而不是叠加：设备没给 HTTP 抓图端点时后端刻意不回填
+      // `auth`（那趟没发过任何抓图请求，写 digest 等于替只认 Basic 的机编一个认证方式），
+      // 但上一轮检测留下的 digest 会跟着 {...f.cfg} 一起活下来，现场看到的还是假值。
+      const cfg = { ...f.cfg, ...detected.config };
+      for (const k of DETECT_OWNED_KEYS) if (!(k in detected.config)) delete cfg[k];
+      // 现场若已选高清主码流，重测不该把它悄悄降回子码流
+      if (detected.config.rtspMainUrl && prevRtsp === detected.config.rtspMainUrl) {
+        cfg.rtspUrl = detected.config.rtspMainUrl;
+        if (detected.config.rtspMainPort) cfg.rtspPort = detected.config.rtspMainPort;
+      }
+      return { ...f, cfg };
+    });
     setCamDetectMsg({ ok: true, text: detected.message });
   }
 
@@ -581,36 +789,6 @@ export function DevicesPage() {
   }
 
   /**
-   * 扫描本机 USB / 内置摄像头（Media Foundation）。这是"扫描本机连接的摄像头"里本轮能真做的那半——
-   * 局域网海康 / 大华摄像机没有可靠的本地枚举，走下面的手动登记（选内网 IP 驱动填地址）。
-   */
-  async function runCameraScan() {
-    setCamScanState("running");
-    setCamHint(null);
-    if (!runningInTauri()) {
-      setCameraScan(null);
-      setCamScanState("done");
-      setCamHint("浏览器预览扫描不到本机摄像头。请用桌面端扫描，或改用内网 IP 摄像机手动登记。");
-      return;
-    }
-    const r = await nativeCamera.listLocal();
-    setCamScanState("done");
-    if (!r.available) {
-      setCameraScan(null);
-      setCamHint(r.error ?? "没有原生设备通道，无法扫描摄像头");
-      return;
-    }
-    if (r.error) {
-      setCameraScan(null);
-      setCamHint(`扫描失败：${r.error}`);
-      return;
-    }
-    const list = r.data ?? [];
-    setCameraScan(list);
-    if (list.length === 0) setCamHint("本机没有扫到 USB / 内置摄像头。确认已插好并被系统识别（设备管理器 → 照相机），或改用内网 IP 摄像机手动登记。");
-  }
-
-  /**
    * 扫描本机串口：地磅走 RS-232，现场通常记不住 COM 号。
    * 扫到就给下拉选择，扫不到回退手填并说明原因（浏览器预览没有原生通道）。
    */
@@ -648,23 +826,6 @@ export function DevicesPage() {
   const serialOptions = useMemo(() => (serialScan ?? []).map((p) => ({ value: p, label: p })), [serialScan]);
   const currentSerialKey = serialScan?.includes(form.cfg.port ?? "") ? (form.cfg.port ?? "") : "";
 
-  /** 选中一台本机摄像头：驱动定为 local_uvc，记 deviceId / deviceName 与名称建议（可再手改） */
-  function pickCamera(v: string) {
-    if (!v || !cameraScan) return;
-    const dev = cameraScan.find((d) => d.deviceId === v);
-    if (!dev) return;
-    setForm((f) => ({
-      ...f,
-      kind: "camera",
-      driver: "local_uvc",
-      name: f.name.trim() ? f.name : `摄像头 ${dev.name}`,
-      cfg: { ...f.cfg, transport: "local", deviceName: dev.name, deviceId: dev.deviceId },
-    }));
-  }
-
-  const cameraOptions = useMemo(() => (cameraScan ?? []).map((d) => ({ value: d.deviceId, label: d.name || d.deviceId })), [cameraScan]);
-  const currentCameraKey = cameraScan?.some((d) => d.deviceId === form.cfg.deviceId) ? (form.cfg.deviceId ?? "") : "";
-
   // 过磅抓拍勾选上限（04 §4）：一次过磅最多 3 台相机各拍一张，与真库
   // `camera::MAX_CAPTURE_CAMERAS` 同数。这里只数「已启用且已勾 captureOnWeigh」的相机，
   // 编辑当前这台时把它自己排除在外（它勾没勾由表单即时决定），勾第 4 台时挡住并说明。
@@ -678,15 +839,15 @@ export function DevicesPage() {
   const captureCheckedThis = form.cfg.captureOnWeigh === "true";
   const captureQuotaReached = captureCheckedThis && captureOnWeighCount >= 3;
 
-  // 打开登记表单并选到打印机 / 读卡器 / 摄像头时各自动扫一次；换开表单或换类型（复位 idle）会重扫，现场可能刚插线
+  // 打开登记表单并选到打印机 / 读卡器 / 串口时各自动扫一次；换开表单或换类型（复位 idle）会重扫，现场可能刚插线
+  // 摄像头不在此自动扫：新增走一键向导（它自己扫 USB+内网并列出），编辑只需改地址后点「自动检测参数」。
   useEffect(() => {
     if (!addOpen) return;
     if (form.kind === "printer" && scanState === "idle") void runPrinterScan();
     if (form.kind === "idcard" && readerScanState === "idle") void runIdcardProbe();
-    if (form.kind === "camera" && camScanState === "idle") void runCameraScan();
     if (SERIAL_KINDS.includes(form.kind) && serialScanState === "idle") void runSerialScan();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [addOpen, form.kind, scanState, readerScanState, camScanState, serialScanState]);
+  }, [addOpen, form.kind, scanState, readerScanState, serialScanState]);
 
   /** 选中一台扫到的设备：回填对应驱动、纸型、名称建议与寻址参数（VID/PID 或队列名），仍可手改 */
   function pickPrinterScan(v: string) {
@@ -786,10 +947,11 @@ export function DevicesPage() {
         const v = (form.cfg[k] ?? "").trim();
         if (v) config[k] = v;
       }
-      // 海康默认折叠、由自动检测回填的这几项不在 addFields 里，但必须照样落库——
+      // 折叠、由自动检测回填的这几项不在 addFields 里，但必须照样落库——
       // 否则「只填 IP+账号密码」检出来的端口/路径/认证会在提交时被静默抹掉。
-      if (form.driver === "hikvision_isapi") {
-        for (const k of ["port", "snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "auth"]) {
+      // ONVIF 多一条服务路径（下次重测少扫一轮候选），同批带出。
+      if (CAMERA_DETECT_DRIVERS.includes(form.driver)) {
+        for (const k of ["port", "snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort", "auth", "onvifPath"]) {
           const v = (form.cfg[k] ?? "").trim();
           if (v) config[k] = v;
         }
@@ -819,6 +981,7 @@ export function DevicesPage() {
     // 改了正在读的那台地磅的串口/波特率/单位：只写库不会让旧读线程跟上，端口还抱着改动前那个
     // COM 口，界面会一直报旧端口离线（「改成 COM1 存了，横幅还写 COM2」）。重开一次读数流，
     // scale_start 会停旧线程、按新台账重开端口。只在真机·启用的磅上做；没在流/读别的磅时它是空操作。
+    // 相机不走这条：后端保存后发 device://config-changed 停旧 RTSP 会话，IpCameraLive 收到后重订。
     if (d.kind === "scale" && d.is_mock === 0 && d.is_enabled === 1) {
       void reloadScaleStream(d.code).then((err) => {
         if (err) toast.error(`读数流重开失败：${err}`);
@@ -827,15 +990,15 @@ export function DevicesPage() {
   }
 
   const createDevice = useMutation({
-    mutationFn: () =>
+    mutationFn: (config: Record<string, string | number | boolean>) =>
       api.createDevice({
         code: trimmedCode,
         name: form.name.trim(),
         kind: form.kind,
         driver: form.driver,
-        config: submitConfig,
+        config,
         is_default: form.isDefault,
-        is_mock: form.isMock,
+        is_mock: false,
         operator_id: actorId(),
       }),
     onSuccess: (d) => afterSave(d, true),
@@ -843,13 +1006,13 @@ export function DevicesPage() {
   });
 
   const updateDevice = useMutation({
-    mutationFn: () =>
+    mutationFn: (config: Record<string, string | number | boolean>) =>
       api.updateDevice({
         code: (editing as DeviceConfig).code,
         name: form.name.trim(),
         kind: form.kind,
         driver: form.driver,
-        config: submitConfig,
+        config,
         is_default: form.isDefault,
         operator_id: actorId(),
       }),
@@ -858,18 +1021,68 @@ export function DevicesPage() {
   });
 
   const deviceSaving = createDevice.isPending || updateDevice.isPending;
-  function submitDevice() {
-    if (isEdit) updateDevice.mutate();
-    else createDevice.mutate();
+  const [autoDetecting, setAutoDetecting] = useState(false);
+
+  /**
+   * 保存 ONVIF 摄像机时自动调一次设备接口取参数（GetProfiles / GetSnapshotUri / GetStreamUri），
+   * 不必先点「自动检测参数」、更不必照厂商文档抄路径或猜主/子码流。
+   * 探测失败不拦保存（现场可能只是暂时断网，仍可改名称、勾选项等），只在提示里说清。
+   */
+  async function submitDevice() {
+    let cfg = submitConfig;
+    if (form.kind === "camera" && form.driver === "onvif" && runningInTauri() && (form.cfg.host ?? "").trim()) {
+      setAutoDetecting(true);
+      const prevRtsp = (form.cfg.rtspUrl ?? "").trim();
+      try {
+        const r = await nativeCamera.detectOnvif({
+          host: (form.cfg.host ?? "").trim(),
+          port: form.cfg.port,
+          user: form.cfg.user,
+          password: form.cfg.password,
+          onvifPath: form.cfg.onvifPath,
+        });
+        if (r.available && !r.error && r.data) {
+          const detected = r.data.config;
+          const autoCfg: Record<string, string> = { ...detected };
+          const merged: Record<string, string | number | boolean> = { ...cfg, ...autoCfg };
+          for (const k of DETECT_OWNED_KEYS) if (!(k in detected)) delete merged[k];
+          // 已选高清主码流就保住它，别自动检测一次就把画面降回子码流
+          if (detected.rtspMainUrl && prevRtsp === detected.rtspMainUrl) {
+            autoCfg.rtspUrl = detected.rtspMainUrl;
+            merged.rtspUrl = autoCfg.rtspUrl;
+            if (detected.rtspMainPort) {
+              autoCfg.rtspPort = detected.rtspMainPort;
+              merged.rtspPort = autoCfg.rtspPort;
+            }
+          }
+          cfg = merged;
+          setForm((f) => {
+            const nextCfg: Record<string, string> = { ...f.cfg, ...autoCfg };
+            for (const k of DETECT_OWNED_KEYS) if (!(k in detected)) delete nextCfg[k];
+            return { ...f, cfg: nextCfg };
+          });
+          setCamDetectState("done");
+          setCamDetectMsg({ ok: true, text: r.data.message });
+        } else if (r.available && r.error) {
+          toast.warning(`ONVIF 自动取参未成功，按当前表单保存：${r.error}`);
+        }
+      } finally {
+        setAutoDetecting(false);
+      }
+    }
+    if (isEdit) updateDevice.mutate(cfg);
+    else createDevice.mutate(cfg);
   }
 
   const deleteDevice = useMutation({
     mutationFn: (code: string) => api.deleteDevice(code, actorId()),
+    onMutate: () => setDeleteError(null),
     onSuccess: (_list, code) => {
       const name = devices.find((d) => d.code === code)?.name ?? code;
       toast.success(`已删除「${name}」`);
+      setDeleteError(null);
       setPendingDelete(null);
-      // 删除是从「编辑」弹窗里发起的，成功后一并关掉编辑弹窗并复位表单
+      // 删除可能从「编辑」弹窗或设备卡片发起：成功后一并关掉编辑弹窗并复位表单
       setAddOpen(false);
       setEditing(null);
       setForm(emptyDeviceForm());
@@ -879,7 +1092,8 @@ export function DevicesPage() {
       void queryClient.invalidateQueries({ queryKey: ["audits"] });
     },
     onError: (e: Error) => {
-      // 有业务历史时后端拒删：把原因原样透出去，并保留确认框让用户改点「停用」
+      // 删除失败（网络/权限等）：原因留在确认框里，用户仍可取消或重试
+      setDeleteError(e.message);
       toast.error(e.message);
     },
   });
@@ -964,7 +1178,7 @@ export function DevicesPage() {
               </Button>
             }
           >
-            {actor ? `「${actor.displayName} · ${ROLE[actor.role]}」` : "—"}没有设备管理权限，仅站长可启用 / 停用设备、切换 Mock。点卡片标题仍可联机测试、看状态与原始帧。要改得换站长账号：入口在左侧栏底部「当前操作员」，切换需要密码。
+            {actor ? `「${actor.displayName} · ${ROLE[actor.role]}」` : "—"}没有设备管理权限，仅站长可启用 / 停用设备。点卡片标题仍可联机测试、看状态与原始帧。要改得换站长账号：入口在左侧栏底部「当前操作员」，切换需要密码。
           </CallOut>
         )}
 
@@ -991,8 +1205,9 @@ export function DevicesPage() {
                             locked={!can("device.manage")}
                             onSelect={() => setSelected(d.code)}
                             onEdit={() => openEdit(d)}
+                            onClone={() => cloneCamera(d)}
                             onToggleEnabled={(v) => toggle.mutate({ code: d.code, enabled: v })}
-                            onToggleMock={(v) => toggle.mutate({ code: d.code, mock: v })}
+                            onDelete={() => requestDelete(d)}
                           />
                         ))}
                       </div>
@@ -1011,8 +1226,9 @@ export function DevicesPage() {
                       locked={!can("device.manage")}
                       onSelect={() => setSelected(d.code)}
                       onEdit={() => openEdit(d)}
+                      onClone={() => cloneCamera(d)}
                       onToggleEnabled={(v) => toggle.mutate({ code: d.code, enabled: v })}
-                      onToggleMock={(v) => toggle.mutate({ code: d.code, mock: v })}
+                      onDelete={() => requestDelete(d)}
                     />
                   ))}
                 </div>
@@ -1021,7 +1237,7 @@ export function DevicesPage() {
 
             <Card size="sm" className="min-w-0 gap-3 self-start px-3 py-3 xl:sticky xl:top-4">
               {active ? (
-                <TestPanel key={active.code} d={active} />
+                <TestPanel key={activeTestKey} d={active} />
               ) : (
                 <EmptyState
                   title="还没有登记任何设备"
@@ -1058,7 +1274,9 @@ export function DevicesPage() {
           }
         }}
       >
-        <DialogContent className="max-w-[600px]">
+        {/* 摄像机表单字段多（一键向导 + 高级参数 + 过磅抓拍 + 默认开关），整体高度会超过屏幕：
+            限高到视口、正文单独滚动，头部与底部「取消/登记」按钮固定，否则底部按钮被裁到屏幕外点不到。 */}
+        <DialogContent className="flex max-h-[calc(100vh-2rem)] max-w-[600px] flex-col">
           <DialogHeader>
             <DialogTitle className="text-sm">{isEdit ? `编辑设备 · ${editing?.code}` : "添加设备"}</DialogTitle>
             <DialogDescription className="text-xs">
@@ -1068,7 +1286,7 @@ export function DevicesPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto sm:grid-cols-2">
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
               设备类型{isEdit ? "（不可改）" : ""}
               <Choose
@@ -1171,33 +1389,58 @@ export function DevicesPage() {
 
             {form.kind === "camera" && (
               <div className="flex flex-col gap-1.5 sm:col-span-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-muted-foreground">本机摄像头（自动扫描 USB / 内置，选一台即回填）</span>
-                  <Button size="xs" variant="outline" onClick={() => void runCameraScan()} disabled={camScanState === "running"}>
-                    {camScanState === "running" ? "扫描中…" : "重新扫描"}
-                  </Button>
-                </div>
-                {camScanState === "running" ? (
-                  <p className="text-xs text-muted-foreground">正在扫描本机摄像头…</p>
-                ) : cameraOptions.length > 0 ? (
-                  <Choose
-                    size="sm"
-                    aria-label="本机摄像头"
-                    value={currentCameraKey}
-                    onChange={pickCamera}
-                    options={[{ value: "", label: "— 手动填内网 IP 摄像机（海康 ISAPI / 大华 CGI）—" }, ...cameraOptions]}
+                {/* 新登记才有一键向导：现场装机的人不需要知道 ONVIF / RTSP / 端口 / 路径（04 §4.2.2）。
+                    编辑已有这台时不给，否则"改一栏"会变成"再扫一遍"，把已验证的配置覆盖掉。 */}
+                {!isEdit && (
+                  <CameraQuickAdd
+                    nextCode={() => nextCode("camera")}
+                    captureQuotaUsed={captureOnWeighCount}
+                    onCreated={(code, name, detail) => {
+                      // 一键向导已把这台写进台账，等同于走了一次「登记设备」：
+                      // 关掉弹窗并复位表单，否则右下角按钮带着同一个建议编码再点一次会撞「编码已存在」。
+                      toast.success(detail ? `已加好「${name}」· ${detail}` : `已加好「${name}」，请在右侧做联机测试`);
+                      setAddOpen(false);
+                      setEditing(null);
+                      setForm(emptyDeviceForm());
+                      setSelected(code);
+                      void queryClient.invalidateQueries({ queryKey: ["devices"] });
+                      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+                      void queryClient.invalidateQueries({ queryKey: ["audits"] });
+                    }}
+                    onManual={(prefill) => {
+                      setCamManual(true);
+                      setForm((f) => ({
+                        ...f,
+                        kind: "camera",
+                        // 手填也要有一档能承接扫描到的服务路径：本机 USB 档没有 host 的概念，切内网
+                        driver: f.driver === "local_uvc" || f.driver === "mock" ? "onvif" : f.driver,
+                        cfg: {
+                          ...f.cfg,
+                          ...(prefill?.host ? { host: prefill.host } : {}),
+                          ...(prefill?.port ? { port: prefill.port } : {}),
+                          ...(prefill?.onvifPath ? { onvifPath: prefill.onvifPath } : {}),
+                        },
+                      }));
+                    }}
                   />
-                ) : (
-                  <p className="text-xs text-muted-foreground">{camHint ?? "尚未扫描到本机摄像头，可改用内网 IP 摄像机手动登记。"}</p>
                 )}
-                <p className="text-xs text-muted-foreground">
-                  选中本机摄像头即回填设备号；要登记内网 IP 摄像机，选上面「手动填」项后在下方填地址与登录用户。
-                </p>
-                {/* 海康 ISAPI：填完 IP + 登录用户 + 口令后，剩下的端口/路径/认证/RTSP 全部自动检测回填。 */}
-                {form.driver === "hikvision_isapi" && (
+                {/* 新增模式：地址 / 账号 / 自动检测 / 高级这些手填参数默认折叠——一键向导扫到点一下就登记好，
+                    绝大多数现场用不上。向导里点「我自己填参数」或打开这个开关都会展开。编辑模式始终展开。 */}
+                {!isEdit && CAMERA_DETECT_DRIVERS.includes(form.driver) && (
+                  <Label className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Switch checked={camManual} onCheckedChange={setCamManual} aria-label="手动填写摄像机参数" />
+                    手动填写参数
+                  </Label>
+                )}
+                {/* 海康 ISAPI / ONVIF：填完 IP + 登录用户 + 口令后，剩下的端口/路径/认证/RTSP 全部自动检测回填。 */}
+                {(isEdit || camManual) && CAMERA_DETECT_DRIVERS.includes(form.driver) && (
                   <div className="flex flex-col gap-1.5 border-t pt-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-muted-foreground">海康参数自动检测（填好上方地址与登录信息后点一下）</span>
+                      <span className="text-xs text-muted-foreground">
+                        {form.driver === "onvif"
+                          ? "ONVIF 参数自动获取"
+                          : "海康参数自动检测（填好上方地址与登录信息后点一下）"}
+                      </span>
                       <Button
                         size="xs"
                         variant="outline"
@@ -1208,7 +1451,9 @@ export function DevicesPage() {
                       </Button>
                     </div>
                     {camDetectState === "running" ? (
-                      <p className="text-xs text-muted-foreground">正在探测这台摄像机…</p>
+                      <p className="text-xs text-muted-foreground">
+                        {form.driver === "onvif" ? "正在问这台机的 ONVIF 服务取抓拍与拉流地址…" : "正在探测这台摄像机…"}
+                      </p>
                     ) : camDetectMsg ? (
                       <CallOut
                         tone={camDetectMsg.ok ? "success" : "danger"}
@@ -1221,9 +1466,38 @@ export function DevicesPage() {
                         端口、认证方式与取图地址由自动探测填写，无需手填。
                       </p>
                     )}
+                    {form.driver === "onvif" && (form.cfg.rtspMainUrl || form.cfg.rtspSubUrl) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-muted-foreground">画面码流（接口自报）：</span>
+                        <Button
+                          size="xs"
+                          variant={form.cfg.rtspUrl === form.cfg.rtspMainUrl ? "default" : "outline"}
+                          disabled={!form.cfg.rtspMainUrl}
+                          onClick={() => {
+                            if (!form.cfg.rtspMainUrl) return;
+                            patchCfg("rtspUrl", form.cfg.rtspMainUrl);
+                            if (form.cfg.rtspMainPort) patchCfg("rtspPort", form.cfg.rtspMainPort);
+                          }}
+                        >
+                          主码流（高清）
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant={form.cfg.rtspUrl !== form.cfg.rtspMainUrl ? "default" : "outline"}
+                          disabled={!form.cfg.rtspSubUrl}
+                          onClick={() => {
+                            if (!form.cfg.rtspSubUrl) return;
+                            patchCfg("rtspUrl", form.cfg.rtspSubUrl);
+                            if (form.cfg.rtspSubPort) patchCfg("rtspPort", form.cfg.rtspSubPort);
+                          }}
+                        >
+                          子码流（流畅）
+                        </Button>
+                      </div>
+                    )}
                     <Label className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Switch checked={camAdvanced} onCheckedChange={setCamAdvanced} aria-label="展开海康高级参数" />
-                      高级参数（仅在自动检测不适用时手动改）
+                      <Switch checked={camAdvanced} onCheckedChange={setCamAdvanced} aria-label="展开摄像机高级参数" />
+                      高级参数
                     </Label>
                   </div>
                 )}
@@ -1286,42 +1560,57 @@ export function DevicesPage() {
               </Label>
             )}
 
-            {addFields.map((f) => (
-              <Label key={f.key} className="flex flex-col gap-1 text-xs text-muted-foreground">
-                {f.label}
-                {f.required ? " *" : ""}
-                {f.options ? (
-                  <Choose
-                    aria-label={f.label}
-                    invalid={!!dynErr.get(f.key)}
-                    value={fieldValue(f)}
-                    onChange={(v) => patchCfg(f.key, v)}
-                    options={f.options.map((o) => ({ value: o, label: f.optionLabels?.[o] ?? o }))}
-                  />
-                ) : (
-                  <Input
-                    type={f.input === "password" ? "password" : "text"}
-                    value={form.cfg[f.key] ?? ""}
-                    onChange={(e) => patchCfg(f.key, e.target.value)}
-                    placeholder={f.placeholder}
-                    aria-invalid={dynErr.get(f.key) ? true : undefined}
-                    className="tnum text-sm font-mono"
-                  />
+            {/* 网络相机·手填态：给一个「整条 RTSP 地址」粘贴框。现场常拿到的是厂商/VLC 给的
+                一整串 rtsp://账号:口令@IP:554/路径，这里粘进去就自动拆成下面各栏，省得照格式一段段抄。
+                本机 USB 与 mock 没有这层寻址，不显示。 */}
+            {form.kind === "camera" && CAMERA_NET[form.driver] !== undefined && (isEdit || camManual || !CAMERA_DETECT_DRIVERS.includes(form.driver)) && (
+              <Label className="flex flex-col gap-1 text-xs text-muted-foreground sm:col-span-2">
+                直接粘贴完整 RTSP 地址（含账号口令也行，自动拆到下面各栏）
+                <Input
+                  value={rtspPaste}
+                  onChange={(e) => applyRtspPaste(e.target.value)}
+                  placeholder="rtsp://admin:qwer1234@192.168.1.60:554/stream2"
+                  className="tnum text-sm font-mono"
+                />
+                {rtspPasteMsg && (
+                  <span className={rtspPasteMsg.ok ? "text-[11px] text-muted-foreground" : "text-[11px] text-destructive"}>{rtspPasteMsg.text}</span>
                 )}
-                {!!dynErr.get(f.key) && <span className="text-destructive">{dynErr.get(f.key)}</span>}
               </Label>
-            ))}
+            )}
+
+            {/* 新增相机且走一键向导（未展开手填）时，地址/账号这些手填字段先藏起来；
+                内网探测类驱动才有这层折叠，mock 等仍需手填的驱动照常显示。 */}
+            {!(form.kind === "camera" && !isEdit && !camManual && CAMERA_DETECT_DRIVERS.includes(form.driver)) &&
+              addFields.map((f) => (
+                <Label key={f.key} className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  {f.label}
+                  {f.required ? " *" : ""}
+                  {f.options ? (
+                    <Choose
+                      aria-label={f.label}
+                      invalid={!!dynErr.get(f.key)}
+                      value={fieldValue(f)}
+                      onChange={(v) => patchCfg(f.key, v)}
+                      options={f.options.map((o) => ({ value: o, label: f.optionLabels?.[o] ?? o }))}
+                    />
+                  ) : (
+                    <Input
+                      type={f.input === "password" ? "password" : "text"}
+                      value={form.cfg[f.key] ?? ""}
+                      onChange={(e) => patchCfg(f.key, e.target.value)}
+                      placeholder={f.placeholder}
+                      aria-invalid={dynErr.get(f.key) ? true : undefined}
+                      className="tnum text-sm font-mono"
+                    />
+                  )}
+                  {!!dynErr.get(f.key) && <span className="text-destructive">{dynErr.get(f.key)}</span>}
+                </Label>
+              ))}
 
             <Label className="flex items-center gap-2 text-xs text-muted-foreground">
               <Switch checked={form.isDefault} onCheckedChange={(v) => patchDeviceForm({ isDefault: v === true })} aria-label="设为默认" />
               设为该类默认设备（工作台优先用它）
             </Label>
-            {!isEdit && (
-              <Label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Switch checked={form.isMock} onCheckedChange={(v) => patchDeviceForm({ isMock: v === true })} aria-label="Mock 模拟" />
-                先按 Mock 登记（培训/演示用，正式收粮前应切回真实设备）
-              </Label>
-            )}
           </div>
 
           <DialogFooter className="gap-2 sm:justify-between">
@@ -1329,8 +1618,8 @@ export function DevicesPage() {
               <Button
                 variant="ghost"
                 className="text-destructive hover:text-destructive"
-                title="从台账删除这台设备（有业务历史的会被拒，只能停用）"
-                onClick={() => editing && setPendingDelete(editing)}
+                title="从台账删除这台设备（照片与磅单读数都会保留）"
+                onClick={() => editing && requestDelete(editing)}
               >
                 <Trash2Icon />
                 删除设备
@@ -1342,9 +1631,13 @@ export function DevicesPage() {
               <Button variant="ghost" onClick={() => setAddOpen(false)}>
                 取消
               </Button>
-              <Button onClick={submitDevice} disabled={addHasErr || deviceSaving}>
+              <Button onClick={() => void submitDevice()} disabled={addHasErr || deviceSaving || autoDetecting}>
                 {isEdit ? <CheckIcon /> : <PlusIcon />}
-                {deviceSaving ? (isEdit ? "保存中…" : "登记中…") : isEdit ? "保存修改" : "登记设备"}
+                {autoDetecting
+                  ? "正在问设备取参数…"
+                  : deviceSaving
+                    ? (isEdit ? "保存中…" : "登记中…")
+                    : isEdit ? "保存修改" : "登记设备"}
               </Button>
             </div>
           </DialogFooter>
@@ -1354,7 +1647,10 @@ export function DevicesPage() {
       <Dialog
         open={pendingDelete !== null}
         onOpenChange={(v) => {
-          if (!v) setPendingDelete(null);
+          if (!v) {
+            setPendingDelete(null);
+            setDeleteError(null);
+          }
         }}
       >
         <DialogContent className="max-w-[460px]">
@@ -1365,20 +1661,55 @@ export function DevicesPage() {
               {pendingDelete ? (
                 <span className="font-medium"> {pendingDelete.name} · {pendingDelete.code}</span>
               ) : null}
-              。已被磅单或抓拍引用过的设备不能删除，只能「停用」，台账与追溯都留着。此操作不可撤销。
+              。磅单读数与抓拍照片都会原样保留，只是不再记是哪台设备采的。此操作不可撤销。
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setPendingDelete(null)}>
+          {deleteError && (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs leading-relaxed text-destructive"
+            >
+              {deleteError}
+            </div>
+          )}
+          <DialogFooter className="gap-2 sm:justify-between">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setPendingDelete(null);
+                setDeleteError(null);
+              }}
+            >
               取消
             </Button>
-            <Button
-              variant="destructive"
-              disabled={deleteDevice.isPending}
-              onClick={() => pendingDelete && deleteDevice.mutate(pendingDelete.code)}
-            >
-              {deleteDevice.isPending ? "删除中…" : "确认删除"}
-            </Button>
+            <div className="flex items-center gap-2">
+              {deleteError && pendingDelete?.is_enabled === 1 && (
+                <Button
+                  variant="outline"
+                  disabled={toggle.isPending}
+                  onClick={() =>
+                    toggle.mutate(
+                      { code: pendingDelete.code, enabled: false },
+                      {
+                        onSuccess: () => {
+                          setPendingDelete(null);
+                          setDeleteError(null);
+                        },
+                      },
+                    )
+                  }
+                >
+                  改用停用
+                </Button>
+              )}
+              <Button
+                variant="destructive"
+                disabled={deleteDevice.isPending}
+                onClick={() => pendingDelete && deleteDevice.mutate(pendingDelete.code)}
+              >
+                {deleteDevice.isPending ? "删除中…" : "确认删除"}
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1394,21 +1725,25 @@ function DeviceCard({
   locked,
   onSelect,
   onEdit,
+  onClone,
   onToggleEnabled,
-  onToggleMock,
+  onDelete,
 }: {
   d: DeviceConfig;
   active: boolean;
   locked: boolean;
   onSelect: () => void;
   onEdit: () => void;
+  /** 仅相机有意义：按这台预填一张新登记表单（同型号第二台现场最常见） */
+  onClone: () => void;
   onToggleEnabled: (v: boolean) => void;
-  onToggleMock: (v: boolean) => void;
+  /** 从台账删除（一律放行，确认框里说明照片与读数会保留；失败原因留在框里） */
+  onDelete: () => void;
 }) {
   const Icon = KIND_ICON[d.kind];
   const st = DEVICE_STATUS[d.last_status];
   return (
-    // 卡片本身不能是 <button>：里面已有「启用 / 切 Mock」两个按钮，button 套 button 是非法 HTML，
+    // 卡片本身不能是 <button>：里面已有「编辑 / 启用停用」等按钮，button 套 button 是非法 HTML，
     // React 会报 hydration 错。选中动作挂在标题按钮上（可键盘聚焦），卡片空白处的点击只是鼠标便利。
     <Card
       size="sm"
@@ -1472,16 +1807,35 @@ function DeviceCard({
           >
             {d.is_enabled === 1 ? "停用" : "启用"}
           </Button>
+          {/* 相机才有：现场第二台、第三台几乎总是同型号同账号，只换个 IP（04 §4.2.2 的装机路径） */}
+          {d.kind === "camera" && (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={locked}
+              title="按这台的驱动与参数预填一张新登记表单，只改 IP 再自动检测"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClone();
+              }}
+            >
+              <CopyIcon />
+              复制
+            </Button>
+          )}
           <Button
             size="xs"
             variant="ghost"
+            className="text-destructive hover:text-destructive"
             disabled={locked}
+            title="从台账删除这台设备（照片与磅单读数都会保留）"
             onClick={(e) => {
               e.stopPropagation();
-              onToggleMock(d.is_mock === 0);
+              onDelete();
             }}
           >
-            {d.is_mock === 1 ? "切真实" : "切 Mock"}
+            <Trash2Icon />
+            删除
           </Button>
         </span>
       </CardContent>
@@ -1495,6 +1849,9 @@ interface TestResult {
   ok: boolean;
   message: string;
   elapsedMs: number;
+  /** 摄像机专有：HTTP 抓拍通道结果；非摄像机没有这两个字段 */
+  snapshotOk?: boolean;
+  streamOk?: boolean;
   at: string;
 }
 
@@ -1551,6 +1908,13 @@ function TestPanel({ d }: { d: DeviceConfig }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d.code, d.is_mock, localCam != null]);
 
+  /**
+   * 「实时画面」那一格只看**拉流通道**的实测结果：TP-LINK 那类机根本没有 HTTP 抓图端点，
+   * 整机 ok 是靠 RTSP 取的，闸门再挂在 `ok` 上就等于把画面判死在一条它用不着的前置上。
+   * 本机 USB 摄像头的探测不回这两个字段（那条流在 WebView2 里开），仍按 `ok` 走。
+   */
+  const previewLive = result?.streamOk ?? result?.ok === true;
+
   return (
     <>
       <div className="flex items-start justify-between gap-2">
@@ -1603,6 +1967,16 @@ function TestPanel({ d }: { d: DeviceConfig }) {
               结果当场更新上方状态灯。
             </p>
           </>
+        ) : d.kind === "camera" ? (
+          <>
+            <Button size="sm" variant="outline" onClick={() => testing.mutate()} disabled={testing.isPending}>
+              {testing.isPending ? "正在探两条通道…" : "联机测试"}
+            </Button>
+            <p className="text-xs text-muted-foreground">
+              分开验两条通道：HTTP 抓拍（磅单附图）与 RTSP 拉流（实时画面）。
+              没配抓图路径的机子不算失败——过磅抓拍会自动改从 RTSP 取一帧。
+            </p>
+          </>
         ) : (
           <Button size="sm" variant="outline" onClick={() => testing.mutate()} disabled={testing.isPending}>
             {testing.isPending ? "正在握手…" : "联机测试"}
@@ -1629,7 +2003,7 @@ function TestPanel({ d }: { d: DeviceConfig }) {
 
       {d.kind === "scale" && <ScalePanel key={d.code} d={d} />}
       {d.kind === "idcard" && <CardReaderPanel key={d.code} d={d} />}
-      {d.kind === "camera" && <CameraPanel d={d} live={result?.ok === true} />}
+      {d.kind === "camera" && <CameraPanel d={d} live={previewLive} />}
       {d.kind === "printer" && <PrinterPanel key={d.code} d={d} />}
     </>
   );
@@ -2039,7 +2413,7 @@ function CameraPanel({ d, live }: { d: DeviceConfig; live: boolean }) {
         ) : (
           <p className="px-2 text-center text-xs text-muted-foreground">
             {netSpec
-              ? "点上方「联机测试」通过后，这里显示这台 IP 摄像机的实时画面"
+              ? "点上方「联机测试」，实时画面那条通道通过后在这里显示"
               : d.is_mock === 1
                 ? "这台是 Mock 模拟档，不出真画面"
                 : "填好地址并通过联机测试后显示实时画面"}

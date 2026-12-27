@@ -72,6 +72,7 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
       item("结算中心", "/settlements", WalletIcon, "合并结算与结算单"),
       item("付款挂账", "/payments", CreditCardIcon, "付款登记、挂账超期"),
       item("支付方式", "/payment-methods", CreditCardIcon, "内置渠道与自定义代收方式"),
+      item("资金账户", "/fund-accounts", WalletIcon, "企业银行/现金/微信/支付宝账户与默认账户"),
     ],
   },
   {

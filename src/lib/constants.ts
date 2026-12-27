@@ -304,6 +304,56 @@ export interface PaymentMethodDef {
 }
 export const METHOD_KIND: Record<MethodKind, string> = { direct: "直接付款", agency: "代收付", group: "分组" };
 
+/* -------------------------------------------------------------------- 资金账户（§9.39，0056） */
+
+/** 企业银行账户性质；值域与 Rust `FundAccountType::VALUES`、库内 CHECK 三处同源。非银行账户为空。 */
+export type FundAccountType = "basic" | "general" | "special" | "temporary" | "other";
+
+export const FUND_ACCOUNT_TYPE: Record<FundAccountType, string> = {
+  basic: "基本存款账户",
+  general: "一般存款账户",
+  special: "专用存款账户",
+  temporary: "临时存款账户",
+  other: "其他账户",
+};
+
+/** 与 Rust `fund_accounts::FundAccount` 对齐（snake_case）；完整账号永不回传，只给尾号。 */
+export interface FundAccount {
+  id: number;
+  code: string;
+  name: string;
+  method_code: string;
+  method_name: string;
+  bank_account_type: FundAccountType | null;
+  bank_name: string | null;
+  account_name: string | null;
+  account_tail: string | null;
+  is_default: number;
+  enabled: number;
+  sort_order: number;
+  remark: string | null;
+  created_at: string;
+  updated_at: string | null;
+  today_out_fen: number;
+  month_out_fen: number;
+}
+
+/** 新增/修改资金账户的入参（缺省字段＝不修改；修改时 account_no 留空＝保持原账号）。 */
+export interface FundAccountSaveInput {
+  id?: number;
+  code?: string;
+  name: string;
+  method_code: string;
+  bank_account_type?: FundAccountType | null;
+  bank_name?: string | null;
+  account_name?: string | null;
+  account_no?: string | null;
+  is_default?: boolean;
+  enabled?: boolean;
+  sort_order?: number;
+  remark?: string | null;
+}
+
 export type PaymentStatus = "unpaid" | "partial" | "paid" | "not_required";
 
 export const PAYMENT_STATUS: Record<PaymentStatus, { label: string; tone: Tone }> = {

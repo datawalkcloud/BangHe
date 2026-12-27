@@ -1,3 +1,4 @@
+import { usePayeeAccount } from "@/components/business/PartyBankAccounts";
 /**
  * 结算计价与付款表单（02 §F1.4「结算与打印」拆出来的"结算"那一半）。
  *
@@ -41,6 +42,7 @@ import { useHotkey } from "@/hooks/useHotkey";
 import { usePaymentMethods, useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
 import { Choose } from "@/components/business/Choose";
 import { PaymentMethodPicker } from "@/components/settlement/PaymentMethodPicker";
+import { PayerAccountPicker, usePayerAccount } from "@/components/settlement/PayerAccountPicker";
 import { ComboBox } from "@/components/business/ComboBox";
 import { MoneyField, MoneyLine, PriceField, WeightField } from "@/components/business/NumField";
 import { ToneBadge } from "@/components/business/badges";
@@ -129,6 +131,7 @@ export function SettleForm({
    * 未勾当场已付时可留空挂账，收款方由本单单独选择。
    */
   const [method, setMethod] = useState<PaymentMethod | "">("");
+  const payAcct = usePayerAccount(method);
   const selectedMethod = methods.find((o) => o.code === method && o.kind === "direct");
   /**
    * 本单粮款付给谁（03 §9.16 的 `payee_choice`）。有有效签约时才给这一排选择：
@@ -147,6 +150,7 @@ export function SettleForm({
   const agencyPayee = orgChosen ? defaultPayee : undefined;
   const [directNow, setPayNow] = useState(!startUnpaid);
   const payNow = !agencyPayee && directNow;
+  const receiver = usePayeeAccount(payNow ? order.party_id : null, method);
   const [overrideReason, setOverrideReason] = useState("");
   const { options: priceOptions } = useQuickOptions("price");
   // 结算等级下拉按本单品种的等级字典取数（§9.29），不再吃写死的全局枚举
@@ -228,6 +232,7 @@ export function SettleForm({
         // 关着挂账时永远传 null（＝全额付清），与"部分付款"入口露不露出来是同一个开关
         paid_amount_fen: payNow && allowCredit ? payAmountFen : null,
         payment_method: payNow ? method : "",
+        payee_account_id: receiver.id, payer_account_id: payNow ? payAcct.payerId : null,
         payee_choice: orgChosen ? "org" : payNow || payeeChoice === "self" ? "self" : "unset",
         expected_org_party_id: orgChosen ? chosenOrgId : null,
         settler_id: actorId(),
@@ -308,7 +313,7 @@ export function SettleForm({
    * 不放行的原因，null = 可以提交。顺序即"卡在哪儿"的优先级，同一份文案也用在提交提示语音里。
    * `field` 标出这条原因卡在哪个表单项：有归属的错误直接红框+红字标在控件上，不在按钮下方重复。
    */
-  const gate: { msg: string; field?: "variety" | "price" | "method" | "payAmount" } | null =
+  const gate: { msg: string; field?: "variety" | "price" | "method" | "payer" | "payAmount" } | null =
     orgChosen && (!chosenOrgId || chosenOrgId !== agreement?.org_party_id)
       ? { msg: "签约组织已变更，请重新选择本单收款方" }
       : order.variety_id == null
@@ -330,6 +335,10 @@ export function SettleForm({
                       // 与"作废必须写清为什么"同一条道理——凡是能事后被追问的数，不许由默认值代答
                       method === ""
                       ? { msg: "请选择支付方式", field: "method" }
+                      : receiver.invalid
+                        ? { msg: "请核对收款账户", field: "payer" }
+                      : payAcct.invalid
+                        ? { msg: payAcct.missingBank ? "还没有银行付款账户，请先到「资金账户」维护" : "请选择付款账户", field: "payer" }
                       : preview.payableAmountFen != null && payAmountFen > preview.payableAmountFen
                         ? { msg: "本次实付不能大于应付", field: "payAmount" }
                         : preview.payableAmountFen != null && preview.payableAmountFen > 0 && payAmountFen <= 0
@@ -577,6 +586,16 @@ export function SettleForm({
               exclude={["credit_writeoff"]}
             />
           </Label>
+          {payNow && payAcct.needed && (
+            <PayerAccountPicker
+              accounts={payAcct.accounts}
+              value={payAcct.payerId}
+              onChange={payAcct.setPayerId}
+              disabled={!can("pay.record") || settle.isPending}
+              invalid={gate?.field === "payer"}
+            />
+          )}
+          {receiver.picker}
           <Label className="flex w-fit items-center gap-1 text-xs">
             <Checkbox checked={payNow} onCheckedChange={(v) => {
               setPayNow(v === true);

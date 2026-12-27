@@ -1,3 +1,4 @@
+import { usePayeeAccount } from "@/components/business/PartyBankAccounts";
 /**
  * 批量付款弹窗（多张结算单汇总核销，共享一个 HZ 汇总付款单号）。
  *
@@ -28,6 +29,7 @@ import { SETTLEMENT_SCAN_LIMIT } from "@/lib/reports-native";
 import { usePaymentMethods, usePaymentMethodLabel, useStaffNames, useSetting, useStation } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { PaymentMethodPicker } from "@/components/settlement/PaymentMethodPicker";
+import { PayerAccountPicker, usePayerAccount } from "@/components/settlement/PayerAccountPicker";
 import { MoneyLine } from "@/components/business/NumField";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -79,6 +81,7 @@ export function BatchPayDialog({
   // 第二步：勾票（settle_no 集合）与付款方式
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [method, setMethod] = useState<PaymentMethod | "">("");
+  const payAcct = usePayerAccount(method);
   const [tradeNo, setTradeNo] = useState("");
 
   const { data: unpaidRows = [], isPending } = useQuery({
@@ -103,6 +106,8 @@ export function BatchPayDialog({
     return groups.find((g) => g.partyId === partyId) ?? null;
   }, [presetRows, preset, groups, partyId]);
   const pickedRows = useMemo(() => (chosen ? chosen.rows.filter((s) => picked.has(s.settle_no)) : []), [chosen, picked]);
+  const parties = new Set(pickedRows.map(s => s.party_id));
+  const receiver = usePayeeAccount(parties.size === 1 ? pickedRows[0].party_id : null, method);
   const totalFen = pickedRows.reduce((n, s) => n + unpaidFen(s), 0);
   const lines = useMemo<BatchPayLine[]>(
     () => pickedRows.map((s) => ({ settle_no: s.settle_no, amount_fen: unpaidFen(s) })),
@@ -110,7 +115,7 @@ export function BatchPayDialog({
   );
 
   const tradeErr = method !== "" && method !== "cash" && tradeNo.trim() === "" ? "非现金付款请填写交易流水号" : "";
-  const blocked = pickedRows.length === 0 || method === "" || !!tradeErr || totalFen <= 0 || !can("pay.record");
+  const blocked = pickedRows.length === 0 || method === "" || !!tradeErr || payAcct.invalid || receiver.invalid || totalFen <= 0 || !can("pay.record");
 
   function pickParty(id: number | null) {
     setPartyId(id);
@@ -137,7 +142,7 @@ export function BatchPayDialog({
 
   const pay = useMutation({
     mutationFn: () =>
-      api.payBatch({ lines, method: method as PaymentMethod, operator_id: actorId(), trade_no: tradeNo.trim() || null }),
+      api.payBatch({ lines, method: method as PaymentMethod, operator_id: actorId(), trade_no: tradeNo.trim() || null, payee_account_id: receiver.id, payer_account_id: payAcct.payerId }),
     onSuccess: (r) => {
       toast.success(`汇总付款 ${r.batch_no}：已核销 ${r.settlements.length} 张，共 ${money(r.total_fen)}（${methodLabel(method)}）`);
       for (const key of [["settlements"], ["credits"], ["payments"], ["dashboard"], ["orders"]]) {
@@ -268,6 +273,17 @@ export function BatchPayDialog({
               />
             </Label>
             {method === "" && <p className="-mt-2 text-xs text-destructive">请选择支付渠道</p>}
+            {payAcct.needed && (
+              <PayerAccountPicker
+                accounts={payAcct.accounts}
+                value={payAcct.payerId}
+                onChange={payAcct.setPayerId}
+                disabled={pay.isPending}
+                invalid={payAcct.invalid}
+              />
+            )}
+            {receiver.picker}
+            {parties.size > 1 && method === "bank" && <p className="text-xs text-warning">跨户汇总不共用收款账号。如需记录各户账号，请按户分别登记。</p>}
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
               交易流水号 / 凭证号
               <KeypadInput

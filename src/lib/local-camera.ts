@@ -33,8 +33,12 @@ const GRAB_TIMEOUT_MS = 2_500;
 /** 这台登记设备是不是本机 USB 摄像头；是则带回寻址信息，不是（IP 机/没配）回 null。 */
 export function localCameraSpec(cam: DeviceConfig | null | undefined): LocalCamSpec | null {
   if (!cam || cam.kind !== "camera") return null;
+  // 台账驱动已经切到网络机时，绝不再按本机 USB 开流（编辑设备改驱动时后端合并可能留下旧键）
+  if (cam.driver && cam.driver !== "local_uvc") return null;
   const transport = String(cam.config?.transport ?? "").toLowerCase();
   if (transport !== "local") return null;
+  // 兼容存量混合配置：本机寻址与内网 IP 寻址互斥，出现了 host 就按网络机处理
+  if (String(cam.config?.host ?? "").trim()) return null;
   return {
     deviceName: String(cam.config?.deviceName ?? ""),
     deviceId: String(cam.config?.deviceId ?? ""),

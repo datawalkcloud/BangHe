@@ -1,14 +1,15 @@
 /**
- * 内网 IP 摄像机的实时画面（04 §4 方案 A 的第二条通道：服务端拉 RTSP 子码流、H.264 软解、
+ * 内网 IP 摄像机的实时画面（04 §4 方案 A 的第二条通道：服务端拉 RTSP 码流、H.264/H.265 软解、
  * 一帧一张 JPEG 由事件推屏）。
  *
  * 这里经历过一次换骨：先前这一格是"一秒向摄像机 HTTP 抓一张整图"，看着像预览、其实是截图。
- * 现在改成连续流——一台机一条 RTSP/TCP 会话、只订子码流（768×432 量级），摄像机侧的负担从
- * "每秒重做一次整图编码"变回"它本来就在发的码流"，磅员看到的是真正的连续动作。
+ * 现在改成连续流——一台机一条 RTSP/TCP 会话，按 SDP 选 H.264 子码流或 H.265 主码流
+ * （大画幅在 YUV 域缩到长边 1440 再压 JPEG），摄像机侧的负担从 "每秒重做一次整图编码"
+ * 变回"它本来就在发的码流"，磅员看到的是真正的连续动作。
  * 通道全在 `@/lib/camera-stream`（永不 reject 的那三条约定在那里），本文件只管一格的渲染。
  *
  * 三条边界与本机摄像头（`LocalCameraLive`）同口径：
- *  1. **只降级不报错**：连不上、401、子码流是 H.265、等不到关键帧——都只在这格里回一句人话，
+ *  1. **只降级不报错**：连不上、401、码流编码不支持、等不到关键帧——都只在这格里回一句人话，
  *     绝不弹框、绝不拦过磅（04 §4.2、H6）；
  *  2. **一码流多处看**：小卡与放大弹窗各自订一次，服务端按引用计数共用同一条会话，
  *     关弹窗不会把小卡一起停掉（见 `camera-stream.ts` 约定 2）；
@@ -22,6 +23,7 @@ import {
   frameKb,
   phaseLabel,
   subscribeCameraStream,
+  subscribeDeviceConfigChanged,
   type CameraFrame,
   type CameraStreamStatus,
 } from "@/lib/camera-stream";
@@ -66,8 +68,22 @@ export function useIpCameraStream(code: string): IpCameraLiveState {
   const [status, setStatus] = useState<CameraStreamStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fps, setFps] = useState(0);
+  /** 台账里这一路参数改了就 +1，触发下面整条订阅重建（清旧帧、退旧会话、按新参数开流） */
+  const [revision, setRevision] = useState(0);
+
+  useEffect(
+    () => subscribeDeviceConfigChanged((changed) => {
+      if (changed === code) setRevision((r) => r + 1);
+    }),
+    [code],
+  );
 
   useEffect(() => {
+    // 配置变了：旧帧/旧报错必须当场清掉，否则新会话还没回第一帧时界面还挂着上一台机的画面
+    setFrame(null);
+    setStatus(null);
+    setError(null);
+    setFps(0);
     let live = true;
     let started = false;
     let seen = 0;
@@ -105,7 +121,7 @@ export function useIpCameraStream(code: string): IpCameraLiveState {
       unsubscribe();
       if (started) void cameraStream.stop(code);
     };
-  }, [code]);
+  }, [code, revision]);
 
   return { frame, status, error, fps };
 }
@@ -123,7 +139,7 @@ function isNewerFrame(cur: CameraFrame | null, next: CameraFrame): boolean {
  */
 export function IpCameraLive({ spec, className, meta }: { spec: IpCamSpec; className?: string; meta?: boolean }) {
   const { frame, status, error, fps } = useIpCameraStream(spec.code);
-  // 会话内的错优先于命令层的错：那一句是摄像机原话（"401"、"没有 H.264 轨"），更有用
+  // 会话内的错优先于命令层的错：那一句是摄像机原话（"401"、"没有可用视频轨"），更有用
   const why = status?.error ?? error ?? null;
   const stalled = frame != null && (status?.phase === "error" || (why != null && status?.connected === false));
 

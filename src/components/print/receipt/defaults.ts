@@ -319,7 +319,7 @@ function buildTemplate(scenario: ReceiptScenario): ReceiptTemplate {
             kind: "kv",
             // 一个字段区装下三段：小标题「基本信息 / 关联 / 金额」由字段所属分组带出
             fields: [
-              "pay_no", "paid_at", "party_name", "method_label",
+              "pay_no", "paid_at", "party_name", "method_label", "payer_account_label", "payee_account_label",
               "trade_no", "voucher_no", "settle_no", "order_no",
               "amount", "amount_upper",
             ],

@@ -32,7 +32,8 @@ import type { IdCardResult } from "@/store/device";
 import { CardScanDialog } from "@/components/business/CardScanDialog";
 import { ContractDialog } from "@/components/business/DisbursementContractDialog";
 import { ALL, Choose } from "@/components/business/Choose";
-import { FilterChoose } from "@/components/business/FilterChoose";
+import { BankRowsEditor, BankNameField } from "@/components/business/BankRowsEditor";
+import { bankEditError, type BankEdit, type BankRow } from "@/lib/party-bank-edit";
 import {
   CustomFieldBlock,
   fieldValuesOf,
@@ -52,7 +53,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { WeightField } from "@/components/business/NumField";
 import { PlateField } from "@/components/business/PlateField";
-import { useAgencyMethodOptions, useBankTree, useWarehouses, useVisibleCustomFields } from "@/hooks/useLookups";
+import { useAgencyMethodOptions, useWarehouses, useVisibleCustomFields } from "@/hooks/useLookups";
 
 /** 表单态用「元 / 十进制」的人话单位，提交时才换算回分值与 0.1 kg */
 export interface PartyForm {
@@ -287,9 +288,27 @@ export function PartyFormDialog({
 }) {
   const qc = useQueryClient();
   const { data: warehouses = [] } = useWarehouses();
-  /** 开户行两级级联字典（§9.33）：总行→网点；档案里的老手录值认不中时回落手录框 */
-  const { tree: bankTree, findBank } = useBankTree();
   const [form, setForm] = useState<PartyForm>(initial);
+  const canEditAccounts = useSession(s => s.session?.actor.role === "station_master");
+  const bankQuery = useQuery({
+    queryKey: ["party-bank-accounts", form.id],
+    queryFn: () => api.partyBankAccounts(form.id!),
+    enabled: open && canEditAccounts && form.id != null,
+  });
+  // 首次修改时固定原账户集合，后台刷新不能替换未提交的行。
+  const [draft, setDraft] = useState<{ partyId: PartyForm["id"]; edit: BankEdit } | null>(null);
+  const bankEdit = canEditAccounts && draft?.partyId === form.id ? draft?.edit : undefined;
+  const savedBanks = bankQuery.data ?? [];
+  const bankRows: BankRow[] = bankEdit?.rows ?? savedBanks.map(a => ({
+    ...a, account_no: "",
+    holder: a.is_default && !form.bank_account_name?.trim() && a.holder === form.name ? "" : a.holder,
+  }));
+  const bankError = bankEdit ? bankEditError(bankEdit.rows) : "";
+  const changeBanks = (rows: BankRow[]) => setDraft({
+    partyId: form.id,
+    edit: { expected_ids: bankEdit?.expected_ids ?? savedBanks.map(a => a.id), rows },
+  });
+  useEffect(() => { setDraft(null); }, [open, initial, form.id]);
   /**
    * 站长自建的档案字段（03 §9.31），已按当前身份筛成「这一张表单该渲的那几根」。
    * 切身份不删已填的值（都留在 `form.custom` 里），只是这一屏不再出现那几格。
@@ -431,9 +450,11 @@ export function PartyFormDialog({
         id_card_no: form.id_card_no.trim().toUpperCase(),
         phone: form.phone.trim(),
         address: form.address.trim(),
-        bank_name: form.bank_name.trim(),
-        bank_account: form.bank_account.trim(),
-        bank_account_name: form.bank_account_name.trim(),
+        ...(canEditAccounts ? { bank_edit: bankEdit } : {
+          bank_name: form.bank_name.trim(),
+          bank_account: form.bank_account.trim(),
+          bank_account_name: form.bank_account_name.trim(),
+        }),
         default_agency_method_code: farmer ? form.default_agency_method_code.trim() : "",
         credit_limit_fen: Math.round(yuan * 100),
         default_warehouse_id: form.defaultWarehouseId === ALL ? null : Number(form.defaultWarehouseId),
@@ -488,6 +509,8 @@ export function PartyFormDialog({
       onOpenChange(false);
       void qc.invalidateQueries({ queryKey: ["parties"] });
       void qc.invalidateQueries({ queryKey: ["party", p.id] });
+      void qc.invalidateQueries({ queryKey: ["party-bank-accounts", p.id] });
+      void qc.invalidateQueries({ queryKey: ["disbursement-org", p.id] });
       if (initial.id && initial.name !== p.name) void qc.invalidateQueries({ queryKey: ["payment-methods"] });
       void qc.invalidateQueries({ queryKey: ["order"] });
       void qc.invalidateQueries({ queryKey: ["open-orders"] });
@@ -537,7 +560,7 @@ export function PartyFormDialog({
    * "点保存之前就知道哪格没填"，而不是弹一句报错再自己找——与姓名/证号同一套归位显示。
    */
   const missingCustom = missingRequiredFields(customFields, form.custom);
-  const hasErr = !!(nameErr || pairErr || idFormatErr || idDup || phoneDup || creditErr || missingCustom.length > 0);
+  const hasErr = !!(bankError || nameErr || pairErr || idFormatErr || idDup || phoneDup || creditErr || missingCustom.length > 0);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -721,76 +744,37 @@ export function PartyFormDialog({
               )}
             </div>
           )}
-          <Label className="flex flex-col items-stretch gap-1 text-xs text-muted-foreground">
-            银行户名
-            <Input value={form.bank_account_name} placeholder={form.name || "默认使用档案名称"} onChange={e=>patch({bank_account_name:e.target.value})} />
-          </Label>
-          {/* 开户行（§9.33 两级级联）：先选总行、再选网点，落库仍是选中那一行的名字文本。
-              字典没数据、或老档案手录的值认不中时，回落成原来的自由文本框，不挡保存。 */}
-          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-            <span>开户行</span>
-            {(() => {
-              const trimmed = form.bank_name.trim();
-              const pick = findBank(trimmed || null);
-              const manual = trimmed !== "" && pick == null;
-              if (bankTree.length === 0 || manual) {
-                return (
-                  <div className="flex items-center gap-2">
-                    <Input value={form.bank_name} onChange={(e) => patch({ bank_name: e.target.value })} className="text-sm" />
-                    {manual && bankTree.length > 0 && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        className="shrink-0"
-                        onClick={() => patch({ bank_name: "" })}
-                      >
-                        改用下拉
-                      </Button>
-                    )}
-                  </div>
-                );
-              }
-              const headNode = pick ? bankTree.find((n) => n.head.name === pick.head) : undefined;
-              return (
-                <div className="flex flex-col gap-1.5">
-                  <FilterChoose
-                    aria-label="开户银行总行"
-                    value={pick?.head ?? ""}
-                    placeholder="搜索并选择总行"
-                    emptyText="没有匹配的总行，请到「基础档案 › 开户银行」维护"
-                    onChange={(v) => patch({ bank_name: v })}
-                    options={bankTree.map((n) => n.head.name)}
-                  />
-                  {headNode && headNode.children.length > 0 && (
-                    <FilterChoose
-                      aria-label="开户银行网点"
-                      value={pick?.child ?? ""}
-                      placeholder="搜索网点（留空即按总行）"
-                      emptyText="该总行下暂无网点，留空即按总行"
-                      onChange={(v) => patch({ bank_name: v || headNode.head.name })}
-                      options={headNode.children.map((c) => c.name)}
-                    />
-                  )}
-                </div>
-              );
-            })()}
-          </div>
-          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-            <span>银行账号</span>
-            <KeypadInput
-              aria-label="银行账号"
-              value={form.bank_account}
-              onChangeValue={(v) => patch({ bank_account: v.replace(/[^\d]/g, "") })}
-              keys={digitKeys()}
-              columns={6}
-              maxLength={32}
-              toggleLabel="数字"
-              inputMode="numeric"
-              autoComplete="off"
-              inputClassName="tnum text-sm"
-            />
-          </div>
+          {canEditAccounts ? (
+            <div className="col-span-full space-y-2">
+              {form.id != null && !bankEdit && !bankQuery.isSuccess ? (
+                bankQuery.isError
+                  ? <Button type="button" variant="outline" onClick={() => void bankQuery.refetch()}>读取收款账户失败，点击重试</Button>
+                  : <p className="text-xs text-muted-foreground">正在读取收款账户…</p>
+              ) : (
+                <BankRowsEditor rows={bankRows} onChange={changeBanks} partyName={form.name} disabled={save.isPending} />
+              )}
+              {bankError && <p className="text-xs text-destructive">{bankError}</p>}
+            </div>
+          ) : (
+            <>
+              <Label className="flex flex-col items-stretch gap-1 text-xs text-muted-foreground">
+                银行户名
+                <Input value={form.bank_account_name} placeholder={form.name || "默认使用档案名称"} onChange={e => patch({bank_account_name:e.target.value})} />
+              </Label>
+              <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+                <span>开户行（总行、支行）</span>
+                <BankNameField value={form.bank_name} disabled={save.isPending} onChange={bank_name => patch({ bank_name })} />
+              </div>
+              <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+                <span>默认银行账号</span>
+                <KeypadInput aria-label="银行账号" value={form.bank_account}
+                  onChangeValue={v => patch({ bank_account: v.replace(/[^0-9]/g, "") })}
+                  keys={digitKeys()} columns={6} maxLength={32} toggleLabel="数字"
+                  inputMode="numeric" autoComplete="off" inputClassName="tnum text-sm" />
+                <span>其他收款账户由站长维护。</span>
+              </div>
+            </>
+          )}
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
             <span>挂账额度（元）</span>
             <KeypadInput
