@@ -256,6 +256,8 @@ const NS_ENV11: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 const NS_TDS: &str = "http://www.onvif.org/ver10/device/wsdl";
 const NS_TTM: &str = "http://www.onvif.org/ver10/media/wsdl";
 const NS_TT: &str = "http://www.onvif.org/ver10/schema";
+/// PTZ 服务（ver20）命名空间：`ContinuousMove` / `Stop` 都挂在这里。
+const NS_TPT: &str = "http://www.onvif.org/ver20/ptz/wsdl";
 
 /// 一条 SOAP 请求的完整 Envelope。`body` 里各厂商命名空间自己带（见 `body_*` 那几个），
 /// 所以 Envelope 上只声明版本相关的 `s`——多余的命名空间声明只会让老固件的解析器更紧张。
@@ -352,6 +354,97 @@ pub fn body_get_stream_uri(token: &str) -> String {
 }
 pub fn action_get_stream_uri() -> &'static str {
     "http://www.onvif.org/ver10/media/wsdl/GetStreamUri"
+}
+
+// ============================================================ PTZ（云台）
+
+/// 一个归一化速度分量：夹到 [-1,1]、固定三位小数（避免 `0.30000001192…` 这种浮点尾巴进 SOAP）。
+fn speed(v: f32) -> String {
+    let clamped = v.clamp(-1.0, 1.0);
+    format!("{clamped:.3}")
+}
+
+/// `ContinuousMove`：按归一化速度 (pan, tilt, zoom) 连续转动。
+///
+/// `timeout_secs` 是**设备侧**的自动停时限——前端漏发 `Stop`（崩溃、切页）时，到点相机会自己停下，
+/// 不会顶着画面一直转。按住期间前端每 ~1s 续发一次，等效于"一直动到松手"。
+/// `zoom` 为 `None` 时省略 `<tt:Zoom>`（纯平移不碰变焦，部分机型对 zoom=0 敏感）。
+pub fn body_continuous_move(token: &str, pan: f32, tilt: f32, zoom: Option<f32>, timeout_secs: u32) -> String {
+    let zoom_el = match zoom {
+        Some(z) => format!("<tt:Zoom xmlns:tt=\"{NS_TT}\"><tt:x>{}</tt:x></tt:Zoom>", speed(z)),
+        None => String::new(),
+    };
+    format!(
+        "<tptz:ContinuousMove xmlns:tptz=\"{NS_TPT}\">\
+         <tptz:ProfileToken>{}</tptz:ProfileToken>\
+         <tptz:Velocity>\
+         <tt:PanTilt xmlns:tt=\"{NS_TT}\"><tt:x>{}</tt:x><tt:y>{}</tt:y></tt:PanTilt>\
+         {zoom_el}\
+         </tptz:Velocity>\
+         <tptz:Timeout>PT{}S</tptz:Timeout>\
+         </tptz:ContinuousMove>",
+        xml_escape(token),
+        speed(pan),
+        speed(tilt),
+        timeout_secs
+    )
+}
+
+pub fn action_continuous_move() -> &'static str {
+    "http://www.onvif.org/ver20/ptz/wsdl/ContinuousMove"
+}
+
+/// `Stop`：同时停平移/俯仰与变焦。松手、离开画面格、切页都发它，云台当场停住。
+pub fn body_stop(token: &str) -> String {
+    format!(
+        "<tptz:Stop xmlns:tptz=\"{NS_TPT}\">\
+         <tptz:ProfileToken>{}</tptz:ProfileToken>\
+         <tptz:PanTilt>true</tptz:PanTilt>\
+         <tptz:Zoom>true</tptz:Zoom>\
+         </tptz:Stop>",
+        xml_escape(token)
+    )
+}
+
+pub fn action_stop() -> &'static str {
+    "http://www.onvif.org/ver20/ptz/wsdl/Stop"
+}
+
+/// `GetProfiles` 回包里**带 `<PTZConfiguration>` 的那一档** token——云台挂在配了 PTZ 的档上。
+/// 一档都没有 PTZConfiguration 时回 `None`（这台机不接云台）。段名沿用 `parse_profiles` 的
+/// 先单后复（海康/大华回 `<Profiles>` 复数）。
+pub fn pick_ptz_token(profiles_xml: &str) -> Option<String> {
+    let mut sections = xml_sections(profiles_xml, "Profile");
+    if sections.is_empty() {
+        sections = xml_sections(profiles_xml, "Profiles");
+    }
+    sections.into_iter().find_map(|section| {
+        let has_ptz = xml_sections(&section, "PTZConfiguration")
+            .into_iter()
+            .any(|p| !p.trim().is_empty());
+        if !has_ptz {
+            return None;
+        }
+        xml_text(&section, "Token")
+            .or_else(|| xml_attr(&section, "Profile", "token"))
+            .or_else(|| xml_attr(&section, "Profiles", "token"))
+    })
+}
+
+/// PTZ 服务路径候选（设备自报那条排第一，其余是现网厂商实际用过的写法）。与 `media_path_candidates` 同构。
+pub fn ptz_path_candidates(ptz_xaddr: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(raw) = ptz_xaddr {
+        if let Ok(p) = split_url(raw) {
+            out.push(p.path);
+        }
+    }
+    for p in ["/onvif/ptz_service", "/onvif/PTZ", "/onvif/service", "/onvif"] {
+        if !out.iter().any(|e| e == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
 }
 
 /// 一个开标签的定位结果（偏移都是 `xml` 的字节下标，切之前都按字符边界算好）。
@@ -1948,4 +2041,242 @@ pub async fn camera_onvif_discover() -> Result<Vec<OnvifDevice>, String> {
     tauri::async_runtime::spawn_blocking(|| discover().map_err(|e| e.msg()))
         .await
         .map_err(|e| format!("ONVIF 扫描任务失败：{e}"))?
+}
+
+// ============================================================ PTZ 命令层
+
+/// 解析出的云台端点：PTZ 服务挂在哪个端口/路径、用哪一档 profile。
+/// host 恒等于台账那一台（发现阶段已按 `same_host` 收敛，绝不照设备自报的 host 连）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PtzEndpoint {
+    port: u16,
+    path: String,
+    token: String,
+}
+
+/// 按 code 缓存已解析的云台端点，免得每按一次方向键都重跑一遍 GetCapabilities+GetProfiles。
+/// 台账配置一变（`invalidate_stream`）就摘掉这一路，下次重探。
+static PTZ_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, PtzEndpoint>>> =
+    std::sync::OnceLock::new();
+
+fn ptz_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, PtzEndpoint>> {
+    PTZ_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 台账改了这台相机配置时清掉它的云台端点缓存（由 `camera_stream::invalidate_stream` 调）。
+pub fn invalidate_ptz(code: &str) {
+    if let Ok(mut map) = ptz_cache().lock() {
+        map.remove(code);
+    }
+}
+
+/// 从台账行取云台发现要用的 host / 端口 / 用户 / 口令 / device 路径（都不含明文口令外泄）。
+fn ptz_context(row: &camera::LiveRow) -> Result<(String, Option<u16>, Option<String>, Option<String>, Option<String>), String> {
+    let cfg: serde_json::Value = serde_json::from_str(&row.config_json)
+        .map_err(|_| format!("摄像机「{}」的配置不是合法 JSON", row.code))?;
+    let host = camera::text(&cfg, &["host", "ip", "address"])
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("摄像机「{}」台账里没填 IP 地址", row.code))?;
+    let port = camera::text(&cfg, &["port"]).and_then(|p| p.parse::<u16>().ok());
+    let (user, password) = camera::credentials(&cfg, row.secret_json.as_deref());
+    let onvif_path = camera::text(&cfg, &["onvifPath", "onvif_path"]);
+    Ok((host, port, user, password, onvif_path))
+}
+
+/// 发现这台机的云台端点：device 服务 → GetCapabilities（退 GetServices）拿 PTZ XAddr →
+/// Media 服务 GetProfiles 挑带 PTZConfiguration 的那一档。任一环拿不到 = 这台机不接云台。
+/// 全程只认台账 host（XAddr 的 host 不等台账就丢），与探测其余通道同一条 SSRF 边界。
+fn discover_ptz(
+    host: &str,
+    port: Option<u16>,
+    user: Option<&str>,
+    password: Option<&str>,
+    onvif_path: Option<&str>,
+) -> Result<PtzEndpoint, OnvifFail> {
+    let (h, hp) = camera::normalize_host(host, port).map_err(OnvifFail::Other)?;
+    let ports = onvif_port_candidates(&h, hp.or(port));
+    let mut last_err: Option<OnvifFail> = None;
+    for p in ports {
+        let mut device = OnvifSession::new(&h, p, user, password);
+        let mut device_path: Option<String> = None;
+        for path in device_path_candidates(onvif_path) {
+            match device.call(&path, action_device_information(), &body_device_information()) {
+                Ok(_) => {
+                    device_path = Some(path);
+                    break;
+                }
+                Err(fail @ OnvifFail::Auth(_)) => return Err(fail),
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            }
+        }
+        let Some(device_path) = device_path else { continue };
+
+        // 一次 GetCapabilities 同时拿 media 与 ptz 的 XAddr；老固件不给就退 GetServices。
+        let mut ptz_xaddr: Option<String> = None;
+        let mut media_xaddr: Option<String> = None;
+        for (action, body) in [
+            (action_get_capabilities(), body_get_capabilities()),
+            (action_get_services(), body_get_services()),
+        ] {
+            if ptz_xaddr.is_some() && media_xaddr.is_some() {
+                break;
+            }
+            let Ok(xml) = device.call(&device_path, action, &body) else { continue };
+            let addrs = service_xaddrs(&xml);
+            if ptz_xaddr.is_none() {
+                ptz_xaddr = addrs.iter().find(|(c, _)| c == "ptz").map(|(_, a)| a.clone());
+            }
+            if media_xaddr.is_none() {
+                media_xaddr = addrs.iter().find(|(c, _)| c == "media").map(|(_, a)| a.clone());
+            }
+        }
+        let Some(ptz_xaddr) = ptz_xaddr else {
+            return Err(OnvifFail::Other(format!(
+                "{h} 没报出 PTZ（云台）服务：这台机大概率不支持云台，或该账号没有云台权限"
+            )));
+        };
+        // XAddr 的 host 必须等于台账那一台，端口照它自报的（可能挂在别的口）。
+        let ptz_parts = split_url(&ptz_xaddr).ok().filter(|u| same_host(&u.host, &h));
+        let ptz_port = ptz_parts.as_ref().map(|u| u.port).unwrap_or(p);
+
+        // Media 服务 GetProfiles → 挑带 PTZConfiguration 的那一档 token。
+        let media_port = media_xaddr
+            .as_deref()
+            .and_then(|u| split_url(u).ok())
+            .filter(|u| same_host(&u.host, &h))
+            .map(|u| u.port)
+            .unwrap_or(p);
+        let mut media = OnvifSession::new(&h, media_port, user, password);
+        media.version = device.version;
+        let mut token: Option<String> = None;
+        for path in media_path_candidates(media_xaddr.as_deref()) {
+            if let Ok(xml) = media.call(&path, action_get_profiles(), &body_get_profiles()) {
+                // 优先带 PTZConfiguration 的档；一档都没有就退主档（部分机型 PTZ 挂在主 profile）
+                token = pick_ptz_token(&xml).or_else(|| {
+                    parse_profiles(&xml).into_iter().next().map(|pr| pr.token)
+                });
+                if token.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some(token) = token else {
+            return Err(OnvifFail::Other(format!(
+                "{h} 有云台服务但读不到带云台配置的码流档：到设备中心确认这台机已启用云台（PTZ）"
+            )));
+        };
+
+        // PTZ 服务路径：设备自报那条先试，再退固定候选。
+        let mut ptz = OnvifSession::new(&h, ptz_port, user, password);
+        ptz.version = device.version;
+        let mut ptz_path: Option<String> = None;
+        for path in ptz_path_candidates(Some(&ptz_xaddr)) {
+            // 用一趟 Stop 探活：Stop 对静止的云台是无害空操作，能验路径 + 认证都对。
+            match ptz.call(&path, action_stop(), &body_stop(&token)) {
+                Ok(_) => {
+                    ptz_path = Some(path);
+                    break;
+                }
+                Err(fail @ OnvifFail::Auth(_)) => return Err(fail),
+                Err(_) => continue,
+            }
+        }
+        let Some(path) = ptz_path else {
+            return Err(OnvifFail::Other(format!(
+                "{h}:{ptz_port} 报了 PTZ 服务但请求进不去：核对云台权限与 ONVIF 端口",
+                ptz_port = ptz_port
+            )));
+        };
+        return Ok(PtzEndpoint { port: ptz_port, path, token });
+    }
+    Err(last_err.unwrap_or_else(|| OnvifFail::Other(format!("{h} 未响应云台探测，检查 IP、网线与电源"))))
+}
+
+/// 取（或首次发现后缓存）这一路的云台端点。
+fn ptz_endpoint_for(code: &str, row: &camera::LiveRow) -> Result<PtzEndpoint, OnvifFail> {
+    if let Some(hit) = ptz_cache().lock().ok().and_then(|m| m.get(code).cloned()) {
+        return Ok(hit);
+    }
+    let (host, port, user, password, onvif_path) = ptz_context(row).map_err(OnvifFail::Other)?;
+    let ep = discover_ptz(&host, port, user.as_deref(), password.as_deref(), onvif_path.as_deref())?;
+    if let Ok(mut m) = ptz_cache().lock() {
+        m.insert(code.to_string(), ep.clone());
+    }
+    Ok(ep)
+}
+
+/// 云台能力探测结果。`supported=false` 时 `reason` 是给现场看的人话（为什么不能调云台）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtzStatus {
+    pub supported: bool,
+    pub reason: String,
+}
+
+/// 台账改了这台相机配置时清掉它的云台端点缓存（由 `camera_stream::invalidate_stream` 调）。
+// （实现见上文 `invalidate_ptz`，这里只留命令层。）
+
+/// 读这一路的台账行（含口令），复用抓拍/预览同一条判据：Mock 档、已停用、本机 USB 机一律不给调云台。
+async fn ptz_row(app: &tauri::AppHandle, code: &str) -> Result<camera::LiveRow, String> {
+    let code = code.to_string();
+    crate::orders::read_only(app, move |conn| camera::live_preview_row(conn, &code), "云台配置").await
+}
+
+/// 探测这台相机支不支持云台（决定界面上露不露方向键盘）。只缓存端点，不写台账。
+#[command]
+pub async fn camera_ptz_probe(app: tauri::AppHandle, code: String) -> Result<PtzStatus, String> {
+    let row = ptz_row(&app, &code).await?;
+    tauri::async_runtime::spawn_blocking(move || match ptz_endpoint_for(&code, &row) {
+        Ok(_) => PtzStatus { supported: true, reason: "支持云台控制".into() },
+        Err(e) => PtzStatus { supported: false, reason: e.msg() },
+    })
+    .await
+    .map_err(|e| format!("云台探测任务失败：{e}"))
+}
+
+/// 连续转动云台。`pan`/`tilt`/`zoom` 归一化到 [-1,1]（正：右 / 上 / 放大）。设备侧 2 秒自动停，
+/// 前端按住期间自行续发、松手调 [`camera_ptz_stop`]。
+#[command]
+pub async fn camera_ptz_move(
+    app: tauri::AppHandle,
+    code: String,
+    pan: f32,
+    tilt: f32,
+    zoom: Option<f32>,
+) -> Result<(), String> {
+    let row = ptz_row(&app, &code).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let ep = ptz_endpoint_for(&code, &row).map_err(|e| e.msg())?;
+        let (host, _port, user, password, _) = ptz_context(&row)?;
+        let (h, _) = camera::normalize_host(&host, None)?;
+        let mut ptz = OnvifSession::new(&h, ep.port, user.as_deref(), password.as_deref());
+        ptz.call(
+            &ep.path,
+            action_continuous_move(),
+            &body_continuous_move(&ep.token, pan, tilt, zoom, 2),
+        )
+        .map(|_| ())
+        .map_err(|e| e.msg())
+    })
+    .await
+    .map_err(|e| format!("云台转动任务失败：{e}"))?
+}
+
+/// 停云台（松手 / 离开画面格 / 切页都发）。设备对"本来就没在动"可能回 Fault，那不算错，吞掉。
+#[command]
+pub async fn camera_ptz_stop(app: tauri::AppHandle, code: String) -> Result<(), String> {
+    let row = ptz_row(&app, &code).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let ep = ptz_endpoint_for(&code, &row).map_err(|e| e.msg())?;
+        let (host, _port, user, password, _) = ptz_context(&row)?;
+        let (h, _) = camera::normalize_host(&host, None)?;
+        let mut ptz = OnvifSession::new(&h, ep.port, user.as_deref(), password.as_deref());
+        let _ = ptz.call(&ep.path, action_stop(), &body_stop(&ep.token));
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("云台停止任务失败：{e}"))?
 }

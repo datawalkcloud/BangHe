@@ -92,6 +92,12 @@ export interface NativeOnvifDevice {
   vendor: string;
 }
 
+/** 与 Rust `onvif::PtzStatus` 对齐：这台相机能不能调云台，不能时给人话原因 */
+export interface NativePtzStatus {
+  supported: boolean;
+  reason: string;
+}
+
 /** 与 Rust `printer::PrintOutcome` 对齐 */
 export interface NativePrintOutcome {
   ok: boolean;
@@ -434,6 +440,22 @@ export const nativeCamera = {
       password: input.password ?? null,
       onvifPath: input.onvifPath?.trim() || null,
     }),
+
+  /**
+   * 云台（PTZ）能力探测：这台相机能不能调云台。决定界面露不露方向键盘。
+   * 只在桌面端有原生通道时可用；浏览器预览回 `available:false`，界面据此不显示键盘。
+   */
+  ptzProbe: (code: string) => call<NativePtzStatus>("camera_ptz_probe", { code }),
+
+  /**
+   * 连续转动云台。pan/tilt/zoom 归一化 [-1,1]（正：右 / 上 / 放大）。
+   * 设备侧 2 秒自动停，按住方向键期间由界面自行续发、松手调 `ptzStop`。
+   */
+  ptzMove: (code: string, pan: number, tilt: number, zoom?: number) =>
+    call<void>("camera_ptz_move", { code, pan, tilt, zoom: zoom ?? null }),
+
+  /** 停云台（松手 / 离开画面格 / 切页都发一次）。 */
+  ptzStop: (code: string) => call<void>("camera_ptz_stop", { code }),
 };
 
 /* ------------------------------------------------------------------ *

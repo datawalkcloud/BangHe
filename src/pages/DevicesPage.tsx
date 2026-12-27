@@ -32,6 +32,7 @@ import { CameraQuickAdd } from "@/components/business/CameraQuickAdd";
 import { LocalCameraLive } from "@/components/business/LocalCameraLive";
 import { IdCardText } from "@/components/business/IdCardText";
 import { IpCameraLive, ipCameraSpec } from "@/components/business/IpCameraLive";
+import { PtzPad } from "@/components/business/PtzPad";
 import { MEDIUM, READER_DRIVER_IDS, readerFields, readerSpec } from "@/lib/card-reader";
 import { ESCPOS_DRIVERS, PAPER_COLS, papersForDriver, parseHex, stamp, verifyReceiptPrinter, type PrintVerify } from "@/lib/print-guard";
 import type { DeviceConfig } from "@/mock/types";
@@ -318,6 +319,7 @@ function networkCameraFields(driver: string, advanced: boolean): FieldSpec[] {
     { key: "snapshotUrl", label: "抓图路径", placeholder: net?.snapshot ?? "/ISAPI/Streaming/channels/101/picture" },
     { key: "previewUrl", label: "预览路径", placeholder: net?.preview ?? "/ISAPI/Streaming/channels/102/picture" },
     { key: "rtspUrl", label: "RTSP 地址", placeholder: net?.rtsp ?? "/Streaming/Channels/102" },
+    { key: "rtspChannel", label: "镜头通道", placeholder: "双镜头机填 2" },
     { key: "rtspPort", label: "RTSP 端口", placeholder: "554" },
     { key: "port", label: "HTTP 端口", placeholder: "80" },
     { key: "auth", label: "认证方式", options: ["digest", "basic", "none"] },
@@ -592,7 +594,7 @@ export function DevicesPage() {
           // 挂着一串新驱动根本用不上的路径（实测海康→ONVIF 就复现了），现场照它保存必 404。
           const wasNetwork = CAMERA_NET[f.driver] !== undefined;
           if (wasNetwork && f.driver !== driver) {
-            for (const k of ["snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort", "auth", "onvifPath"]) delete cfg[k];
+            for (const k of ["snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort", "rtspChannel", "auth", "onvifPath"]) delete cfg[k];
           }
           // 内网机：抓图 / 预览 / 拉流三条路径预填成该驱动默认值（ONVIF 没有默认值，靠自动检测回填）
           const snap = CAMERA_NET[driver]?.snapshot;
@@ -951,7 +953,7 @@ export function DevicesPage() {
       // 否则「只填 IP+账号密码」检出来的端口/路径/认证会在提交时被静默抹掉。
       // ONVIF 多一条服务路径（下次重测少扫一轮候选），同批带出。
       if (CAMERA_DETECT_DRIVERS.includes(form.driver)) {
-        for (const k of ["port", "snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort", "auth", "onvifPath"]) {
+        for (const k of ["port", "snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort", "rtspChannel", "auth", "onvifPath"]) {
           const v = (form.cfg[k] ?? "").trim();
           if (v) config[k] = v;
         }
@@ -2419,6 +2421,8 @@ function CameraPanel({ d, live }: { d: DeviceConfig; live: boolean }) {
                 : "填好地址并通过联机测试后显示实时画面"}
           </p>
         )}
+        {/* 网络机实时画面挂着时叠一个云台键盘；不支持云台的机型自己不渲染 */}
+        {showingLive && netSpec && <PtzPad code={netSpec.code} />}
       </div>
       <p className="text-xs text-muted-foreground">
         这里只预览、不落库；真实抓拍发生在工作台捕获读数的瞬间，随磅单存档。

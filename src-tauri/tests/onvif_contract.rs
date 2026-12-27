@@ -570,3 +570,52 @@ fn the_onvif_driver_id_is_shared_by_both_sides() {
     assert!(native.contains("camera_detect_onvif"), "前端没接 ONVIF 探测命令");
     assert!(native.contains("camera_onvif_discover"), "前端没接 ONVIF 扫描命令");
 }
+
+// ============================================================ PTZ（云台）纯函数
+
+#[test]
+fn continuous_move_body_carries_token_velocity_zoom_and_timeout() {
+    // token 带 & 必须 XML 转义，否则整包 SOAP 解析不了（设备只会回一句含糊的 Envelope 错）
+    let b = onvif::body_continuous_move("Main&2", 0.5, -1.4, Some(0.2), 2);
+    assert!(b.contains("<tptz:ProfileToken>Main&amp;2</tptz:ProfileToken>"), "{b}");
+    assert!(b.contains("xmlns:tptz=\"http://www.onvif.org/ver20/ptz/wsdl\""), "{b}");
+    // 速度夹到 [-1,1]（-1.4→-1.000）且固定三位小数，不留 0.30000001192 那种浮点尾巴
+    assert!(b.contains("<tt:x>0.500</tt:x><tt:y>-1.000</tt:y>"), "{b}");
+    assert!(b.contains("<tt:Zoom xmlns:tt=\"http://www.onvif.org/ver10/schema\"><tt:x>0.200</tt:x></tt:Zoom>"), "{b}");
+    assert!(b.contains("<tptz:Timeout>PT2S</tptz:Timeout>"), "必须带设备侧自动停时限，前端漏发 Stop 才不会让相机永动：{b}");
+}
+
+#[test]
+fn continuous_move_omits_zoom_element_when_none() {
+    // 纯平移不发 Zoom：部分机型对 zoom=0 敏感，宁缺毋滥
+    let b = onvif::body_continuous_move("P", 0.0, 0.0, None, 2);
+    assert!(!b.contains("Zoom"), "zoom=None 时整段 Zoom 元素都不该出现：{b}");
+    assert!(b.contains("<tt:x>0.000</tt:x><tt:y>0.000</tt:y>"), "{b}");
+}
+
+#[test]
+fn stop_body_halts_both_pantilt_and_zoom() {
+    let b = onvif::body_stop("Main");
+    assert!(b.contains("<tptz:Stop xmlns:tptz=\"http://www.onvif.org/ver20/ptz/wsdl\">"), "{b}");
+    assert!(b.contains("<tptz:ProfileToken>Main</tptz:ProfileToken>"), "{b}");
+    assert!(b.contains("<tptz:PanTilt>true</tptz:PanTilt>"), "{b}");
+    assert!(b.contains("<tptz:Zoom>true</tptz:Zoom>"), "停止要同时停平移俯仰与变焦：{b}");
+}
+
+#[test]
+fn pick_ptz_token_returns_the_profile_that_has_a_ptzconfig() {
+    // 现网形状（tdt:/tt: 前缀、Profiles 复数、段内套 Name/Token）：只有 Profile_1 带 PTZConfiguration
+    let xml = "<tdt:GetProfilesResponse xmlns:tdt=\"http://www.onvif.org/ver10/media/wsdl\" xmlns:tt=\"http://www.onvif.org/ver10/schema\">\
+      <tdt:Profiles token=\"Profile_1\"><tt:Name>Main</tt:Name><tt:Token>Profile_1</tt:Token>\
+        <tt:PTZConfiguration token=\"PTZ_1\"><tt:Name>PTZ</tt:Name><tt:NodeToken>PTZNode</tt:NodeToken></tt:PTZConfiguration>\
+      </tdt:Profiles>\
+      <tdt:Profiles token=\"Profile_2\"><tt:Name>Sub</tt:Name><tt:Token>Profile_2</tt:Token></tdt:Profiles>\
+    </tdt:GetProfilesResponse>";
+    assert_eq!(onvif::pick_ptz_token(xml).as_deref(), Some("Profile_1"));
+}
+
+#[test]
+fn pick_ptz_token_none_when_no_profile_has_ptzconfig() {
+    let xml = "<tdt:GetProfilesResponse><tdt:Profiles token=\"P1\"><tt:Token>P1</tt:Token></tdt:Profiles></tdt:GetProfilesResponse>";
+    assert_eq!(onvif::pick_ptz_token(xml), None, "一档都没 PTZConfiguration = 这台机不接云台");
+}

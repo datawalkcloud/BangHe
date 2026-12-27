@@ -26,12 +26,13 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CctvIcon, FilterIcon, Maximize2Icon, ShieldAlertIcon } from "lucide-react";
+import { CctvIcon, Columns3Icon, FilterIcon, Maximize2Icon, ShieldAlertIcon } from "lucide-react";
 import type { CapturePhoto, DeviceConfig } from "@/mock/types";
 import { api } from "@/lib/api";
 import { localCameraSpec } from "@/lib/local-camera";
 import { LocalCameraLive } from "@/components/business/LocalCameraLive";
 import { IpCameraLive, ipCameraSpec } from "@/components/business/IpCameraLive";
+import { PtzPad } from "@/components/business/PtzPad";
 import { CapturePhotoThumb } from "@/components/business/CapturePhotoThumb";
 import { useSession } from "@/store/session";
 import { Button } from "@/components/ui/button";
@@ -42,6 +43,8 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -52,6 +55,8 @@ import { cn } from "cn";
 const TILE_MIN_WIDTH = 220;
 /** 隐藏相机集合的偏好键（服务端 `user_preference`，键名走 `prefs.rs::check_key` 允许字符集） */
 const HIDDEN_KEY = "workstation.camera.hidden";
+/** 画面列数偏好键；值为 null / "auto" 时走 auto-fit 自适应，否则为固定列数 1–4 */
+const COLS_KEY = "workstation.camera.cols";
 
 /** 画面叠在角上的那一单：磅单与出库单都只用到这两个字段 */
 export interface CameraOrderRef {
@@ -113,6 +118,34 @@ export function CameraPanel({
     void api.setPref(HIDDEN_KEY, JSON.stringify(next)).catch(() => undefined);
   };
 
+  // 列数偏好：null = 自动（auto-fit），1/2/3/4 = 固定列数
+  const colsQuery = useQuery({
+    queryKey: ["pref", COLS_KEY, actorId],
+    queryFn: () => api.getPref(COLS_KEY),
+    enabled: actorId != null,
+    staleTime: Infinity,
+  });
+  const [cols, setCols] = useState<number | null>(null);
+  const colsLoadedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (actorId == null || !colsQuery.isFetched) return;
+    const stamp = `${actorId}:${colsQuery.data ?? ""}`;
+    if (colsLoadedFor.current === stamp) return;
+    colsLoadedFor.current = stamp;
+    const raw = colsQuery.data;
+    if (raw == null || raw === "" || raw === "null" || raw === '"auto"') {
+      setCols(null);
+    } else {
+      const n = Number(raw.replace(/"/g, ""));
+      setCols(Number.isFinite(n) && n >= 1 && n <= 4 ? n : null);
+    }
+  }, [actorId, colsQuery.isFetched, colsQuery.data]);
+  const changeCols = (v: number | null) => {
+    setCols(v);
+    colsLoadedFor.current = null;
+    void api.setPref(COLS_KEY, v == null ? "null" : String(v)).catch(() => undefined);
+  };
+
   const visible = useMemo(() => cameras.filter((c) => !hidden.includes(c.id)), [cameras, hidden]);
   const zoomCam = zoomId == null ? null : cameras.find((c) => c.id === zoomId) ?? null;
   const zoomOpen = showPhotosOnly || zoomCam != null;
@@ -169,6 +202,35 @@ export function CameraPanel({
               )}
             </DropdownMenuContent>
           </DropdownMenu>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="h-5 gap-0.5 px-1 text-[10px]"
+                  title="设置画面列数"
+                />
+              }
+            >
+              <Columns3Icon className="size-3" />
+              {cols ?? "自动"}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-32">
+              <DropdownMenuLabel>画面列数</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuRadioGroup
+                value={cols == null ? "auto" : String(cols)}
+                onValueChange={(v) => changeCols(v === "auto" ? null : Number(v))}
+              >
+                <DropdownMenuRadioItem value="auto">自动</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="1">1 列</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="2">2 列</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="3">3 列</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="4">4 列</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button size="xs" variant="ghost" onClick={() => setCompact((v) => !v)} className="h-5 px-1 text-[10px]">
             {compact ? "展开" : "收起"}
           </Button>
@@ -193,9 +255,10 @@ export function CameraPanel({
           <div
             className="grid min-h-0 flex-1 gap-1"
             style={{
-              // 容器宽 → 相机自动横排；面板被拖窄 → 自动换行竖排。每格保持同样板高，
-              // 用 minmax(min(...,100%),1fr) 防止一格也撑破容器（老 grid 溢出坑）。
-              gridTemplateColumns: `repeat(auto-fit, minmax(min(${TILE_MIN_WIDTH}px, 100%), 1fr))`,
+              // 用户选了固定列数时直接 repeat(N,1fr)；否则走 auto-fit 自适应。
+              gridTemplateColumns: cols != null
+                ? `repeat(${cols}, minmax(0, 1fr))`
+                : `repeat(auto-fit, minmax(min(${TILE_MIN_WIDTH}px, 100%), 1fr))`,
             }}
           >
             {visible.map((c) => (
@@ -372,6 +435,8 @@ function ZoomBody({ cam, order }: { cam: DeviceConfig; order: CameraOrderRef | n
           {online ? noFrameHint(cam) : (cam.last_error ?? "摄像机离线，无画面")}
         </div>
       )}
+      {/* 网络机才有云台可谈：本机 USB / Mock 档下 PtzPad 探测回不支持，自己不渲染 */}
+      {ip && <PtzPad code={ip.code} />}
       {order?.vehicle_no && (
         <span className="absolute bottom-1 left-1 bg-background/85 px-1.5 py-0.5 text-[10px] tnum">{order.vehicle_no}</span>
       )}
