@@ -30,8 +30,8 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -164,6 +164,8 @@ pub(crate) fn rtsp_target(row: &camera::LiveRow) -> Result<RtspTarget, String> {
             derive_rtsp_path(&http, code)?
         }
     };
+    // 双镜头机（枪球联动）在这里落到选定那颗镜头；没填 rtspChannel 的原样通过。
+    let path = apply_lens_channel(&path, &cfg, code)?;
 
     Ok(RtspTarget {
         code: code.to_string(),
@@ -225,6 +227,29 @@ pub fn derive_rtsp_path(snapshot_path: &str, code: &str) -> Result<String, Strin
     Err(format!(
         "摄像机「{code}」认不出该怎么拉流：请在台账里填「RTSP 地址」（海康形如 /Streaming/Channels/102，大华形如 /cam/realmonitor?channel=1&subtype=1）"
     ))
+}
+
+/// 双镜头（枪球联动）机型：第二颗镜头不另发 ONVIF profile，厂商是在同一条码流路径上
+/// 挂 `&channel=2` 选镜头（TP-LINK 实测：`/stream1&channel=2` 球机高清、`/stream2&channel=2` 球机子码流）。
+/// 台账填了 `rtspChannel`（别名 `rtsp_channel`）就把镜头号拼到最终拉流路径末尾；
+/// 路径里已经带 `channel=` 的以手填为准，不重复拼。
+/// 预览、过磅抓拍（无 HTTP 抓图端点时走 RTSP 取帧）、联机测试都从 [`rtsp_target`] 出，
+/// 这里拼一次全链路生效；公开是为了能被契约测试钉住。
+pub fn apply_lens_channel(path: &str, cfg: &serde_json::Value, code: &str) -> Result<String, String> {
+    let raw = match camera::text(cfg, &["rtspChannel", "rtsp_channel"]) {
+        Some(v) if !v.trim().is_empty() => v.trim().to_string(),
+        _ => return Ok(path.to_string()),
+    };
+    let n: u32 = raw.parse().map_err(|_| {
+        format!("摄像机「{code}」的镜头通道「{raw}」不是正整数：双镜头机填 2，普通机留空")
+    })?;
+    if n == 0 || n > 64 {
+        return Err(format!("摄像机「{code}」的镜头通道要在 1–64 之间（当前 {n}）"));
+    }
+    if path.to_ascii_lowercase().contains("channel=") {
+        return Ok(path.to_string());
+    }
+    Ok(format!("{path}&channel={n}"))
 }
 
 /// `marker` 后面紧跟的那一串十进制数字（没有就 `None`）。
@@ -1709,7 +1734,10 @@ struct Player {
     dbg_au: u32,
     dbg_frames: u32,
     dbg_decode_us: u128,
-    dbg_emit_us: u128,
+    /// 诊断：这一路实际订到的编码与最近一帧分辨率——分清「H.265 软解慢」还是「H.264 全尺寸压图慢」。
+    dbg_codec: &'static str,
+    dbg_w: u16,
+    dbg_h: u16,
 }
 
 impl Player {
@@ -1729,35 +1757,44 @@ impl Player {
             dbg_au: 0,
             dbg_frames: 0,
             dbg_decode_us: 0,
-            dbg_emit_us: 0,
+            dbg_codec: track.codec.name(),
+            dbg_w: 0,
+            dbg_h: 0,
         })
     }
 
     /// 攒够 ~1 秒就把这一窗口的吞吐打到终端，然后清零。跑一次就能分清是「收得少」
     /// 「解得慢」还是「emit 慢 / 前端回调被拖」。定位完删掉这段。
-    fn dbg_report(&mut self, code: &str) {
+    /// emit 的耗时与丢帧数从 [`FrameSlot`] 的原子计数读（emit 已挪到独立推流线程）。
+    fn dbg_report(&mut self, code: &str, slot: &FrameSlot) {
         let el = self.dbg_win_start.elapsed();
         if el < std::time::Duration::from_millis(1000) {
             return;
         }
         let secs = el.as_secs_f64().max(0.001);
         let f = self.dbg_frames.max(1) as f64;
+        let ef = slot.emit_frames.swap(0, Ordering::Relaxed).max(1) as f64;
+        let emit_ms = slot.emit_us.swap(0, Ordering::Relaxed) as f64 / ef / 1000.0;
+        let dropped = slot.dropped.swap(0, Ordering::Relaxed);
         eprintln!(
-            "[cam-dbg {code}] {:.1}s  收视频包={}  组帧={}  出帧={}（{:.1}fps）  每帧解码+压图={:.1}ms  每帧emit={:.1}ms",
+            "[cam-dbg {code} {} {}×{}] {:.1}s  收视频包={}  组帧={}  出帧={}（{:.1}fps）  每帧解码+压图={:.1}ms  每帧emit={:.1}ms  丢旧帧={}",
+            self.dbg_codec,
+            self.dbg_w,
+            self.dbg_h,
             secs,
             self.dbg_packets,
             self.dbg_au,
             self.dbg_frames,
             self.dbg_frames as f64 / secs,
             self.dbg_decode_us as f64 / f / 1000.0,
-            self.dbg_emit_us as f64 / f / 1000.0,
+            emit_ms,
+            dropped,
         );
         self.dbg_win_start = Instant::now();
         self.dbg_packets = 0;
         self.dbg_au = 0;
         self.dbg_frames = 0;
         self.dbg_decode_us = 0;
-        self.dbg_emit_us = 0;
     }
 
     /// 一个 `$` 包 → 可能出若干帧。RTCP 与音频通道直接忽略。
@@ -1790,16 +1827,84 @@ impl Player {
     }
 }
 
+/// **只推最新一帧**的信箱：解码线程 [`FrameSlot::put`] 覆盖还没被取走的旧帧，
+/// 推流线程 [`FrameSlot::take`] 取走发 IPC。
+///
+/// 为什么这样治「主码流越看越延迟」：收包与解码留在一条线程里连续跑（一个包都不丢，
+/// 绝不花屏），一旦 `app.emit` + WebView 绘制跟不上源帧率，被覆盖丢弃的是**已经解好的
+/// JPEG 帧**——丢它毫无副作用。旧写法把 emit 塞在收包循环里，emit 一慢 socket 就停读、
+/// TCP 缓冲越堆越深，延迟单调增长——那才是「卡顿」的真身，与机器算力无关。
+struct FrameSlot {
+    pending: Mutex<Option<CameraFrame>>,
+    cv: Condvar,
+    /// 诊断用：被覆盖丢弃的帧数、emit 累计耗时（µs）与 emit 次数。跨线程用原子计数。
+    dropped: AtomicU64,
+    emit_us: AtomicU64,
+    emit_frames: AtomicU64,
+}
+
+impl FrameSlot {
+    fn new() -> Self {
+        Self {
+            pending: Mutex::new(None),
+            cv: Condvar::new(),
+            dropped: AtomicU64::new(0),
+            emit_us: AtomicU64::new(0),
+            emit_frames: AtomicU64::new(0),
+        }
+    }
+
+    /// 放入一帧，覆盖还没被取走的旧帧（被覆盖的那帧计入 `dropped`）。不阻塞。
+    fn put(&self, frame: CameraFrame) {
+        let mut guard = lock(&self.pending);
+        if guard.replace(frame).is_some() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        self.cv.notify_one();
+    }
+
+    /// 取走当前最新帧；没有就等。`stop` 置位且无待推帧时回 `None`，推流线程收尾。
+    fn take(&self, stop: &AtomicBool) -> Option<CameraFrame> {
+        let mut guard = lock(&self.pending);
+        loop {
+            if let Some(frame) = guard.take() {
+                return Some(frame);
+            }
+            if stop.load(Ordering::SeqCst) {
+                return None;
+            }
+            // 带超时地等：即便停止位没配上 notify，最多 POLL_GAP 后也会自行复查停止位。
+            guard = self
+                .cv
+                .wait_timeout(guard, POLL_GAP)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+}
+
+/// 推流线程主体：只负责「取最新帧 → emit」。与收包/解码解耦，emit 再慢也拖不住 socket 读取。
+fn emitter_loop(app: AppHandle, slot: Arc<FrameSlot>, stop: Arc<AtomicBool>) {
+    while let Some(frame) = slot.take(&stop) {
+        let at = Instant::now();
+        let _ = app.emit(CAMERA_FRAME_EVENT, &frame);
+        slot.emit_us
+            .fetch_add(at.elapsed().as_micros() as u64, Ordering::Relaxed);
+        slot.emit_frames.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// 跑一趟完整的会话：握手 → 收流 → 推帧。回 `Err` 表示"这一趟废了，该重连"。
 fn run_once(
     app: &AppHandle,
     live: &Arc<Mutex<StreamStatus>>,
     stop: &Arc<AtomicBool>,
     target: &RtspTarget,
+    slot: &Arc<FrameSlot>,
 ) -> Result<(), String> {
     // 所有失败出口都过这里一次：漏一条，那一格就会停在"还在连"这种半截状态上——
     // 磅员看到的是一格不动的画面加一句过时的话。
-    let why = match drive(app, live, stop, target) {
+    let why = match drive(live, stop, target, slot) {
         Ok(()) => return Ok(()),
         Err(why) => why,
     };
@@ -1810,10 +1915,10 @@ fn run_once(
 }
 
 fn drive(
-    app: &AppHandle,
     live: &Arc<Mutex<StreamStatus>>,
     stop: &Arc<AtomicBool>,
     target: &RtspTarget,
+    slot: &Arc<FrameSlot>,
 ) -> Result<(), String> {
     touch(live, |s| {
         s.connected = false;
@@ -1846,7 +1951,6 @@ fn drive(
         match session.poll(deadline)? {
             Some(RtspMsg::Interleaved { channel, packet }) => {
                 deliver(
-                    app,
                     live,
                     &code,
                     generation,
@@ -1855,6 +1959,7 @@ fn drive(
                     video_pt,
                     channel,
                     &packet,
+                    slot,
                 )?;
             }
             Some(RtspMsg::Response(head, _)) => {
@@ -1884,10 +1989,11 @@ fn drive(
     }
 }
 
-/// 解出来的帧交给界面。阶段从"等关键帧"跳到"在流"的那一帧顺多发一次状态事件，
-/// 其余帧只闷头累加计数——一秒十来帧全去惊动 IPC 会把通道挤满。
+/// 解出来的帧交给 [`FrameSlot`]（不再在本线程 emit）。阶段从"等关键帧"跳到"在流"的那一帧
+/// 顺多发一次状态事件，其余帧只闷头累加计数——一秒十来帧全去惊动 IPC 会把通道挤满。
+/// 真正的 `app.emit` 在独立推流线程 [`emitter_loop`] 里做：emit 或前端绘制慢时，
+/// 被覆盖的是解好的 JPEG 帧，socket 读取绝不停，延迟不会往 TCP 缓冲里堆。
 fn deliver(
-    app: &AppHandle,
     live: &Arc<Mutex<StreamStatus>>,
     code: &str,
     generation: u64,
@@ -1896,6 +2002,7 @@ fn deliver(
     video_pt: u8,
     channel: u8,
     packet: &[u8],
+    slot: &Arc<FrameSlot>,
 ) -> Result<(), String> {
     let t_decode = Instant::now();
     let frames = player.on_packet(channel, video_channel, packet, video_pt)?;
@@ -1907,26 +2014,26 @@ fn deliver(
         let seq = player.seq;
         let at = crate::db::migrate::now_iso();
         let bytes = f.jpeg.len();
+        let (w, h) = (f.width, f.height);
+        player.dbg_w = w;
+        player.dbg_h = h;
         let payload = CameraFrame {
             code: code.to_string(),
             data_url: format!("data:image/jpeg;base64,{}", camera::base64_standard(&f.jpeg)),
-            width: f.width,
-            height: f.height,
+            width: w,
+            height: h,
             seq,
             generation,
             bytes,
-            at,
+            at: at.clone(),
         };
-        let t_emit = Instant::now();
-        let _ = app.emit(CAMERA_FRAME_EVENT, &payload);
-        player.dbg_emit_us += t_emit.elapsed().as_micros();
-        let (w, h) = (f.width, f.height);
+        // 状态记的是「解到第几帧」，留在解码线程；IPC 交给推流线程，emit 慢不拖累收包。
         let mut streaming = false;
         touch(live, |s| {
             s.frame_count = s.frame_count.saturating_add(1);
             s.width = w;
             s.height = h;
-            s.last_frame_at = Some(payload.at.clone());
+            s.last_frame_at = Some(at);
             if s.phase != PHASE_STREAMING {
                 s.phase = PHASE_STREAMING.to_string();
                 // 上一趟留下的错（例如刚重连回来）到这里就该收掉：画面都在动了，
@@ -1938,8 +2045,9 @@ fn deliver(
         if streaming {
             publish_status(live);
         }
+        slot.put(payload);
     }
-    player.dbg_report(code);
+    player.dbg_report(code, slot);
     Ok(())
 }
 
@@ -2245,12 +2353,25 @@ fn stream_loop(
     target: &RtspTarget,
 ) {
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
+    // 收包/解码与 emit 拆成两条线程，中间只放「最新一帧」的信箱 [`FrameSlot`]：
+    // emit 或 WebView 绘制跟不上时，被覆盖的是解好的 JPEG 帧，socket 读取绝不停——
+    // 延迟不再往 TCP 缓冲里堆。这是「主码流越看越卡」的正解，与本机算力无关。
+    let frames = Arc::new(FrameSlot::new());
+    let emitter = {
+        let emit_app = app.clone();
+        let emit_stop = stop.clone();
+        let emit_frames = frames.clone();
+        std::thread::Builder::new()
+            .name(format!("camera-emit-{}", target.code))
+            .spawn(move || emitter_loop(emit_app, emit_frames, emit_stop))
+            .ok()
+    };
     let mut streak = 0u32;
     while !stop.load(Ordering::SeqCst) {
         let held = Instant::now();
         // 第三方解码库的转换函数里有 assert（尺寸、色彩格式对不上就 panic）。崩了
         // 只能带走这一路画面，不能让它连状态都不落——那一格会一直显示"在流"。
-        match catch_unwind(AssertUnwindSafe(|| run_once(&app, live, stop, target))) {
+        match catch_unwind(AssertUnwindSafe(|| run_once(&app, live, stop, target, &frames))) {
             Ok(Ok(())) => break,
             Ok(Err(why)) => {
                 if stop.load(Ordering::SeqCst) {
@@ -2286,6 +2407,13 @@ fn stream_loop(
             }
         }
     }
+    // 收推流线程：置停止位并唤醒可能卡在 condvar 上的它，再 join。放在写 running=false 之前，
+    // 保证这一路退出时不留下一条还在 emit 的野线程（否则重开同一 code 会两线程抢着推帧）。
+    stop.store(true, Ordering::SeqCst);
+    frames.cv.notify_all();
+    if let Some(j) = emitter {
+        let _ = j.join();
+    }
     touch(live, |s| {
         s.running = false;
         s.connected = false;
@@ -2320,6 +2448,8 @@ pub fn invalidate_stream(app: &AppHandle, code: &str) {
     if let Ok(hub) = hub_of(app) {
         hub.invalidate(app, code);
     }
+    // 台账一改，之前解析出的云台端点（端口/路径/profile）可能已失效：清缓存，下次重探。
+    crate::onvif::invalidate_ptz(code);
 }
 
 /// 打开一路预览：**一条 RTSP 会话 + 一个解码线程**，之后画面靠事件推，前端不再轮询。
@@ -2654,5 +2784,45 @@ mod tests {
             AcquirePlan::Rebuild { inherited_refs } => assert_eq!(inherited_refs, 1),
             other => panic!("死会话必须重建，实际 {other:?}"),
         }
+    }
+
+    fn slot_frame(seq: u64) -> CameraFrame {
+        CameraFrame {
+            code: "cam1".into(),
+            data_url: format!("data:image/jpeg;base64,{seq}"),
+            width: 8,
+            height: 8,
+            seq,
+            generation: 1,
+            bytes: 1,
+            at: String::new(),
+        }
+    }
+
+    #[test]
+    fn frame_slot_keeps_only_the_newest_frame() {
+        // 「只推最新帧」的核心契约：解码跑在 emit 前面时，被覆盖丢弃的是**已解好的 JPEG 帧**
+        // （不碰解码链，绝不花屏），take 永远拿到最新那一帧，旧帧计入 dropped——
+        // 这正是「主码流越看越延迟」的正解：emit 追不上时丢帧，而不是把积压堆回 TCP。
+        let slot = FrameSlot::new();
+        let stop = AtomicBool::new(false);
+        slot.put(slot_frame(1));
+        slot.put(slot_frame(2));
+        slot.put(slot_frame(3));
+        let got = slot.take(&stop).expect("有帧就该取到");
+        assert_eq!(got.seq, 3, "必须取到最新一帧，不是最早的：{}", got.seq);
+        assert_eq!(slot.dropped.load(Ordering::Relaxed), 2, "1、2 被覆盖丢弃");
+        // 取空之后再 put/take：没有积压就不算丢帧，仍能正常取到新帧
+        slot.put(slot_frame(4));
+        assert_eq!(slot.take(&stop).unwrap().seq, 4);
+        assert_eq!(slot.dropped.load(Ordering::Relaxed), 2, "取空后覆盖数为 0，不该虚增");
+    }
+
+    #[test]
+    fn frame_slot_take_returns_none_once_stopped() {
+        // 停止位 + 空信箱：take 必须立刻收尾回 None，推流线程才能退出（否则 stream_loop join 卡死）。
+        let slot = FrameSlot::new();
+        let stop = AtomicBool::new(true);
+        assert!(slot.take(&stop).is_none(), "已停止且无待推帧时不该再等");
     }
 }

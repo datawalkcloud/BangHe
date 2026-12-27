@@ -22,10 +22,10 @@
 
 use banghe_lib::camera::parse_http_head;
 use banghe_lib::camera_stream::{
-    derive_rtsp_path, has_idr, has_keyframe, hevc_nal_type, interleaved_channels, is_auth_failure, join_control,
-    nal_type, next_msg, parse_rtp, rtsp_failure, rtsp_path_from_url, rtsp_request, session_id, session_timeout_secs,
-    video_track, H264Stream, NalStream, RtspMsg, VideoCodec, NAL_IDR, PHASE_CONNECTING, PHASE_ERROR, PHASE_KEYFRAME,
-    PHASE_STREAMING,
+    apply_lens_channel, derive_rtsp_path, has_idr, has_keyframe, hevc_nal_type, interleaved_channels, is_auth_failure,
+    join_control, nal_type, next_msg, parse_rtp, rtsp_failure, rtsp_path_from_url, rtsp_request, session_id,
+    session_timeout_secs, video_track, H264Stream, NalStream, RtspMsg, VideoCodec, NAL_IDR, PHASE_CONNECTING,
+    PHASE_ERROR, PHASE_KEYFRAME, PHASE_STREAMING,
 };
 
 /// 一条 `$` 交织帧：`$` + 通道 + u16 大端长度 + RTP 包。
@@ -691,6 +691,41 @@ fn rtsp_path_is_derived_from_the_ledger_http_path_or_asked_for() {
     // 大华那种路径推不出来：宁可回一句人话要人填，也不要照猜一个地址去连
     let why = derive_rtsp_path("/cgi-bin/snapshot.cgi", "cam2").err().expect("认不出来要问人");
     assert!(why.contains("RTSP 地址"), "得说清去哪儿补：{why}");
+}
+
+#[test]
+fn lens_channel_pins_the_second_eye_of_a_dual_lens_camera() {
+    // 双镜头（枪球联动）机的第二颗镜头不另发 profile，厂商在同一路径挂 &channel=2。
+    // 台账 rtspChannel=2 → 拼到最终路径；预览/抓拍/联机测试共用 rtsp_target，一处生效全链路生效。
+    let cfg: serde_json::Value = serde_json::json!({"host": "192.168.1.60", "rtspUrl": "/stream2", "rtspChannel": "2"});
+    assert_eq!(apply_lens_channel("/stream2", &cfg, "cam2").unwrap(), "/stream2&channel=2");
+    assert_eq!(apply_lens_channel("/stream1", &cfg, "cam2").unwrap(), "/stream1&channel=2");
+    // 没填镜头通道 = 普通机，路径原样通过（绝大多数台账走这条，不许被改动）
+    let plain: serde_json::Value = serde_json::json!({"host": "192.168.1.60", "rtspUrl": "/stream2"});
+    assert_eq!(apply_lens_channel("/stream2", &plain, "cam1").unwrap(), "/stream2");
+    let blank: serde_json::Value = serde_json::json!({"rtspChannel": "  "});
+    assert_eq!(apply_lens_channel("/stream2", &blank, "cam1").unwrap(), "/stream2");
+    // 手填路径里已经带 channel= 的以手填为准，不重复拼（大华 /cam/realmonitor?channel=1&subtype=1 同形）
+    assert_eq!(
+        apply_lens_channel("/cam/realmonitor?channel=1&subtype=1", &cfg, "cam3").unwrap(),
+        "/cam/realmonitor?channel=1&subtype=1"
+    );
+    // 填了不是正整数的（比如把整条 URL 抄进来）：报错要指出去哪儿改
+    let junk: serde_json::Value = serde_json::json!({"rtspChannel": "two"});
+    let why = apply_lens_channel("/stream2", &junk, "cam2").err().expect("非数字要拒");
+    assert!(why.contains("镜头通道"), "{why}");
+    let zero: serde_json::Value = serde_json::json!({"rtspChannel": "0"});
+    assert!(apply_lens_channel("/stream2", &zero, "cam2").is_err(), "0 号镜头不存在");
+    // 整条台账 → 端点的路也钉一遍（真库 cam2「球机」行就是这个形状）：镜头号在 rtsp_target 里拼上，
+    // 预览/抓拍/联机测试三条消费方拿到的都是带 &channel=2 的路径。
+    let t = banghe_lib::camera_stream::rtsp_target_for(
+        "cam2",
+        r#"{"host":"192.168.1.60","user":"admin","password":"pw","rtspPort":"554","rtspUrl":"/stream2","rtspChannel":"2"}"#,
+        None,
+    )
+    .expect("台账行要拼得出端点");
+    assert_eq!(t.path, "/stream2&channel=2");
+    assert_eq!(t.uri(), "rtsp://192.168.1.60:554/stream2&channel=2");
 }
 
 #[test]

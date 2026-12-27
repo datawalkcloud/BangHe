@@ -600,7 +600,7 @@ fn stale_config_keys(kind: &str, driver: &str) -> &'static [&'static str] {
         ("camera", "local_uvc") => &[
             "host", "port", "user", "password", "snapshotUrl", "previewUrl",
             "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort",
-            "auth", "onvifPath",
+            "rtspChannel", "auth", "onvifPath",
         ],
         ("camera", _) => &["transport", "deviceName", "deviceId"],
         ("printer", "escpos_usbprint" | "raw_escpos") => &["rawQueue"],
