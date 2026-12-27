@@ -1,4 +1,4 @@
-//! 实时画面那条 RTSP/H.264 通道（`src-tauri/src/camera_stream.rs`）的契约守卫。
+//! 实时画面那条 RTSP/H.264 + H.265 通道（`src-tauri/src/camera_stream.rs`）的契约守卫。
 //!
 //! 为什么这里要这么细：这条路径**在本机编译不了也跑不了**（要 openh264 的 C 源码、要真摄像机），
 //! 而它出的每一个错在磅房都表现为"那一格没有画面"。所以凡是不碰 socket、不碰解码器就能判的
@@ -8,11 +8,12 @@
 //!     现场就只有一句 401；CSeq / Session / 头的顺序钉下来。
 //!  2. **收包分帧**：`$` 交织帧与文本响应混在同一条 TCP 上，且**必然被切碎**——切在哪都要
 //!     能续上，一条消息都不许丢（丢一个 RTP 包就是丢半帧）。保活的裸 CRLF 要剥掉。
-//!  3. **SDP 选轨**：音频轨也带 `a=control`，抓错就永远等不来画面；只认 H.264，H.265 要回
-//!     "去把子码流改成 H.264"这句人话；轨道地址指别人的地址一律拒（台账这台机不能被拿去拉内网）。
-//!  4. **RTP → NAL**：单 NAL / STAP-A / FU-A 三种打包、时间戳换帧、marker 收尾、
-//!     半截 FU-A 必须整片丢而不是塞给解码器。
-//!  5. **关键帧闸门**：没有 IDR 就不出画（花屏比黑屏更坏）。
+//!  3. **SDP 选轨**：音频轨也带 `a=control`，抓错就永远等不来画面；H.264 与 H.265 都认
+//!     （同份 SDP 优先省带宽的 H.264，只有 H.265 时才回退主码流）；轨道地址指别人的一律拒
+//!     （台账这台机不能被拿去拉内网）。
+//!  4. **RTP → NAL**：H.264 的单 NAL / STAP-A / FU-A，H.265 的单 NAL / AP / FU，
+//!     时间戳换帧、marker 收尾、半截 FU 必须整片丢而不是塞给解码器。
+//!  5. **关键帧闸门**：H.264 没有 IDR、H.265 没有 IDR/CRA 就不出画（花屏比黑屏更坏）。
 //!  6. **端点从哪来**：`rtspUrl` 的两种写法、路径大小写（RTSP 区分大小写）、以及
 //!     "host 只认台账那台"这一条——地址是这台机唯一能被外人左右的输入面。
 //!
@@ -21,9 +22,10 @@
 
 use banghe_lib::camera::parse_http_head;
 use banghe_lib::camera_stream::{
-    derive_rtsp_path, has_idr, interleaved_channels, is_auth_failure, join_control, nal_type, next_msg, parse_rtp,
-    rtsp_failure, rtsp_path_from_url, rtsp_request, session_id, session_timeout_secs, video_track, H264Stream,
-    RtspMsg, NAL_IDR, PHASE_CONNECTING, PHASE_ERROR, PHASE_KEYFRAME, PHASE_STREAMING,
+    derive_rtsp_path, has_idr, has_keyframe, hevc_nal_type, interleaved_channels, is_auth_failure, join_control,
+    nal_type, next_msg, parse_rtp, rtsp_failure, rtsp_path_from_url, rtsp_request, session_id, session_timeout_secs,
+    video_track, H264Stream, NalStream, RtspMsg, VideoCodec, NAL_IDR, PHASE_CONNECTING, PHASE_ERROR, PHASE_KEYFRAME,
+    PHASE_STREAMING,
 };
 
 /// 一条 `$` 交织帧：`$` + 通道 + u16 大端长度 + RTP 包。
@@ -267,14 +269,45 @@ fn video_track_is_picked_by_codec_not_by_being_last() {
 }
 
 #[test]
-fn audio_only_h265_stream_tells_the_operator_what_to_change() {
+fn h265_video_track_is_picked_with_its_parameter_sets() {
     let sdp = concat!(
         "v=0\r\nm=audio 0 RTP/AVP 0\r\na=control:trackID=1\r\n",
-        "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H265/90000\r\na=control:trackID=0\r\n",
+        "m=video 0 RTP/AVP 96\r\n",
+        "a=rtpmap:96 H265/90000\r\n",
+        "a=fmtp:96 profile-id=1;sprop-vps=QAgFIAgAAA;sprop-sps=QgEBAWAAA;sprop-pps=RAHA8vA8kR8=;sprop-max-don-diff=1\r\n",
+        "a=control:trackID=0\r\n",
     );
-    let why = video_track(BASE, sdp).err().expect("只有 H.265，预览解不了");
-    assert!(why.contains("H.264"), "得指出去子码流改编码：{why}");
-    assert!(why.contains("子码流"), "得说清改哪一路：{why}");
+    let t = video_track(BASE, sdp).expect("H.265 现在也支持");
+    assert_eq!(t.codec, VideoCodec::H265);
+    assert_eq!(t.payload_type, 96);
+    assert_eq!(t.uri, format!("{BASE}/trackID=0"), "音频轨的 control 不许盖掉视频轨");
+    assert_eq!(t.parameter_sets.len(), 3, "VPS/SPS/PPS 按序组合");
+    assert_eq!(hevc_nal_type(&t.parameter_sets[0]), 32, "VPS 的 NAL type 是 32");
+    assert_eq!(hevc_nal_type(&t.parameter_sets[1]), 33, "SPS 是 33");
+    assert_eq!(hevc_nal_type(&t.parameter_sets[2]), 34, "PPS 是 34");
+    assert!(t.hevc_donl, "sprop-max-don-diff > 0 时 AP 包带 DONL");
+}
+
+#[test]
+fn h264_substream_is_preferred_over_h265_main_stream_in_the_same_sdp() {
+    let sdp = concat!(
+        "v=0\r\n",
+        "m=video 0 RTP/AVP 98\r\na=rtpmap:98 H265/90000\r\na=control:trackID=1\r\n",
+        "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=2\r\n",
+    );
+    let t = video_track(BASE, sdp).expect("两路都能解");
+    assert_eq!(t.codec, VideoCodec::H264, "同机同屏优先省带宽那一路");
+    assert_eq!(t.payload_type, 96);
+    assert_eq!(t.uri, format!("{BASE}/trackID=2"));
+}
+
+#[test]
+fn unsupported_video_codec_tells_the_operator_what_is_supported() {
+    let sdp = concat!(
+        "v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 VP8/90000\r\na=control:trackID=0\r\n",
+    );
+    let why = video_track(BASE, sdp).err().expect("不支持的编码要明确报出来");
+    assert!(why.contains("H.264") && why.contains("H.265"), "说清支持哪两种：{why}");
 }
 
 #[test]
@@ -445,6 +478,86 @@ fn a_timestamp_change_flushes_even_when_the_marker_is_lost() {
     assert_eq!(aus.len(), 1, "时间戳跳了就交上一帧");
     assert_eq!(aus[0][0], vec![0x61, 1]);
     assert!(s.dropped == 0);
+}
+
+/// 一个 HEVC NAL：2 字节头（type 占 b0 的 bit6..bit1）+ 载荷。
+fn hevc_nal(kind: u8, body: &[u8]) -> Vec<u8> {
+    let mut v = vec![(kind << 1) | 0x01, 0x01];
+    v.extend_from_slice(body);
+    v
+}
+
+#[test]
+fn hevc_single_nal_and_ap_are_depacketized() {
+    let mut s = NalStream::new(VideoCodec::H265, false);
+    let aus = push_rtp(&mut s, &rtp_packet(96, 1, 100, true, &hevc_nal(19, &[1, 2])));
+    assert_eq!(aus.len(), 1);
+    assert_eq!(hevc_nal_type(&aus[0][0]), 19);
+    assert_eq!(aus[0][0], vec![0x27, 0x01, 1, 2]);
+
+    // AP：两个 NAL 聚合在一个 RTP 包里（不带 DONL）
+    let inner = [hevc_nal(32, &[0xAA]), hevc_nal(19, &[0xBB])];
+    let mut ap = vec![48 << 1, 0x01];
+    for n in &inner {
+        ap.extend_from_slice(&(n.len() as u16).to_be_bytes());
+        ap.extend_from_slice(n);
+    }
+    let mut s = NalStream::new(VideoCodec::H265, false);
+    let aus = push_rtp(&mut s, &rtp_packet(96, 2, 200, true, &ap));
+    assert_eq!(aus[0].len(), 2);
+    assert_eq!(hevc_nal_type(&aus[0][0]), 32);
+    assert_eq!(hevc_nal_type(&aus[0][1]), 19);
+    assert!(has_keyframe(&aus[0], VideoCodec::H265));
+
+    // sprop-max-don-diff > 0 时 AP 开头多 2 字节 DONL
+    let mut ap_donl = vec![48 << 1, 0x01, 0x00, 0x07];
+    for n in &inner {
+        ap_donl.extend_from_slice(&(n.len() as u16).to_be_bytes());
+        ap_donl.extend_from_slice(n);
+    }
+    let mut s = NalStream::new(VideoCodec::H265, true);
+    let aus = push_rtp(&mut s, &rtp_packet(96, 3, 300, true, &ap_donl));
+    assert_eq!(aus[0].len(), 2, "DONL 不能被当成 NAL 长度读进去");
+    assert_eq!(s.dropped, 0);
+}
+
+#[test]
+fn hevc_fu_fragments_are_reassembled_with_the_two_byte_header_put_back() {
+    // RFC 7798 §4.4.2：FU indicator 里类型是 49，FU header 低 5 位才是原 NAL 类型
+    let ind = 49 << 1;
+    let mut s = NalStream::new(VideoCodec::H265, false);
+    assert!(push_rtp(&mut s, &rtp_packet(96, 10, 800, false, &[ind, 0x01, 0x80 | 19, 1, 2])).is_empty());
+    assert!(push_rtp(&mut s, &rtp_packet(96, 11, 800, false, &[ind, 0x01, 19, 3, 4])).is_empty());
+    let aus = push_rtp(&mut s, &rtp_packet(96, 12, 800, true, &[ind, 0x01, 0x40 | 19, 5, 6]));
+    assert_eq!(aus.len(), 1);
+    assert_eq!(aus[0][0], vec![0x26, 0x01, 1, 2, 3, 4, 5, 6], "两字节 NAL 头按原样拼回");
+    assert_eq!(hevc_nal_type(&aus[0][0]), 19);
+    assert!(has_keyframe(&aus[0], VideoCodec::H265));
+    assert_eq!(s.dropped, 0);
+}
+
+#[test]
+fn hevc_fu_without_start_is_dropped_wholesale() {
+    let ind = 49 << 1;
+    let mut s = NalStream::new(VideoCodec::H265, false);
+    assert!(push_rtp(&mut s, &rtp_packet(96, 1, 900, false, &[ind, 0x01, 19, 1, 2])).is_empty());
+    let aus = push_rtp(&mut s, &rtp_packet(96, 2, 900, true, &[ind, 0x01, 0x40 | 19, 3, 4]));
+    assert!(aus.is_empty(), "没有起点的 HEVC 分片不许成帧");
+    assert_eq!(s.dropped, 2);
+}
+
+#[test]
+fn hevc_keyframe_gate_accepts_idr_and_cra_only() {
+    let vps = hevc_nal(32, &[]);
+    let sps = hevc_nal(33, &[]);
+    let pps = hevc_nal(34, &[]);
+    let p = hevc_nal(1, &[9]);
+    assert!(!has_keyframe(&[vps.clone(), sps.clone(), pps.clone()], VideoCodec::H265));
+    assert!(!has_keyframe(&[p.clone()], VideoCodec::H265));
+    assert!(has_keyframe(&[vps, sps, pps, hevc_nal(19, &[])], VideoCodec::H265), "IDR_W_RADL");
+    assert!(has_keyframe(&[hevc_nal(20, &[])], VideoCodec::H265), "IDR_N_LP");
+    assert!(has_keyframe(&[hevc_nal(21, &[])], VideoCodec::H265), "CRA_NUT");
+    assert!(!has_keyframe(&[p], VideoCodec::H264), "H.264 的闸门仍只认 IDR");
 }
 
 #[test]

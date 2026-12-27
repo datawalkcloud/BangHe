@@ -278,16 +278,7 @@ pub fn target_from_config(
     }
 
     // 现场常把浏览器地址栏整条粘进来，所以允许 http://host:port/path 这种写法。
-    // `lower` 与 `raw_url` 字节对齐（ASCII 小写化不改长度），切 7 个字节是安全的。
-    let (authority, path) = if lower.starts_with("http://") {
-        let rest = &raw_url["http://".len()..];
-        match rest.find('/') {
-            Some(i) => (Some(rest[..i].to_string()), rest[i..].to_string()),
-            None => (Some(rest.to_string()), "/".to_string()),
-        }
-    } else {
-        (None, raw_url.clone())
-    };
+    let (authority, path) = split_url_value(&lower, &raw_url);
 
     let host = match &authority {
         Some(auth) => auth.clone(),
@@ -296,14 +287,7 @@ pub fn target_from_config(
     let (host, port) = split_host_port(&host, &cfg, device_code)?;
     let path = checked_path(&path, device_code, "抓图路径")?;
 
-    let user = text(&cfg, &["user", "username", "account"]);
-    let secret = secret_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
-    let password = text(&cfg, &["password", "pass", "pwd"]).or_else(|| {
-        secret
-            .as_ref()
-            .filter(|v| v.is_object())
-            .and_then(|s| text(s, &["password", "pass", "pwd", "secret"]))
-    });
+    let (user, password) = credentials(&cfg, secret_json);
     let want_digest = matches!(
         text(&cfg, &["auth", "authType", "auth_type"]).map(|v| v.to_ascii_lowercase())
             .as_deref(),
@@ -327,6 +311,23 @@ pub fn target_from_config(
     })
 }
 
+/// 台账里那个路径键的两种写法切成 (authority, path)：整条 `http://host:port/x` 或纯 `/x`。
+///
+/// `lower` 必须是 `raw` 的 ASCII 小写副本（只用来认协议前缀，切出来的原文才进请求行——
+/// 路径区分大小写，`/Streaming/Channels/102` 小写后现场就是一条 404）。
+/// 抓图那条通道与 RTSP 预览推导轨道号时都过这里，口径只有一份。
+pub(crate) fn split_url_value(lower: &str, raw: &str) -> (Option<String>, String) {
+    if !lower.starts_with("http://") {
+        return (None, raw.to_string());
+    }
+    // `lower` 与 `raw` 字节对齐（ASCII 小写化不改长度），切 7 个字节是安全的。
+    let rest = &raw["http://".len()..];
+    match rest.find('/') {
+        Some(i) => (Some(rest[..i].to_string()), rest[i..].to_string()),
+        None => (Some(rest.to_string()), "/".to_string()),
+    }
+}
+
 /// 取一个字符串键：只认非空字符串与数字（端口常写成数字），并一律 trim。
 /// `camera_stream.rs` 推 RTSP 地址时读的是同一把尺子，两处不会一个认 `rtspUrl` 一个不认。
 pub(crate) fn text(obj: &serde_json::Value, keys: &[&str]) -> Option<String> {
@@ -340,8 +341,33 @@ pub(crate) fn text(obj: &serde_json::Value, keys: &[&str]) -> Option<String> {
     })
 }
 
+/// 台账里那台机器的登录凭证。抓拍（HTTP）与预览（RTSP）两条通道读的是同一把尺子：
+/// 用户键认 `user`/`username`/`account`，口令先看 `config_json`，再退到 `secret_json`。
+/// 抽出来只有一份，免得两条通道一条认 `account` 一条不认。
+pub(crate) fn credentials(
+    cfg: &serde_json::Value,
+    secret_json: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let user = text(cfg, &["user", "username", "account"]);
+    let secret = secret_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    let password = text(cfg, &["password", "pass", "pwd"]).or_else(|| {
+        secret
+            .as_ref()
+            .filter(|v| v.is_object())
+            .and_then(|s| text(s, &["password", "pass", "pwd", "secret"]))
+    });
+    (user, password)
+}
+
+/// 台账里有没有配 HTTP 抓图路径。`snapshot_for` 用它决定要不要退到 RTSP 取帧，
+/// 判据与 [`target_from_config`] 那句「未配置抓图路径」同源，不另立一套键名。
+pub(crate) fn has_snapshot_path(cfg: &serde_json::Value) -> bool {
+    text(cfg, &["snapshotUrl", "snapshot_url", "url", "path"])
+        .is_some()
+}
+
 /// host[:port] 与配置里的 `port` 收敛成一个合法端口。
-fn split_host_port(raw: &str, cfg: &serde_json::Value, code: &str) -> Result<(String, u16), String> {
+pub(crate) fn split_host_port(raw: &str, cfg: &serde_json::Value, code: &str) -> Result<(String, u16), String> {
     let (host, port_from_host) = match raw.rsplit_once(':') {
         // 冒号后必须是纯数字才当端口用；整体只允许一个冒号（IPv6 字面量本轮不支持：
         // 现网没有，且要处理方括号与 zone id，收益为零）。
@@ -847,9 +873,19 @@ pub fn http_status_reason(status: u16) -> String {
     }
 }
 
+/// `Authorization: Basic …`。HTTP 抓拍与 RTSP 预览共用一份编码：质询是 Basic 的机型
+/// （TP-LINK 的 RTSP 服务实测只回 `Basic realm="TP-LINK IP-Camera"`，不回 Digest）
+/// 两趟请求的凭证完全一样，不像 Digest 要按 method+URI 现签。
+pub fn basic_authorization(user: &str, password: &str) -> String {
+    format!(
+        "Basic {}",
+        base64_standard(format!("{user}:{password}").as_bytes())
+    )
+}
+
 /// 台账里静态配好的那一行 `Authorization`（Basic 才有；Digest 与匿名都是 `None`）。
 /// 与 [`build_get_request`] 同源，抽出来是为了让 [`grab`] 的 Digest 两趟能复用同一套发送逻辑。
-fn static_authorization(target: &SnapshotTarget) -> Option<String> {
+pub(crate) fn static_authorization(target: &SnapshotTarget) -> Option<String> {
     (target.auth == AuthKind::Basic).then(|| {
         let cred = format!(
             "{}:{}",
@@ -943,6 +979,16 @@ fn image_of(head: &HttpHead, buf: &[u8], max_bytes: usize) -> Result<Vec<u8>, St
     let body = http_body(buf, head)?;
     check_jpeg(&body, max_bytes)?;
     Ok(body)
+}
+
+/// 带**调用方给定**的 `Authorization` 头发一次 GET，回响应头与原始字节（不校验图像）。
+///
+/// 开这一层只为 [`crate::onvif`] 的抓拍口探测：它要先**匿名**撞一次拿质询，再用学来的
+/// 质询按新 URI 现签重发——这个"两趟之间要换头"的节奏 [`authorized_get`] 给不了
+/// （后者照 `target.auth` 决定要不要撞，认证方式是配置里写死的那一种）。
+/// 除此之外与抓拍同一条通路：同一连接超时、同一字节上限、同一响应解析，判据不分叉。
+pub(crate) fn get_with_header(target: &SnapshotTarget, authorization: Option<&str>, max_bytes: usize) -> Result<(HttpHead, Vec<u8>), String> {
+    exchange(target, authorization, max_bytes)
 }
 
 /// 一趟"空认证撞质询 → 带应答重发"的 GET，回**响应头 + 原始 body**（不校验图像）。
@@ -1754,18 +1800,51 @@ pub fn capture_snapshot(
 
 /// 这台相机是不是本机 USB 摄像头（`config.transport === "local"`）。orders.rs 用它分叉：
 /// 本机走前端回传帧 [`store_frame_for`]，网络机走这里 HTTP 抓图 [`snapshot_for`]。
+///
+/// 本机与内网 IP 两套寻址互斥：编辑设备把 `local_uvc` 改成 ONVIF/海康/大华时，后端
+/// `update_device` 合并配置可能残留旧 `transport=local`；只要台账里同时出现网络机键，
+/// 一律按网络机处理，免得实时画面、联机测试与过磅抓拍还抱着旧 USB 摄像头。
 pub fn is_local_camera(config_json: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(config_json)
         .ok()
-        .and_then(|v| {
-            v.get("transport")
+        .and_then(|v| v.as_object().cloned())
+        .map(|cfg| {
+            let local = cfg
+                .get("transport")
                 .and_then(|t| t.as_str())
                 .map(|s| s.eq_ignore_ascii_case("local"))
+                .unwrap_or(false);
+            let has_network = ["host", "snapshotUrl", "rtspUrl", "rtspPort"].iter().any(|k| {
+                cfg.get(*k)
+                    .and_then(|x| x.as_str())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+            });
+            local && !has_network
         })
         .unwrap_or(false)
 }
 
-/// 逐台 HTTP 抓图的核心（[`capture_snapshot`] 的下半段，相机由调用方给）。
+/// RTSP 兜底抓拍的一轮预算。子码流 I 帧间隔 50（≈5 秒）是现场实测值，握手 + 等一个 IDR
+/// 就得贴着它取；再短就变成"每次都在等关键帧的路上超时"。
+/// 8 秒也刻意不超过 HTTP 那条通道的整轮上限（`SNAPSHOT_TIMEOUT * 4` = 12 秒）——
+/// 三台机串起来取图时，过磅等得起的量级只有一份。
+const RTSP_FRAME_BUDGET: Duration = Duration::from_secs(8);
+
+/// 从台账配置拼 RTSP 端点并解一帧 JPEG（[`snapshot_for`] 的兜底半边）。
+/// 端点口径与工作台预览同源：都走 `camera_stream::rtsp_target`，改一次两条通道一起生效。
+fn rtsp_frame_for(
+    code: &str,
+    config_json: &str,
+    secret_json: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let target = crate::camera_stream::rtsp_target_for(code, config_json, secret_json)?;
+    crate::camera_stream::capture_frame(&target, RTSP_FRAME_BUDGET)
+        .map_err(|why| format!("这台机没有 HTTP 抓图路径，改从 RTSP 取帧也没成：{why}"))
+}
+
+/// 逐台取图的核心（[`capture_snapshot`] 的下半段，相机由调用方给）：
+/// 配了 `snapshotUrl` 走 HTTP 抓图，没配的退到 RTSP 解一帧（见 [`rtsp_frame_for`]）。
 pub fn snapshot_for(
     conn: &Connection,
     app_dir: &Path,
@@ -1788,16 +1867,30 @@ pub fn snapshot_for(
         return Ok(None);
     }
 
+    // 没配 HTTP 抓图路径的机子（TP-LINK 那类 ONVIF 通但 GetSnapshotUri 回 ActionNotSupported
+    // 的）退到 RTSP 解一帧：预览通道本来就能出整帧 JPEG，没必要另找一条 HTTP 路。
+    // host 写错、JSON 坏那类**不兜**——那是录错，兜底只会把配置错误伪装成设备故障。
     let target = match target_from_config(id, code, &cam.config_json, cam.secret_json.as_deref()) {
-        Ok(t) => t,
+        Ok(t) => Some(t),
         Err(reason) => {
-            note_fail(conn, id, &reason);
-            return Err(reason);
+            let path_missing = serde_json::from_str::<serde_json::Value>(&cam.config_json)
+                .ok()
+                .map(|cfg| !has_snapshot_path(&cfg))
+                .unwrap_or(false);
+            if !path_missing {
+                note_fail(conn, id, &reason);
+                return Err(reason);
+            }
+            None
         }
     };
 
     // 拉取按硬顶、落库按上限，两件事两个数（见 `SNAPSHOT_FETCH_MAX_BYTES` 那一段）。
-    let jpeg = match grab(&target, SNAPSHOT_FETCH_MAX_BYTES) {
+    let jpeg = match &target {
+        Some(t) => grab(t, SNAPSHOT_FETCH_MAX_BYTES),
+        None => rtsp_frame_for(code, &cam.config_json, cam.secret_json.as_deref()),
+    };
+    let jpeg = match jpeg {
         Ok(bytes) => bytes,
         Err(reason) => {
             note_fail(conn, id, &reason);
@@ -1856,15 +1949,18 @@ pub fn max_snapshot_bytes(conn: &Connection) -> usize {
 
 // ------------------------------------------------- 工作台实时画面（RTSP 拉流，不落库）
 
-/// 预览一行的台账读出的东西：一条**已校验**的端点 + 原始配置 JSON。
+/// 预览一行的台账原始材料：编码 + 配置 + 口令列。RTSP 端点由 `camera_stream::rtsp_target`
+/// 从这里现拼。
 ///
-/// 为什么两个都给：host / 端口 / 路径 / 口令 / 认证方式这五件事的裁决权在
-/// [`preview_target_from_config`]，RTSP 侧不能自己再拼一遍（拼出来就是第二条校验口径，
-/// 迟早一条通过一条不通过）；但 `rtspUrl` / `rtspPort` 这两个只有预览认的键，
-/// 又必须从配置里读，所以把 JSON 一起带回，让 `camera_stream` 只读这两个键。
+/// **这里刻意不再带一条已校验的 [`SnapshotTarget`]**：那等于要求「要看画面先配好 HTTP 抓图
+/// 路径」。TP-LINK 这类机没有 HTTP 抓图端点（ONVIF 的 GetSnapshotUri 直接回
+/// ActionNotSupported），于是 RTSP 明明拉得动，工作台与设备中心那一格却永远起不来。
+/// 两条通道共用的仍是同一批零件——host/端口走 [`split_host_port`]、凭证走
+/// [`credentials`]、路径字符走 [`checked_path`]，只是"必须有抓图路径"这条前置被摘掉了。
 pub(crate) struct LiveRow {
-    pub target: SnapshotTarget,
+    pub code: String,
     pub config_json: String,
+    pub secret_json: Option<String>,
 }
 
 /// 该不该去拉这一路的流，以及向哪儿拉。判据与抓拍、联机测试同源：Mock 档、已停用、
@@ -1893,7 +1989,7 @@ pub(crate) fn live_preview_row(conn: &Connection, code: &str) -> Result<LiveRow,
         )
         .optional()
         .map_err(|e| format!("读取摄像机配置失败：{e}"))?;
-    let Some((id, name, code, config_json, secret_json, is_mock, is_enabled)) = row else {
+    let Some((_id, name, code, config_json, secret_json, is_mock, is_enabled)) = row else {
         return Err(format!("台账里没有编码为「{code}」的摄像机（或它不是 camera 类型）"));
     };
     if is_mock == 1 {
@@ -1905,8 +2001,7 @@ pub(crate) fn live_preview_row(conn: &Connection, code: &str) -> Result<LiveRow,
     if is_local_camera(&config_json) {
         return Err(format!("摄像机「{name}」是本机 USB 摄像头，画面由工作台直接开流显示，不走这条取帧通道"));
     }
-    let target = preview_target_from_config(id, &code, &config_json, secret_json.as_deref())?;
-    Ok(LiveRow { target, config_json })
+    Ok(LiveRow { code, config_json, secret_json })
 }
 
 /// 预览端点＝抓拍端点，只把路径换成 `previewUrl`（海康的子码流）。没填就照旧用
@@ -2179,8 +2274,10 @@ pub fn detect_hikvision(raw_host: &str, port: Option<u16>, user: Option<&str>, p
         let snap_path = "/ISAPI/Streaming/channels/101/picture";
         let snap = detect_target(&host, p, snap_path, user, password.as_deref(), auth);
         let snap_header = build_auth_header(&snap, challenge.as_ref())?;
-        let (head_snap, _) = exchange(&snap, snap_header.as_deref(), DETECT_SNAP_MAX)
+        let snap_started = Instant::now();
+        let (head_snap, raw_snap) = exchange(&snap, snap_header.as_deref(), DETECT_SNAP_MAX)
             .map_err(|e| format!("{host}:{p} 抓图探测失败：{e}"))?;
+        let snap_ms = snap_started.elapsed().as_millis();
         if head_snap.status == 401 || head_snap.status == 403 {
             return Err(format!("{host}:{p} 抓图被拒（HTTP {}）：口令或该账号的预览权限不对", head_snap.status));
         }
@@ -2191,9 +2288,27 @@ pub fn detect_hikvision(raw_host: &str, port: Option<u16>, user: Option<&str>, p
             ));
         }
 
-        // RTSP：连得来的那个口；都连不上回退 554，并在结论里点一句"实时画面待联机测试确认"
+        // RTSP：连得来的那个口；都连不上回退 554。
         let rtsp_port = RTSP_PORT_CANDIDATES.into_iter().find(|rp| tcp_open(&host, *rp)).unwrap_or(RTSP_DEFAULT_PORT_HINT);
         let rtsp_reachable = RTSP_PORT_CANDIDATES.contains(&rtsp_port);
+        // 海康子码流的 RTSP 路径是固定命名约定（102），与下面落库的 `rtspUrl` 用同一个常量，别两处写飘。
+        let rtsp_path = "/Streaming/Channels/102";
+        // 像 ONVIF 那条一样，端口通了不等于码流拉得动：落库前对**将要存的那条地址**真发一次 DESCRIBE，
+        // 免得端口开着但通道号/口令不对，现场到工作台才发现实时画面黑屏。探不通不拦保存（抓拍这条已实测通，
+        // 属部分成功），但把结论如实写进 message，交现场判断要不要联机再试或手填。
+        let rtsp_verdict = if rtsp_reachable {
+            let target = crate::camera_stream::RtspTarget {
+                code: String::new(),
+                host: host.clone(),
+                port: rtsp_port,
+                path: rtsp_path.to_string(),
+                user: user.map(str::to_string),
+                password: password.clone(),
+            };
+            Some(crate::camera_stream::probe_rtsp_info(&target))
+        } else {
+            None
+        };
 
         let auth_name = match auth {
             AuthKind::Digest => "digest",
@@ -2205,7 +2320,7 @@ pub fn detect_hikvision(raw_host: &str, port: Option<u16>, user: Option<&str>, p
         config.insert("port".to_string(), p.to_string());
         config.insert("snapshotUrl".to_string(), snap_path.to_string());
         config.insert("previewUrl".to_string(), "/ISAPI/Streaming/channels/102/picture".to_string());
-        config.insert("rtspUrl".to_string(), "/Streaming/Channels/102".to_string());
+        config.insert("rtspUrl".to_string(), rtsp_path.to_string());
         config.insert("rtspPort".to_string(), rtsp_port.to_string());
         config.insert("auth".to_string(), auth_name.to_string());
         if let Some(u) = user {
@@ -2215,12 +2330,25 @@ pub fn detect_hikvision(raw_host: &str, port: Option<u16>, user: Option<&str>, p
             config.insert("password".to_string(), pwd.to_string());
         }
 
+        // 出图尺寸与耗时是**量出来的**：现场要看的不是"检测通过"这四个字，而是
+        // "这台机此刻真能回一张多大的图"。KB 走的是响应体本身，不是 Content-Length 声明值。
+        let snap_kb = http_body(&raw_snap, &head_snap).map(|b| b.len() / 1024).unwrap_or(0);
         let mut message = format!(
-            "海康{}：{host}:{p} 认证 {auth_name} · 抓拍 101 / 预览 102 · RTSP {rtsp_port}",
-            model.map(|m| format!(" · 型号 {m}")).unwrap_or_default()
+            "海康{model}：{host}:{p} 认证 {auth_name} · 抓拍 101 / 预览 102 · RTSP {rtsp_port} · 已实测出图 {snap_kb} KB / {snap_ms} ms",
+            model = model.map(|m| format!(" · 型号 {m}")).unwrap_or_default()
         );
         if !rtsp_reachable {
             message.push_str("（RTSP 端口未探到，实时画面需联机测试再确认）");
+        } else {
+            match rtsp_verdict {
+                Some((true, _, Some(codec))) => message.push_str(&format!(" · RTSP 已实测拉通（{}）", codec.name())),
+                Some((true, _, None)) => message.push_str(" · RTSP 已实测拉通"),
+                // 端口 TCP 通、DESCRIBE 却没拉通：多半是这条通道号不对或口令权限不够，写清原因交现场处理。
+                Some((false, why, _)) => {
+                    message.push_str(&format!("（RTSP 口 {rtsp_port} 通但码流没拉通：{why}，实时画面待联机测试确认）"));
+                }
+                None => message.push_str("（RTSP 未能实测，实时画面需联机测试再确认）"),
+            }
         }
         return Ok(CameraDetect { config, message });
     }
@@ -2264,6 +2392,75 @@ pub async fn camera_detect(
     }
     tauri::async_runtime::spawn_blocking(move || {
         detect_hikvision(&host, port, user.as_deref(), password.as_deref())
+    })
+    .await
+    .map_err(|e| format!("摄像机检测任务失败：{e}"))?
+}
+
+// ------------------------------------------------- 一键添加：不问协议，自动挑能用的那条
+//
+// 现场装机的人不知道什么是 ONVIF、什么是 ISAPI，也不知道端口/路径去哪儿看（04 §4.1 那张表
+// 是写给开发者的）。所以这里给前端**一个**入口：先按跨品牌的 ONVIF 问这台机自己"我的抓拍
+// 与拉流地址是什么"，问不通再退海康 ISAPI 私有探测。两条都不通才回一句带下一步动作的话。
+// 回值带着**探成功的那条驱动名**，界面据此落台账——现场自始至终不必选驱动。
+
+/// 一键探测的结果。`driver` 是要写进 `device_config.driver` 的那一档，
+/// 与前端 `DEVICE_SPEC.camera.drivers` 的取值逐字一致（`onvif` / `hikvision_isapi`）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoDetect {
+    pub driver: String,
+    pub config: std::collections::BTreeMap<String, String>,
+    pub message: String,
+}
+
+/// 先 ONVIF 后海康的探测本体。两条各自的失败原因都留着，合成一句"下一步该做什么"给人看
+/// ——只回最后一条错误的话，会把"ONVIF 没开"这种情况解释成设备坏了。
+pub fn detect_any(
+    raw_host: &str,
+    port: Option<u16>,
+    user: Option<&str>,
+    password: Option<&str>,
+    onvif_path: Option<&str>,
+) -> Result<AutoDetect, String> {
+    let onvif = crate::onvif::detect(raw_host, port, user, password, onvif_path);
+    if let Ok(got) = onvif {
+        return Ok(AutoDetect { driver: "onvif".to_string(), config: got.config, message: got.message });
+    }
+    let onvif_err = match onvif {
+        Err(e) => e.msg(),
+        Ok(_) => unreachable!("上面已经返回了"),
+    };
+    let hik = detect_hikvision(raw_host, port, user, password);
+    if let Ok(got) = hik {
+        return Ok(AutoDetect { driver: "hikvision_isapi".to_string(), config: got.config, message: got.message });
+    }
+    let hik_err = match hik {
+        Err(e) => e,
+        Ok(_) => unreachable!("上面已经返回了"),
+    };
+    // 两条都通不过时，**先说 ONVIF 那条**：它才是"这台机有没有开标准接口"的读数，
+    // 海康那条只对海康机型有意义。两句都带上，现场能分清是"没开 ONVIF 且不是海康"还是"口令错"。
+    Err(format!("这台机两种方式都没接通。ONVIF：{onvif_err}；海康 ISAPI：{hik_err}"))
+}
+
+/// 一键探测的 IPC 入口：界面只给 IP +（可选）用户与口令，不问协议。
+#[command]
+pub async fn camera_detect_auto(
+    host: String,
+    port: Option<u16>,
+    user: Option<String>,
+    password: Option<String>,
+    onvif_path: Option<String>,
+) -> Result<AutoDetect, String> {
+    let host = host.trim().to_string();
+    let user = user.filter(|s| !s.trim().is_empty());
+    let password = password.filter(|s| !s.is_empty());
+    if host.is_empty() {
+        return Err("先填摄像机的 IP 地址".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        detect_any(&host, port, user.as_deref(), password.as_deref(), onvif_path.as_deref())
     })
     .await
     .map_err(|e| format!("摄像机检测任务失败：{e}"))?

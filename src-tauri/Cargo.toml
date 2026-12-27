@@ -63,6 +63,9 @@ ticket-core = { path = "../crates/ticket-core" }
 routon-idr = "0.2"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 sha2 = "0.11.0"
+# 企业资金账户完整账号的落库加密（0056 `fund_account.account_no_enc`）：AES-256-GCM。
+# 只用它做加解密与随机 nonce/密钥，不引额外系统依赖；密钥文件在 AppDataDir。
+aes-gcm = "0.11.1"
 thiserror = "2.0.20"
 chrono = "0.4.45"
 strum = { version = "0.28.0", features = ["derive"] }
@@ -74,6 +77,11 @@ serialport = "4.10.1"
 # openh264 的默认 `source` 特性会把 Cisco 的 C 源码编进来（所以**构建机需要 C 编译器**；
 # 装了 nasm 会快很多，但不是必需），关掉它就连 `Decoder::new` 都不存在，因此按默认开。
 openh264 = "0.9.8"
+# H.265 / HEVC 主码流（如 TP-LINK 枪球联动的 /stream1 是 2880×1624 HEVC Main）用的纯 Rust 解码器：
+# 零 C/FFI、无额外 dll，运行时不多带 ffmpeg。默认 SIMD 内核按 CPU 运行期分派（AVX2 有则用），
+# 实测 720p30 单核约 175fps，缩到预览尺寸后够 15fps 实时。解码器全链路只允许 4:2:0，
+# 且由 camera_stream 设 max_luma_samples 上限，防止恶意 SPS 把磅房机器的内存吃满。
+rusty_h265 = "=1.0.0"
 # 纯 Rust 压 JPEG，负责把解出来的 RGB 变成 `<img>` 能直接吃的 dataURL。
 jpeg-encoder = "0.6.1"
 # 抓拍超上限时的**解码**端（04 §4.2 的压缩链路）：与上面 `jpeg-encoder` 配成一对——
@@ -96,8 +104,11 @@ quick-xml = "0.42.0"
 # DwmSetWindowAttribute。
 # `Win32_UI_Input_Ime` 给 ime.rs 用：扫码枪是一支键盘，窗口聚焦时要把输入法切回英文态，
 # 否则中文输入法会把票面码开头的字母当拼音合成、把版本位 `1` 当候选项序号键吞掉。
+# `Win32_NetworkManagement_IpHelper` + `Win32_Networking_WinSock` 给 onvif.rs 的网段兜底扫描用：
+# WS-Discovery 组播空手时，用 GetAdaptersAddresses 枚举本机各网卡的 /24，逐 IP 探 ONVIF/HTTP，
+# 覆盖「支持 ONVIF 但不响应发现协议」的机型（如部分 TP-LINK）。
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = ["Win32_Graphics_Printing", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_Xps", "Win32_Security", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_UI_Input_Ime"] }
+windows = { version = "0.61", features = ["Win32_Graphics_Printing", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_Xps", "Win32_Security", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_UI_Input_Ime", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 # 队列直打（queue_print）要在 GDI 上画出票面二维码：纯 Rust、只取模块矩阵自己涂方块，
 # 不引图像编解码。热敏侧不需要它（ESC/POS 打印机固件自带 QR 指令）。
 qrcode = { version = "0.14", default-features = false }

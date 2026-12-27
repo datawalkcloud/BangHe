@@ -32,6 +32,16 @@ fn actor(id: i64, role: &str) -> AuthProfile {
     AuthProfile { id, username: format!("u{id}"), display_name: format!("测试{id}"), role: role.into(), must_change_pwd: false }
 }
 
+/// 0056：银行转账必须能解析到可用付款账户；测试里按需插一个启用的银行资金账户。
+fn test_bank_account(conn: &Connection) -> Option<i64> {
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO fund_account (code, name, method_code, bank_account_type, bank_name, account_name, account_no_enc, account_tail, is_default, enabled, created_at, created_by)
+         VALUES ('ZJTEST', '测试基本户', 'bank', 'basic', '中国农业银行', '测试粮站', X'00', '6852', 1, 1, '2026-01-01T00:00:00.000+08:00', 1)",
+        [],
+    );
+    conn.query_row("SELECT id FROM fund_account WHERE code = 'ZJTEST'", [], |r| r.get(0)).ok()
+}
+
 /// user_account 外键要求真实行：站长=1（0002 种子），磅员/出纳另建。
 fn ensure_users(conn: &Connection) {
     for (u, role) in [("w2", "weigher"), ("cash", "cashier"), ("reg", "registrar")] {
@@ -165,7 +175,7 @@ fn settle_ticket(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
     let r = settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no,
             price_fen_per_ton: price,
             package_deduct_01kg: 0,
@@ -193,7 +203,7 @@ fn pay_org(conn: &Connection, org_id: i64, lines: &[(&str, i64)], total_fen: i64
     pay_org_batch(
         conn,
         &actor(4, "cashier"),
-        OrgPayInput { expected_account_tail: None,
+        OrgPayInput { payee_account_id: None, payer_account_id: if method == "bank" { test_bank_account(conn) } else { None }, expected_account_tail: None,
             confirm_terminated: false, org_party_id: org_id,
             lines: lines.iter().map(|(no, fen)| BatchPayLine { settle_no: no.to_string(), amount_fen: *fen }).collect(),
             method: method.into(),
@@ -423,7 +433,7 @@ fn mixed_batch_is_rejected_wholly_and_names_the_ticket() {
     let e = pay_org_batch(
         &conn,
         &actor(4, "cashier"),
-        OrgPayInput { expected_account_tail: None,
+        OrgPayInput { payee_account_id: None, payer_account_id: test_bank_account(&conn), expected_account_tail: None,
             confirm_terminated: false, org_party_id: a,
             lines: vec![BatchPayLine { settle_no: z.clone(), amount_fen: 300_000 }],
             method: "bank".into(),
@@ -489,8 +499,7 @@ fn self_sales_and_agency_are_counted_separately() {
     let e = pay_batch(
         &conn,
         &actor(4, "cashier"),
-        BatchPayInput {
-            lines: vec![BatchPayLine { settle_no: agency.clone(), amount_fen: 1 }],
+        BatchPayInput { payee_account_id: None, payer_account_id: None, lines: vec![BatchPayLine { settle_no: agency.clone(), amount_fen: 1 }],
             method: "cash".into(),
             trade_no: None,
             operator_id: None,
@@ -811,15 +820,13 @@ fn setup_review(choice:&str)->(Connection,i64,i64,i64,i64,String){
  (c,f,a,b,id,no)
 }
 fn rec(c:&Connection,no:&str,method:&str) -> Result<(),String>{
-  record_payment(c,&actor(3,"cashier"),RecordPaymentInput{ expected_account_tail: None,
+  record_payment(c,&actor(3,"cashier"),RecordPaymentInput { payee_account_id: None, payer_account_id: if method == "bank" { test_bank_account(c) } else { None }, expected_account_tail: None,
          confirm_terminated: false, settle_no:no.into(),amount_fen:100_000,method:method.into(),trade_no:Some("review1".into()),account:Some("6220003333".into()),remark:None,operator_id:None}).map(|_|())
 }
 
 use banghe_lib::settlements::{record_targeted_payment, PaymentTarget};
 
-fn payment_form(no: &str) -> RecordPaymentInput {
-    RecordPaymentInput {
-        settle_no: no.into(), amount_fen: 100_000, method: "bank".into(),
+fn payment_form(c: &Connection, no: &str) -> RecordPaymentInput { RecordPaymentInput { payee_account_id: None, payer_account_id: test_bank_account(c), settle_no: no.into(), amount_fen: 100_000, method: "bank".into(),
         trade_no: Some("form-transfer".into()), account: None, operator_id: None,
         confirm_terminated: false, expected_account_tail: Some("1111".into()), remark: None,
     }
@@ -831,13 +838,13 @@ fn targeted_payment_selects_recipient_once_and_rejects_stale_form() {
     let cashier = actor(3, "cashier");
     let tx = c.unchecked_transaction().unwrap();
     let target = PaymentTarget { reason: None, original_choice: "unset".into(), party_id: a, contract_id: Some(id) };
-    record_targeted_payment(&tx, &cashier, payment_form(&no), target).unwrap();
+    record_targeted_payment(&tx, &cashier, payment_form(&c, &no), target).unwrap();
     tx.commit().unwrap();
     let row = settle_row(&c, &no);
     assert_eq!((row.payee_choice.as_str(), row.payee_party_id, row.contract_id), ("org", Some(a), Some(id)));
     assert_eq!(pay_rows(&c, &no), vec![("bank".into(), 100_000, Some(a), Some("agency".into()))]);
     let stale = PaymentTarget { reason: None, original_choice: "unset".into(), party_id: f, contract_id: None };
-    let mut input = payment_form(&no);
+    let mut input = payment_form(&c, &no);
     input.trade_no = Some("different".into());
     input.expected_account_tail = None;
     assert!(record_targeted_payment(&c, &cashier, input, stale).is_err());
@@ -849,14 +856,14 @@ fn targeted_payment_rollback_keeps_ticket_unset_then_allows_self() {
     let (c, f, a, _, id, no) = setup_review("unset");
     let cashier = actor(3, "cashier");
     let target = || PaymentTarget { reason: None, original_choice: "unset".into(), party_id: a, contract_id: Some(id) };
-    let mut input = payment_form(&no);
+    let mut input = payment_form(&c, &no);
     input.trade_no = None;
     let tx = c.unchecked_transaction().unwrap();
     assert!(record_targeted_payment(&tx, &cashier, input, target()).is_err());
     tx.rollback().unwrap();
     assert_eq!(settle_row(&c, &no).payee_choice, "unset");
     assert!(pay_rows(&c, &no).is_empty());
-    let mut input = payment_form(&no);
+    let mut input = payment_form(&c, &no);
     input.expected_account_tail = None;
     let own = PaymentTarget { reason: None, original_choice: "unset".into(), party_id: f, contract_id: None };
     record_targeted_payment(&c, &cashier, input, own).unwrap();
@@ -871,10 +878,10 @@ fn targeted_payment_never_uses_agency_as_channel_or_replaces_contract() {
     c.execute("INSERT INTO payment_method_def(code,name,kind,through_party_id,created_at,created_by)
                VALUES ('old','旧代收','agency',?1,'2026-01-01',1)", [a]).unwrap();
     let target = |cid| PaymentTarget { reason: None, original_choice: "unset".into(), party_id: a, contract_id: Some(cid) };
-    let mut input = payment_form(&no);
+    let mut input = payment_form(&c, &no);
     input.method = "old".into();
     assert!(record_targeted_payment(&c, &cashier, input, target(id)).is_err());
-    assert!(record_targeted_payment(&c, &cashier, payment_form(&no), target(id + 1)).is_err());
+    assert!(record_targeted_payment(&c, &cashier, payment_form(&c, &no), target(id + 1)).is_err());
     assert_eq!(settle_row(&c, &no).payee_choice, "unset");
 }
 
@@ -884,8 +891,8 @@ fn targeted_payment_requires_review_after_termination_and_preserves_org() {
     terminate_contract(&c, &actor(1, "station_master"), ContractTerminateInput { id, reason: "测试".into() }).unwrap();
     let target = || PaymentTarget { reason: None, original_choice: "org".into(), party_id: a, contract_id: Some(id) };
     let cashier = actor(3, "cashier");
-    assert!(record_targeted_payment(&c, &cashier, payment_form(&no), target()).is_err());
-    let mut input = payment_form(&no);
+    assert!(record_targeted_payment(&c, &cashier, payment_form(&c, &no), target()).is_err());
+    let mut input = payment_form(&c, &no);
     input.confirm_terminated = true;
     record_targeted_payment(&c, &cashier, input, target()).unwrap();
     assert_eq!(pay_rows(&c, &no)[0].2, Some(a));
@@ -912,7 +919,7 @@ fn targeted_payment_requires_review_after_termination_and_preserves_org() {
 #[test]fn review_expired_confirmed_pays_original_org(){
  let(c,_,a,_,id,no)=setup_review("org");
  terminate_contract(&c,&actor(1,"station_master"),ContractTerminateInput{id,reason:"review".into()}).unwrap();
- pay_org_batch(&c,&actor(4,"cashier"),OrgPayInput{ expected_account_tail: None,confirm_terminated:true,org_party_id:a,lines:vec![BatchPayLine{settle_no:no.clone(),amount_fen:100_000}],method:"bank".into(),total_fen:100_000,trade_no:Some("SN-CONF".into()),operator_id:None,remark:None}).expect("复核确认后应能付完");
+ pay_org_batch(&c,&actor(4,"cashier"),OrgPayInput { payee_account_id: None, payer_account_id: test_bank_account(&c), expected_account_tail: None,confirm_terminated:true,org_party_id:a,lines:vec![BatchPayLine{settle_no:no.clone(),amount_fen:100_000}],method:"bank".into(),total_fen:100_000,trade_no:Some("SN-CONF".into()),operator_id:None,remark:None}).expect("复核确认后应能付完");
  assert_eq!(settle_row(&c,&no).payee_party_id,Some(a),"复核放行仍归原主体");
 }
 #[test]fn review_unset_mix(){
@@ -1060,7 +1067,7 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
 #[test]fn check_partial_unset(){
  let(c,f,a,_,_,_)=setup_review("org");
  let no=prepare_order(&c,f,300_000,true,Some("unset"));
- let r=settle(&c,&actor(3,"cashier"),SettleInput{ expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:true,paid_amount_fen:Some(100000),payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("unset".into())}).expect("结算应成功").expect("单应存在");
+ let r=settle(&c,&actor(3,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:true,paid_amount_fen:Some(100000),payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("unset".into())}).expect("结算应成功").expect("单应存在");
  let s=r.settlement;
  assert_eq!(s.payee_choice,"self","当场部分付款即锁定为本人");
  assert!(pay_org(&c,a,&[(&s.settle_no,100_000)],100_000,"bank","later").is_err(),"锁本人后不许再混付组织，实际：{:?}",pay_rows(&c,&s.settle_no));
@@ -1068,7 +1075,7 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
 #[test]fn check_weigher_org(){
   let(c,f,_,_,_,_)=setup_review("org");
   let no=prepare_order(&c,f,300_000,false,None);
-  let res=settle(&c,&actor(2,"weigher"),SettleInput{ expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
+  let res=settle(&c,&actor(2,"weigher"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
   assert!(res.is_err(),"磅员不得指定代发组织：{:?}",res.map(|r|r.map(|x|x.settlement.payee_choice)));
 }
 
@@ -1153,14 +1160,14 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
   let f=party(&c,"张三","341204199301272113","farmer",None);
   sign(&c,f,a,"2026-01-01",None).unwrap();
   let no=settle_ticket(&c,f,300_000,false,Some("org"));
-  let e=pay_org_batch(&c,&actor(4,"cashier"),OrgPayInput{ org_party_id:a, lines:vec![BatchPayLine{ settle_no:no.clone(), amount_fen:300_000 }], method:"bank".into(), total_fen:300_000, trade_no:Some("SN-T".into()), confirm_terminated:false, expected_account_tail:Some("ZZZZ".into()), operator_id:None, remark:None }).unwrap_err();
+  let e=pay_org_batch(&c,&actor(4,"cashier"),OrgPayInput { payee_account_id: None, payer_account_id: test_bank_account(&c), org_party_id:a, lines:vec![BatchPayLine{ settle_no:no.clone(), amount_fen:300_000 }], method:"bank".into(), total_fen:300_000, trade_no:Some("SN-T".into()), confirm_terminated:false, expected_account_tail:Some("ZZZZ".into()), operator_id:None, remark:None }).unwrap_err();
   assert!(e.contains("变更"),"账户尾号不符应退回：{e}");
 }
 
 // —— 小工具：走结算但只关心「会不会报错 / 报什么」，不复用 settle_ticket 的 expect ——
 fn settle_ticket_checked(c:&Connection, farmer:i64, choice:Option<&str>)->String{
   let no=prepare_order(c,farmer,300_000,false,choice);
-  match settle(c,&actor(4,"cashier"),SettleInput{ expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:choice.map(str::to_string) }) {
+  match settle(c,&actor(4,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:choice.map(str::to_string) }) {
     Ok(Some(r))=>r.settlement.settle_no,
     Ok(None)=>"__none__".into(),
     Err(e)=>e,
@@ -1168,7 +1175,7 @@ fn settle_ticket_checked(c:&Connection, farmer:i64, choice:Option<&str>)->String
 }
 fn settle_via_method(c:&Connection, farmer:i64, method:&str)->Option<String>{
   let no=prepare_order(c,farmer,300_000,false,None);
-  match settle(c,&actor(4,"cashier"),SettleInput{ expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:method.into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:None }) {
+  match settle(c,&actor(4,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:method.into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:None }) {
     Ok(_) => None,
     Err(e) => Some(e),
   }
@@ -1183,7 +1190,7 @@ fn unpaid_self_can_switch_to_signed_org_without_mandatory_reason() {
         original_choice: "self".into(), party_id: a, contract_id: Some(id), reason: reason.map(str::to_owned),
     };
     let tx = c.unchecked_transaction().unwrap();
-    record_targeted_payment(&tx, &cashier, payment_form(&no), target(None)).unwrap();
+    record_targeted_payment(&tx, &cashier, payment_form(&c, &no), target(None)).unwrap();
     tx.commit().unwrap();
     let row = settle_row(&c, &no);
     assert_eq!((row.payee_choice.as_str(), row.payee_party_id, row.contract_id), ("org", Some(a), Some(id)));
@@ -1197,7 +1204,7 @@ fn partially_paid_self_cannot_switch_even_with_reason() {
     let target = PaymentTarget {
         original_choice: "self".into(), party_id: a, contract_id: Some(id), reason: Some("测试改付".into()),
     };
-    assert!(record_targeted_payment(&c, &actor(3, "cashier"), payment_form(&no), target).is_err());
+    assert!(record_targeted_payment(&c, &actor(3, "cashier"), payment_form(&c, &no), target).is_err());
     assert_eq!(settle_row(&c, &no).payee_party_id, Some(f));
     assert_eq!(pay_rows(&c, &no).len(), 1);
 }

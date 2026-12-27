@@ -56,7 +56,9 @@ const PAYMENT_SELECT: &str = "SELECT pr.id, pr.pay_no, pr.settlement_id, s.settl
        COALESCE(s.party_id, o.party_id, 0), COALESCE(p.name, ''),
        pr.amount_fen, pr.method, pr.trade_no,
        COALESCE(pr.payee_name, s.payee_name, p.name, ''), pr.paid_at, pr.operator_id,
-       pr.voucher_no, pr.reversed, pr.remark, pr.batch_no, pr.payee_party_id, pr.payee_purpose
+       pr.voucher_no, pr.reversed, pr.remark, pr.batch_no, pr.payee_party_id, pr.payee_purpose,
+       pr.payer_account_id, pr.payer_account_name, pr.payer_bank_name, pr.payer_holder_name, pr.payer_account_tail,
+       pr.payee_account_id, pr.payee_bank_name, pr.payee_holder_name, pr.payee_account_tail
 FROM payment_record pr
 LEFT JOIN settlement s ON s.id = pr.settlement_id
 LEFT JOIN weigh_order o ON o.id = pr.order_id
@@ -84,6 +86,15 @@ fn map_payment_row(r: &Row<'_>) -> rusqlite::Result<PaymentRecord> {
         batch_no: r.get(17)?,
         payee_party_id: r.get(18)?,
         payee_purpose: r.get(19)?,
+        payer_account_id: r.get(20)?,
+        payer_account_name: r.get(21)?,
+        payer_bank_name: r.get(22)?,
+        payer_holder_name: r.get(23)?,
+        payer_account_tail: r.get(24)?,
+        payee_account_id: r.get(25)?,
+        payee_bank_name: r.get(26)?,
+        payee_holder_name: r.get(27)?,
+        payee_account_tail: r.get(28)?,
     })
 }
 

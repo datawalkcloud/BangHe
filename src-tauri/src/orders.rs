@@ -1813,6 +1813,12 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
             )
             .map_err(|e| format!("建档失败：{e}"))?;
             let id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO party_bank_account(party_id,bank_name,holder,tail,is_default)
+                 SELECT id,trim(coalesce(bank_name,'')),coalesce(nullif(trim(bank_account_name),''),name),
+                        substr(trim(CAST(bank_account_enc AS TEXT)),-4),1
+                 FROM party WHERE id=?1 AND length(trim(CAST(bank_account_enc AS TEXT)))>0", [id],
+            ).map_err(|e| format!("初始化收款账户失败：{e}"))?;
             // 户号 = P + id 补零。code 可空（自编），没有自编号时给系统号，保证检索与打印有抓手。
             conn.execute(
                 "UPDATE party SET code = 'P' || printf('%04d', ?1) WHERE id = ?1 AND code IS NULL",
@@ -3126,6 +3132,10 @@ pub struct SettleInput {
     /// 整笔退回让人重新确认，绝不静默把「看到的甲村」记成「当前的乙村」。缺省＝不校验。
     #[serde(default)]
     pub expected_org_party_id: Option<i64>,
+    /// 当场付款选用的我方资金账户 id（0056）。挂账（`pay_now = false`）不涉及资金账户，忽略。
+    #[serde(default)]
+    pub payer_account_id: Option<i64>,
+    pub payee_account_id: Option<i64>,
 }
 
 /// 付款方式值域校验：跟着注册表 `payment_method_def` 走（不再是硬编码枚举）。
@@ -3359,6 +3369,16 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
             Some(v) => v,
         }
     };
+    // 当场付款必须能解析到我方付款账户（0056）：银行转账无可用账户/账户停用/方式不匹配都在这拦，
+    // 且发生在任何 UPDATE 之前，不会留下写了一半的结算单。
+    let payer = if paid > 0 {
+        crate::fund_accounts::resolve_payer(conn, &input.payment_method, input.payer_account_id)?
+    } else {
+        None
+    };
+    let recipient = if paid > 0 {
+        crate::party_banks::resolve(conn, Some(party_id), &input.payment_method, input.payee_account_id)?
+    } else { None };
     // 三档口径与 `settlements::record_payment` 完全一致：没勾当场＝unpaid，勾了没付够＝partial，付够＝paid。
     // 应付归零（扣款把货款抵满）一律视为已付清：没钱可欠，既不该挂账、也不该留在挂账台账里显示「欠 0.00」。
     // 部分付款时磅单 `paid_at` 仍留 NULL——那一列记的是"钱付清的时刻"，没付清就不许落时间。
@@ -3482,9 +3502,23 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
         let payee_purpose: &'static str = if plan.choice == "org" { "agency" } else { "self" };
         let payee_pid: Option<i64> = if plan.choice == "org" { plan.payee_party_id } else { Some(party_id) };
         conn.execute(
-            "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, payee_name, paid_at, operator_id, reversed, remark, created_at, created_by, payee_party_id, payee_purpose)
-             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?6, ?7, ?9, ?10)",
-            params![pay_no, settlement_id, paid, input.payment_method, party_name, now, actor.id, pay_remark, payee_pid, payee_purpose],
+            "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, payee_name, paid_at, operator_id, reversed, remark, created_at, created_by, payee_party_id, payee_purpose,
+                payer_account_id, payer_account_name, payer_bank_name, payer_holder_name, payer_account_tail,
+                payee_account_id, payee_bank_name, payee_holder_name, payee_account_tail, account_enc)
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?6, ?7, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![
+                pay_no, settlement_id, paid, input.payment_method, party_name, now, actor.id, pay_remark, payee_pid, payee_purpose,
+                payer.as_ref().map(|p| p.id),
+                payer.as_ref().map(|p| p.name.as_str()),
+                payer.as_ref().and_then(|p| p.bank_name.as_deref()),
+                payer.as_ref().and_then(|p| p.holder_name.as_deref()),
+                payer.as_ref().and_then(|p| p.account_tail.as_deref()),
+                recipient.as_ref().map(|s| s.account.id),
+                recipient.as_ref().map(|s| &s.account.bank_name),
+                recipient.as_ref().map(|s| &s.account.holder),
+                recipient.as_ref().map(|s| &s.account.tail),
+                recipient.as_ref().map(|s| &s.encrypted),
+            ],
         )
         .map_err(|e| format!("付款流水写入失败：{e}"))?;
         audit(
@@ -3759,9 +3793,19 @@ pub async fn party_get(app: AppHandle, id: i64) -> Result<Option<PartyDetail>, S
     read_only(&app, move |conn| get_party(conn, id), "档案读取").await
 }
 
+#[derive(Deserialize)]
+pub struct PartySaveRequest {
+    #[serde(flatten)]
+    party: PartySaveInput,
+    bank_edit: Option<crate::party_banks::BankEdit>,
+}
+
 #[tauri::command]
-pub async fn party_save(app: AppHandle, input: PartySaveInput) -> Result<Party, String> {
-    write_tx(&app, move |conn, actor| save_party(conn, actor, input), FLOOR_ROLES, "维护售粮人档案").await
+pub async fn party_save(app: AppHandle, input: PartySaveRequest) -> Result<Party, String> {
+    write_tx(&app, move |conn, actor| match input.bank_edit {
+        Some(edit) => crate::party_banks::save_with_banks(conn, actor, input.party, edit),
+        None => save_party(conn, actor, input.party),
+    }, FLOOR_ROLES, "维护售粮人档案").await
 }
 
 /// 读卡核对通过→升级「已核验」。与建档同岗（磅房现场三件套）：核对本来就是登记员/磅员

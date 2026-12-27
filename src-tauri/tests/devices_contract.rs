@@ -25,9 +25,10 @@ use rusqlite::{params, Connection};
 use banghe_lib::auth::AuthProfile;
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::devices::{
-    create_device, list_devices, probe_plan, report_device_probe, scale_verdict_from_probe, scale_verdict_from_stream,
-    set_current_scale, set_device_enabled, set_device_mock, update_device, update_device_config,
-    CreateDeviceInput, DeviceConfig, ProbePlan, ProbeResult, PrintVerify, UpdateDeviceConfigInput, UpdateDeviceInput,
+    create_device, delete_device, list_devices, probe_plan, report_device_probe, scale_verdict_from_probe,
+    scale_verdict_from_stream, set_current_scale, set_device_enabled, set_device_mock, update_device,
+    update_device_config, CreateDeviceInput, DeviceConfig, ProbePlan, ProbeResult, PrintVerify, UpdateDeviceConfigInput,
+    UpdateDeviceInput,
 };
 
 fn db() -> Connection {
@@ -207,11 +208,11 @@ fn probe_plan_refuses_to_open_a_port_for_mock_or_disabled_scale() {
     }
 }
 
-/// 摄像机的本机通道就是那条抓图 HTTP：配全了地址的必须派发到 `Camera`，
-/// 且 `target` 要原样带上 host/port/path/口令与认证方式——自检抓不到图却报绿标，
+/// 摄像机的本机通道是**两条**：过磅抓图的 HTTP 与工作台画面的 RTSP。配全了地址的必须派发到
+/// `Camera`，且 `snapshot` 要原样带上 host/port/path/口令与认证方式——自检抓不到图却报绿标，
 /// 比"未接入探测通道"更坏（02 §M9：配置必须验过才存）。
 #[test]
-fn probe_plan_routes_a_network_camera_to_the_snapshot_channel() {
+fn probe_plan_routes_a_network_camera_to_both_channels() {
     use banghe_lib::camera::AuthKind;
 
     let conn = db();
@@ -225,16 +226,24 @@ fn probe_plan_routes_a_network_camera_to_the_snapshot_channel() {
     conn.execute("UPDATE device_config SET secret_json = ?1 WHERE code = 'cam_hik'", params![r#"{"password":"p@ss-word"}"#]).unwrap();
 
     let plan = probe_plan(&conn, "cam_hik").unwrap();
-    let ProbePlan::Camera { target, max_bytes } = plan else {
-        panic!("配全了地址的网络摄像机该走抓图通道，不该落到「未接入探测」：{plan:?}")
+    let ProbePlan::Camera { snapshot, snapshot_note, stream, stream_note, max_bytes } = plan else {
+        panic!("配全了地址的网络摄像机该走两条通道，不该落到「未接入探测」：{plan:?}")
     };
+    let target = snapshot.expect("配了抓图路径就该有抓图端点");
     assert_eq!(target.host, "192.168.10.199");
     assert_eq!(target.port, 80);
     assert_eq!(target.path, "/ISAPI/Streaming/channels/101/picture");
     assert_eq!(target.user.as_deref(), Some("admin"));
     assert_eq!(target.password.as_deref(), Some("p@ss-word"), "口令得从 secret_json 取回来，否则 Digest 永远算不对");
     assert_eq!(target.auth, AuthKind::Digest);
+    assert_eq!(snapshot_note, None, "建得起来就不该有拒绝文案");
     assert!((64 * 1024..=32 * 1024 * 1024).contains(&max_bytes), "帧大小上限该在合理量级：{max_bytes}");
+
+    // 海康的 RTSP 地址零配置从抓图路径的通道号推出来
+    let rtsp = stream.expect("海康没填 rtspUrl 也要推出拉流地址，否则实时画面永远起不来");
+    assert_eq!((rtsp.host.as_str(), rtsp.port, rtsp.path.as_str()), ("192.168.10.199", 554, "/Streaming/Channels/101"));
+    assert_eq!(rtsp.password.as_deref(), Some("p@ss-word"));
+    assert_eq!(stream_note, None);
 
     // Mock / 停用 / 本机 USB / 少填地址：一律不许去开 HTTP
     insert_device(&conn, "cam_mock", "camera", "mock", r#"{"host":"10.0.0.9","path":"/snap"}"#);
@@ -250,6 +259,36 @@ fn probe_plan_routes_a_network_camera_to_the_snapshot_channel() {
         assert!(message.contains(expect), "{code} 的拒绝原因要说清「{expect}」：{message}");
         assert!(!message.contains("p@ss-word"), "拒绝文案里不许带出口令：{message}");
     }
+}
+
+/// TP-LINK 那台现场机：ONVIF 通、RTSP 通，但设备根本没有 HTTP 抓图端点。
+/// 旧写法在这里直接 `NotWired`（"未配置抓图路径"）并把整机判死，实时画面跟着一起关灯。
+/// 现在必须照常派发，抓图那条只留一句说明。
+#[test]
+fn probe_plan_keeps_a_snapshot_less_camera_on_the_rtsp_channel() {
+    let conn = db();
+    insert_device(
+        &conn,
+        "cam_tplink",
+        "camera",
+        "onvif",
+        r#"{"host":"192.168.1.60","port":80,"auth":"digest","user":"admin","rtspUrl":"/stream2","rtspPort":554}"#,
+    );
+    conn.execute("UPDATE device_config SET secret_json = ?1 WHERE code = 'cam_tplink'", params![r#"{"password":"p@ss-word"}"#]).unwrap();
+
+    let plan = probe_plan(&conn, "cam_tplink").unwrap();
+    let ProbePlan::Camera { snapshot, snapshot_note, stream, stream_note, .. } = plan else {
+        panic!("只有 RTSP 的相机不能被判成「未接入探测通道」：{plan:?}")
+    };
+    assert!(snapshot.is_none());
+    assert!(
+        snapshot_note.as_deref().is_some_and(|s| s.contains("未配置抓图路径")),
+        "抓图那条要给出台账原话，现场才知道这个框是空的：{snapshot_note:?}"
+    );
+    let rtsp = stream.expect("rtspUrl 填了就必须有拉流端点");
+    assert_eq!((rtsp.host.as_str(), rtsp.port, rtsp.path.as_str()), ("192.168.1.60", 554, "/stream2"));
+    assert_eq!(stream_note, None);
+    assert!(!snapshot_note.unwrap().contains("p@ss-word"), "说明文案里不许带出口令");
 }
 
 /// 地磅的"绿灯判据"：读数流正在收数（`LiveStatus::connected`）才算在线，
@@ -585,6 +624,112 @@ fn camera_password_stays_real_in_config_and_masked_in_audit() {
     assert_eq!(device(&conn, "cam1").config.get("password").unwrap().as_str().unwrap(), "third-pass");
 }
 
+/// 现场把本机 USB 摄像头改成 ONVIF 网络机：保存走合并语义，旧 `transport=local` /
+/// `deviceName` / `deviceId` 会被带回，而本机判定只认 `transport=local`——结果驱动是网络机、
+/// 实时画面却还是旧 USB 摄像头。切驱动必须清掉对侧键，存量混合配置也要按网络机处理。
+#[test]
+fn switching_from_local_uvc_to_onvif_drops_local_identity_keys() {
+    let conn = db();
+    let a = master(&conn);
+    insert_device(
+        &conn,
+        "cam2",
+        "camera",
+        "local_uvc",
+        r#"{"transport":"local","deviceName":"c922 Pro Stream Webcam","deviceId":"\\\\?\\usb#vid_046d&pid_085c","captureOnWeigh":true}"#,
+    );
+    assert!(banghe_lib::camera::is_local_camera(&raw(&conn, "cam2", "config_json")));
+
+    let mut cfg = std::collections::HashMap::new();
+    cfg.insert("host".to_string(), serde_json::json!("192.168.1.60"));
+    cfg.insert("rtspPort".to_string(), serde_json::json!("554"));
+    cfg.insert("user".to_string(), serde_json::json!("admin"));
+    cfg.insert("password".to_string(), serde_json::json!("qwer1234"));
+    let saved = update_device(
+        &conn,
+        &a,
+        UpdateDeviceInput {
+            code: "cam2".into(),
+            name: "枪球联动".into(),
+            kind: "camera".into(),
+            driver: "onvif".into(),
+            config: cfg,
+            is_default: false,
+            operator_id: Some(999),
+        },
+    )
+    .expect("改驱动要存得动");
+
+    for key in ["transport", "deviceName", "deviceId"] {
+        assert!(!saved.config.contains_key(key), "旧本机键残留：{key} → {:?}", saved.config);
+    }
+    assert_eq!(saved.config.get("host").unwrap().as_str().unwrap(), "192.168.1.60");
+    assert_eq!(saved.config.get("captureOnWeigh").unwrap().as_bool().unwrap(), true);
+    assert!(!banghe_lib::camera::is_local_camera(&raw(&conn, "cam2", "config_json")));
+
+    // 存量混合配置（台账已改成网络机、但库里还留着 transport=local）也不能再走 USB 通道
+    let legacy = r#"{"transport":"local","deviceName":"c922","host":"192.168.1.60","rtspPort":"554"}"#;
+    assert!(!banghe_lib::camera::is_local_camera(legacy));
+}
+
+/// 打印机在「ESC/POS 直连」与「Windows 打印队列」之间切换时同样有对侧寻址键残留：
+/// 统一按 kind + driver 清，而不是给相机另写一份特例。
+#[test]
+fn switching_printer_driver_drops_opposite_addressing_keys() {
+    let conn = db();
+    let a = master(&conn);
+    insert_device(
+        &conn,
+        "prn1",
+        "printer",
+        "escpos_usbprint",
+        r#"{"paper":"thermal80","cols":48,"vid":"0x0483","pid":"0x0001","transport":"usbprint.sys"}"#,
+    );
+
+    let mut cfg = std::collections::HashMap::new();
+    cfg.insert("rawQueue".to_string(), serde_json::json!("HP LaserJet M403d"));
+    let saved = update_device(
+        &conn,
+        &a,
+        UpdateDeviceInput {
+            code: "prn1".into(),
+            name: "激光打印机".into(),
+            kind: "printer".into(),
+            driver: "preview".into(),
+            config: cfg,
+            is_default: false,
+            operator_id: Some(999),
+        },
+    )
+    .expect("直连切队列要存得动");
+    for key in ["vid", "pid", "transport"] {
+        assert!(!saved.config.contains_key(key), "旧直连键残留：{key} → {:?}", saved.config);
+    }
+    assert_eq!(saved.config.get("rawQueue").unwrap().as_str().unwrap(), "HP LaserJet M403d");
+    assert_eq!(saved.config.get("paper").unwrap().as_str().unwrap(), "thermal80");
+
+    let mut cfg2 = std::collections::HashMap::new();
+    cfg2.insert("vid".to_string(), serde_json::json!("0x0483"));
+    cfg2.insert("pid".to_string(), serde_json::json!("0x0001"));
+    cfg2.insert("transport".to_string(), serde_json::json!("usbprint.sys"));
+    let back = update_device(
+        &conn,
+        &a,
+        UpdateDeviceInput {
+            code: "prn1".into(),
+            name: "小票机".into(),
+            kind: "printer".into(),
+            driver: "escpos_usbprint".into(),
+            config: cfg2,
+            is_default: false,
+            operator_id: Some(999),
+        },
+    )
+    .expect("队列切直连要存得动");
+    assert!(!back.config.contains_key("rawQueue"), "旧队列键残留：{:?}", back.config);
+    assert_eq!(back.config.get("vid").unwrap().as_str().unwrap(), "0x0483");
+}
+
 // ------------------------------------------------- 工作台切换当前磅（多磅现场）
 
 /// 现场两台地磅：车开上哪台就在哪台称。工作台那个切换改的是 `device_config.is_default`
@@ -653,4 +798,93 @@ fn scale_select_rejects_non_scale_disabled_and_mock_without_touching_the_ledger(
     assert_eq!(device(&conn, "scale1").is_default, 1, "被拒之后当前磅不许动");
     assert_eq!(device(&conn, "scale2").is_default, 0);
     assert_eq!(device(&conn, "prn1").is_default, 0, "被拒的跨类切换不许留下任何改动");
+}
+
+// ------------------------------------------------- 删除设备（错录清理）
+
+#[test]
+fn delete_device_removes_unreferenced_and_keeps_audit() {
+    let conn = db();
+    let a = master(&conn);
+    insert_device(&conn, "cam_a", "camera", "onvif", r#"{"host":"192.168.1.60"}"#);
+    insert_device(&conn, "cam_b", "camera", "onvif", r#"{"host":"192.168.1.61"}"#);
+
+    let left = delete_device(&conn, &a, "cam_a").expect("无业务历史的设备应能删");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].code, "cam_b");
+    assert!(
+        conn.query_row("SELECT COUNT(*) FROM device_config WHERE code = 'cam_a'", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+            == 0
+    );
+    assert!(audit_reason(&conn, "device.delete", "cam_a").contains("置空 0 条、抓拍附件出处置空 0 条"));
+    assert!(delete_device(&conn, &a, "cam_a").is_err(), "删不存在的编码应报错");
+}
+
+#[test]
+fn delete_device_nulls_references_but_keeps_records_and_photos() {
+    let conn = db();
+    let a = master(&conn);
+    let scale_id = insert_device(&conn, "scale_used", "scale", "yaohua_xk3190", r#"{"port":"COM3"}"#);
+    let cam_id = insert_device(&conn, "cam_used", "camera", "onvif", r#"{"host":"192.168.1.60"}"#);
+
+    conn.execute(
+        "INSERT INTO party (name, party_type, created_at, created_by) VALUES ('测试农户', 'farmer', '2026-01-01T00:00:00.000+08:00', 1)",
+        [],
+    )
+    .unwrap();
+    let party = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO weigh_order (order_no, station_id, business_date, status, party_id, variety_id,
+                                  weight_source, registered_by, registered_at, created_at, created_by)
+         VALUES ('BD0120261225000001', 1, '2026-12-25', 'gross_weighed', ?1, 1, 'scale', 1,
+                 '2026-12-25T09:00:00.000+08:00', '2026-12-25T09:00:00.000+08:00', 1)",
+        params![party],
+    )
+    .unwrap();
+    let order_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO weigh_record (order_id, seq, weigh_type, weight_01kg, aligned_weight_01kg,
+                                   source, device_id, captured_at, operator_id)
+         VALUES (?1, 1, 'gross', 300000, 300000, 'scale', ?2, '2026-12-25T09:00:00.000+08:00', 1)",
+        params![order_id, scale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO attachment (biz_type, biz_id, order_id, file_path, file_size, sha256, captured_at,
+                                 source_device_id, created_at, created_by)
+         VALUES ('scale_capture', ?1, ?1, 'x.jpg', 1, 'sha-del-1', '2026-12-25T09:00:00.000+08:00',
+                 ?2, '2026-12-25T09:00:00.000+08:00', 1)",
+        params![order_id, cam_id],
+    )
+    .unwrap();
+
+    let left = delete_device(&conn, &a, "scale_used").expect("被磅单引用的地磅也应能删");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].code, "cam_used");
+    // 称重记录原样保留，只是出处置空
+    let (rec, dev_null): (i64, Option<i64>) = conn
+        .query_row("SELECT COUNT(*), MAX(device_id) FROM weigh_record WHERE order_id = ?1", params![order_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(rec, 1, "称重读数不许丢");
+    assert_eq!(dev_null, None, "设备出处置 NULL");
+
+    // 删相机：附件（照片行）原样保留，出处置空
+    let _ = delete_device(&conn, &a, "cam_used").expect("被抓拍引用的相机也应能删");
+    let (att, src_null, path): (i64, Option<i64>, String) = conn
+        .query_row(
+            "SELECT COUNT(*), MAX(source_device_id), MIN(file_path) FROM attachment WHERE order_id = ?1",
+            params![order_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(att, 1, "照片行不许丢");
+    assert_eq!(src_null, None, "照片设备出处置 NULL");
+    assert_eq!(path, "x.jpg", "照片文件路径原样保留");
+
+    let reason = audit_reason(&conn, "device.delete", "cam_used");
+    assert!(reason.contains("置空 0 条、抓拍附件出处置空 1 条"), "{reason}");
+    assert!(reason.contains("原样保留"), "{reason}");
 }

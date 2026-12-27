@@ -186,7 +186,7 @@ fn real_data_a_from_datawalk_echo_is_lossless() {
     let report = station_sync::import_station_json(&b, &from_datawalk).expect("回带包导入 B 失败");
     assert!(report.fk_problems.is_empty(), "外键悬挂：{:?}", report.fk_problems);
 
-    assert_eq!(station_sync::SNAPSHOT_TABLES.len(), 37, "快照表数应为 37");
+    assert_eq!(station_sync::SNAPSHOT_TABLES.len(), 38, "快照表数应为 38");
     let diffs = station_sync::diff_databases(&a, &b);
     assert!(diffs.is_empty(), "数从回带后 A≠B，差异 {} 条：\n{}", diffs.len(), diffs.join("\n"));
     assert!(report.total > 0, "真实库未导入任何行");

@@ -1,5 +1,5 @@
 //! 全流程闭环测试报告：磅禾(A) → v2 导出 → 数从权威快照 passthrough（逐字节回带，.NET 真库已证）→
-//! 空磅禾导入 → 磅禾(B)。对**全部 37 张表**逐行逐列比对，产出 markdown 报告并说明每处不一致的原因。
+//! 空磅禾导入 → 磅禾(B)。对**全部 38 张表**逐行逐列比对，产出 markdown 报告并说明每处不一致的原因。
 //!
 //! 跑：`cargo test --test closed_loop_report -- --nocapture`
 
@@ -11,10 +11,10 @@ fn db() -> Connection {
     in_memory_migrated("0.1.0", MIGRATIONS).expect("内存库应能跑完全部迁移脚本")
 }
 
-/// 磅禾全部 37 张表（来自 schema_snapshot.sql）。
+/// 磅禾全部 38 张表（来自 schema_snapshot.sql）。
 const ALL_TABLES: &[&str] = &[
     "app_meta", "app_setting", "attachment", "audit_log", "bank", "card", "custom_field", "custom_field_value",
-    "device_config", "disbursement_org", "grain_variety", "outbound_order", "party", "party_contact",
+    "device_config", "disbursement_org", "fund_account", "grain_variety", "outbound_order", "party", "party_contact",
     "party_disbursement_contract", "payment_method_def", "payment_record", "price_list", "print_log",
     "qc_indicator", "qc_report", "quick_option", "role_permission", "schema_migration", "seq_counter",
     "settlement", "settlement_order", "station", "stock_movement", "storage_slot", "user_account",
@@ -120,7 +120,7 @@ fn closed_loop_full_report() {
     assert_eq!(a_total, b_total, "全表总行数不等");
     assert_eq!(a_biz, b_biz, "快照表总行数不等");
 
-    // 全部 37 张表必须逐值无损——框架表不再是「预期差异」。
+    // 全部 38 张表必须逐值无损——框架表不再是「预期差异」。
     assert_eq!(sync_bad, 0, "闭环存在有损差异，见报告");
     assert!(report.fk_problems.is_empty(), "外键悬挂：{:?}", report.fk_problems);
 }

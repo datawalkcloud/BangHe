@@ -237,7 +237,7 @@ fn settle_now(conn: &Connection, no: &str, price: i64, pay_now: bool) -> banghe_
     settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no.into(),
             price_fen_per_ton: price,
             package_deduct_01kg: 0,
@@ -800,7 +800,7 @@ fn settle_math_and_money_trail() {
     let r = settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no.clone(),
             price_fen_per_ton: 240000,
             package_deduct_01kg: 4000,
@@ -837,7 +837,7 @@ fn settle_math_and_money_trail() {
     let e = settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no.clone(), price_fen_per_ton: 240000, package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0,
             other_deduct_01kg: 0, deduction_fee_fen: 0, pay_now: true, payment_method: "cash".into(), paid_amount_fen: None, settler_id: None,
             price_list_id: Some(latest_price(&conn)), price_override_reason: None, party_signed: None,
@@ -853,7 +853,7 @@ fn settle_math_and_money_trail() {
     let no2 = create(&conn, party, xm);
     capture_gross(&conn, &no2, 200000);
     capture_tare(&conn, &no2, 100000, None);
-    let settle_no2 = |reason: Option<&str>| SettleInput { expected_org_party_id: None,
+    let settle_no2 = |reason: Option<&str>| SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
         order_no: no2.clone(), price_fen_per_ton: 250000, package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0,
         other_deduct_01kg: 0, deduction_fee_fen: 0, pay_now: true, payment_method: "cash".into(), paid_amount_fen: None, settler_id: None,
         price_list_id: None, price_override_reason: reason.map(str::to_string), party_signed: None,
@@ -872,7 +872,7 @@ fn settle_math_and_money_trail() {
     let r2 = settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no3.clone(), price_fen_per_ton: 250000, package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0,
             other_deduct_01kg: 0, deduction_fee_fen: 0, pay_now: true, payment_method: "wechat".into(), paid_amount_fen: None, settler_id: None,
             price_list_id: None, price_override_reason: Some("当日市场价上浮，站长口头确认".into()), party_signed: Some(true),
@@ -1494,7 +1494,7 @@ fn settlement_of_links_order_and_voiding_a_settled_order_revokes_it() {
     let e = record_payment(
         &conn,
         &actor(4, "cashier"),
-        RecordPaymentInput { expected_account_tail: None,
+        RecordPaymentInput { payee_account_id: None, payer_account_id: None, expected_account_tail: None,
         confirm_terminated: false, settle_no: s.settle_no.clone(), amount_fen: 100, method: "cash".into(), trade_no: None, account: None, remark: None, operator_id: None },
     )
     .unwrap_err();
@@ -1590,7 +1590,7 @@ fn settle_full(
     no: &str,
     f: impl FnOnce(&mut SettleInput),
 ) -> Result<Option<banghe_lib::orders::SettleResult>, String> {
-    let mut input = SettleInput { expected_org_party_id: None,
+    let mut input = SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
         order_no: no.into(),
         price_fen_per_ton: 240000,
         package_deduct_01kg: 0,
@@ -1795,7 +1795,7 @@ fn settle_part_pay_lands_on_credit_and_finishes_with_record_payment() {
     banghe_lib::settlements::record_payment(
         &conn,
         &actor(4, "cashier"),
-        banghe_lib::settlements::RecordPaymentInput { expected_account_tail: None,
+        banghe_lib::settlements::RecordPaymentInput { payee_account_id: None, payer_account_id: None, expected_account_tail: None,
         confirm_terminated: false, settle_no: r2.settlement.settle_no.clone(),
             amount_fen: 2_300_000,
             method: "cash".into(),

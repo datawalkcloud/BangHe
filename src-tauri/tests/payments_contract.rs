@@ -38,6 +38,16 @@ fn actor(id: i64, role: &str) -> AuthProfile {
     AuthProfile { id, username: format!("u{id}"), display_name: format!("测试{id}"), role: role.into(), must_change_pwd: false }
 }
 
+/// 0056：银行转账必须能解析到可用付款账户；测试里按需插一个启用的银行资金账户。
+fn test_bank_account(conn: &Connection) -> Option<i64> {
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO fund_account (code, name, method_code, bank_account_type, bank_name, account_name, account_no_enc, account_tail, is_default, enabled, created_at, created_by)
+         VALUES ('ZJTEST', '测试基本户', 'bank', 'basic', '中国农业银行', '测试粮站', X'00', '6852', 1, 1, '2026-01-01T00:00:00.000+08:00', 1)",
+        [],
+    );
+    conn.query_row("SELECT id FROM fund_account WHERE code = 'ZJTEST'", [], |r| r.get(0)).ok()
+}
+
 /// 迁移种子里唯一的可用账号（id=1）；operator_id / created_by 的外键都指向它
 fn admin() -> AuthProfile {
     actor(1, "cashier")
@@ -150,7 +160,7 @@ fn settle_order(conn: &Connection, order_no: &str, pay_now: bool) -> (i64, Strin
     let r = settle(
         conn,
         &admin(),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: order_no.into(),
             price_fen_per_ton: 240000,
             package_deduct_01kg: 0,
@@ -211,7 +221,7 @@ fn list_reads_back_what_the_write_paths_produced() {
     record_payment(
         &conn,
         &admin(),
-        RecordPaymentInput { expected_account_tail: None,
+        RecordPaymentInput { payee_account_id: None, payer_account_id: test_bank_account(&conn), expected_account_tail: None,
         confirm_terminated: false, settle_no: no_b.clone(), amount_fen: 400_000, method: "bank".into(), trade_no: Some("BIO-9".into()), account: None, remark: None, operator_id: None },
     )
     .unwrap()
@@ -250,10 +260,19 @@ fn list_reads_back_what_the_write_paths_produced() {
     let mut want = vec![
         "id", "pay_no", "settlement_id", "settle_no", "order_id", "order_no", "party_id", "party_name", "amount_fen", "method", "trade_no", "payee_name",
         "paid_at", "operator_id", "voucher_no", "reversed", "remark", "batch_no", "payee_party_id", "payee_purpose",
+        "payer_account_id", "payer_account_name", "payer_bank_name", "payer_holder_name", "payer_account_tail",
+        "payee_account_id", "payee_bank_name", "payee_holder_name", "payee_account_tail",
     ];
     want.sort();
     assert_eq!(keys, want, "字段名与 src/mock/types.ts 的 PaymentRecord 逐字一致");
-    assert!(!keys.iter().any(|k| k.contains("account")), "银行账号密文不得经这条读路径出门");
+    assert!(
+        !keys.iter().any(|k| matches!(k.as_str(), "account_enc" | "account_no" | "account_no_enc")),
+        "银行账号密文不得经这条读路径出门"
+    );
+    // 0056：银行转账走后端解析出的账户快照（测试助手插的「测试基本户 / 尾号 6852」）
+    assert_eq!(rows[1].payer_account_name.as_deref(), Some("测试基本户"));
+    assert_eq!(rows[1].payer_account_tail.as_deref(), Some("6852"));
+    assert!(rows[1].payer_account_id.is_some());
 }
 
 #[test]

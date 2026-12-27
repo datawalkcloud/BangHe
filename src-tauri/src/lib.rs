@@ -13,6 +13,8 @@ pub mod dashboard;
 pub mod db;
 pub mod devices;
 pub mod disbursement;
+pub mod fund_accounts;
+pub mod party_banks;
 pub mod domain;
 pub mod ime;
 pub mod ledger;
@@ -21,6 +23,7 @@ pub mod order_import;
 pub mod order_delete;
 pub mod orders;
 pub mod outbound;
+pub mod onvif;
 pub mod payments;
 pub mod prefs;
 pub mod qc;
@@ -163,6 +166,9 @@ pub fn run() {
             queue_print::print_receipt_queue,
             camera::camera_list_local,
             camera::camera_detect,
+            camera::camera_detect_auto,
+            onvif::camera_detect_onvif,
+            onvif::camera_onvif_discover,
             camera_stream::camera_stream_start,
             camera_stream::camera_stream_stop,
             camera_stream::camera_stream_status,
@@ -267,6 +273,15 @@ pub fn run() {
             payment_methods::payment_method_save,
             payment_methods::payment_method_set_active,
             payment_methods::payment_method_delete,
+            party_banks::party_bank_list,
+            party_banks::party_bank_add,
+            party_banks::party_bank_disable,
+            fund_accounts::fund_account_list,
+            fund_accounts::fund_account_save,
+            fund_accounts::fund_account_set_active,
+            fund_accounts::fund_account_set_default,
+            fund_accounts::fund_account_delete,
+            fund_accounts::fund_account_reveal,
             outbound::outbound_list,
             outbound::outbound_get,
             outbound::outbound_save,

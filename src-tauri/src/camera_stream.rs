@@ -1,4 +1,4 @@
-//! ③′ 工作台「过磅画面」的第二条通道：Rust 拉 RTSP/H.264 → 软解 → 一帧一张 JPEG 推给界面。
+//! ③′ 工作台「过磅画面」的第二条通道：Rust 拉 RTSP/H.264 或 H.265 → 软解 → 一帧一张 JPEG 推给界面。
 //!
 //! 为什么不是"一秒 HTTP 抓一张图"（这一版先前正是那么写的）：
 //!  1. 抓图端点出的是**主码流**整图（现场那台是 2560×1440、几百 KB），一秒一张等于让摄像机
@@ -7,16 +7,17 @@
 //!     一秒一跳看不出来；
 //!  3. 每帧一次 TCP 连接 + Digest 两趟往返，握手开销比像素还多。
 //!
-//! 现在这条路：一台机**一条** RTSP/TCP 会话、只订**子码流**（768×432 量级、H.264），
-//! DESCRIBE/SETUP/PLAY 一次握手之后连续收 RTP，openh264 软解成 YUV，再压一张 JPEG 推屏。
-//! 摄像机侧的负担从"每秒一次整图编码"变回"它本来就在发的码流"，界面看到的是真正的连续画面。
+//! 现在这条路：一台机**一条** RTSP/TCP 会话，按 SDP 里实际给的视频轨选 H.264（openh264）或
+//! H.265（rusty_h265，纯 Rust 零 C/FFI）软解成 YUV，再压一张 JPEG 推屏。子码流省带宽，
+//! 主码流（如 TP-LINK 枪球联动的 `/stream1`，2880×1624 HEVC）也看得了；大画面在 YUV 域
+//! 按 2×2 平均缩到长边 ≤1440 再压 JPEG，避免 IPC 与 Pure-Rust 编码把 15fps 拖成幻灯片。
 //!
-//! 为什么不把 H.264 直接丢给 WebView：WebView2 播 RTSP 要引 ffmpeg 或厂商 SDK，而
+//! 为什么不把码流直接丢给 WebView：WebView2 播 RTSP 要引 ffmpeg 或厂商 SDK，而
 //! `<video>`/WebCodecs 吃的是 fMP4，得再加一条容器封装与时序工程。Rust 解 + JPEG 上屏
-//! 复用的是本项目已经验过的三样东西（Digest 认证、JPEG、事件推送），不新增运行时依赖。
+//! 复用的是本项目已经验过的三样东西（Digest 认证、JPEG、事件推送），不新增运行时 exe/dll。
 //!
 //! 三条边界与抓拍同源，一条都不松：
-//!  1. **只降级不报错**：连不上、401、不是 H.264、等不到关键帧——都在这一格里回一句人话
+//!  1. **只降级不报错**：连不上、401、不是 H.264/H.265、等不到关键帧——都在这一格里回一句人话
 //!     （04 §4.2、H6），不弹框、不拦称重与结算；
 //!  2. **不落库、不刷台账**：预览帧没有 `weigh_order` 可挂，落库既无处归类也白占磁盘配额；
 //!     一秒十来帧去刷 `last_ok_at`/`updated_at` 更会把台账的"最近变更"刷成噪音。
@@ -74,8 +75,28 @@ const MAX_BUF_BYTES: usize = 4 * 1024 * 1024;
 const MAX_AU_BYTES: usize = 4 * 1024 * 1024;
 /// 预览 JPEG 质量。<90 时 jpeg-encoder 自动用 4:2:0 采样，一帧约 40–70 KB。
 const JPEG_QUALITY: u8 = 82;
+/// H.265 主码流可能到 2880×1624（约 4.7 M 像素）。在 YUV 域按 2 的整数倍 box 平均缩到
+/// 长边不超过这个值再压 JPEG：清晰度仍是 640×360 子码流的四倍，IPC 一帧却只有 ~80 KB。
+const HEVC_PREVIEW_MAX_EDGE: usize = 1440;
+/// HEVC 解码器的最大画面像素数（4096×2304，与 Windows 自带 H.265 MFT 的上限对齐）。
+/// 防止恶意 SPS 声明超大尺寸把磅房机器内存吃满（rusty_h265 默认按 level 6.2 放开到 16888²）。
+const HEVC_MAX_LUMA_SAMPLES: u64 = 4096 * 2304;
 
 // ============================================================ 台账 → RTSP 端点
+
+/// 台账配置文本 → RTSP 端点。给拿不到 `LiveRow`（它绑在数据库那一行上）的调用方用：
+/// 过磅抓拍的兜底半边、自检，以及离线契约测试都从这里进，端点口径只有一处。
+pub fn rtsp_target_for(
+    code: &str,
+    config_json: &str,
+    secret_json: Option<&str>,
+) -> Result<RtspTarget, String> {
+    rtsp_target(&camera::LiveRow {
+        code: code.to_string(),
+        config_json: config_json.to_string(),
+        secret_json: secret_json.map(str::to_string),
+    })
+}
 
 /// 一路预览的完整寻址。**只能**由台账拼出来（[`rtsp_target`]），前端给不了 URL。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,21 +118,27 @@ impl RtspTarget {
     }
 }
 
-/// 从预览那一行的台账拼 RTSP 端点。
+/// 从台账那一行拼 RTSP 端点。
 ///
-/// host / 端口 / 路径 / 口令 / 认证方式的合法性**已经在 [`camera::preview_target_from_config`]
-/// 那趟判过了**，这里只做两件事：把 HTTP 的抓图路径换成 RTSP 的轨道路径，以及读
-/// `rtspUrl` / `rtspPort` 这两个只有预览认的键。
+/// host / 口令 / 路径字符这三件事用的还是 `camera` 里那批公共零件
+/// （[`camera::split_host_port`]、[`camera::credentials`]、[`camera::checked_path`]），
+/// 但**不再要求先配好 HTTP 抓图路径**：TP-LINK 这类机没有 HTTP 抓图端点，
+/// 旧写法从已校验的 `SnapshotTarget` 抄 host，等于把实时画面判死在一条它用不着的前置上。
 ///
 /// 推导规则（海康现场最常见，所以让它零配置就能跑）：
 ///  - 台账填了 `rtspUrl` → 用它（可以整条 `rtsp://host:554/...`，也可以只写 `/Streaming/Channels/102`）；
-///  - 否则从预览/抓图路径里的 `channels/<数字>` 推 `/Streaming/Channels/<数字>`——
-///    主码流 `101` 就推 `101`、子码流 `102` 就推 `102`，两条通道各归各的；
-///  - 推不出来（大华那类 `/cgi-bin/snapshot.cgi`）→ 明确要人填 `rtspUrl`，不猜。
+///  - 否则从 `previewUrl`（再退到 `snapshotUrl`）里的 `channels/<数字>` 推 `/Streaming/Channels/<数字>`；
+///  - 推不出来（大华/TP-LINK 那类）→ 明确要人填 `rtspUrl`，不猜。
 pub(crate) fn rtsp_target(row: &camera::LiveRow) -> Result<RtspTarget, String> {
-    let t = &row.target;
-    let cfg: serde_json::Value = serde_json::from_str(&row.config_json).unwrap_or_default();
-    let code = t.device_code.as_str();
+    let code = row.code.as_str();
+    let cfg: serde_json::Value = serde_json::from_str(&row.config_json)
+        .map_err(|_| format!("摄像机「{code}」的配置不是合法 JSON，无法拼 RTSP 地址"))?;
+
+    // 地址那一段照抓拍同一条路走：`host` 里带 :80 与另填 port 的冲突、非法字符、0 端口
+    // 都在那里判掉。RTSP 用不着 HTTP 端口，所以只取切出来的 host。
+    let host_raw = camera::text(&cfg, &["host", "ip", "address"]).unwrap_or_default();
+    let (host, _) = camera::split_host_port(&host_raw, &cfg, code)?;
+    let (user, password) = camera::credentials(&cfg, row.secret_json.as_deref());
 
     let port = match camera::text(&cfg, &["rtspPort", "rtsp_port"]) {
         Some(raw) => raw.parse::<u16>().map_err(|_| {
@@ -125,16 +152,26 @@ pub(crate) fn rtsp_target(row: &camera::LiveRow) -> Result<RtspTarget, String> {
 
     let path = match camera::text(&cfg, &["rtspUrl", "rtsp_url"]) {
         Some(raw) => rtsp_path_from_url(&raw, code)?,
-        None => derive_rtsp_path(&t.path, code)?,
+        None => {
+            // 没填 rtspUrl 才去抄 HTTP 那两条路径里的通道号；整条 URL 的写法先切成纯路径。
+            // 键位口径必须跟 `camera::target_from_config` 那批别名一致（ONVIF 回填用 snapshotUrl，
+            // 手填的老台账里还有 url / path 两种写法），否则同一份配置抓拍能用、预览说没地址。
+            let http = ["previewUrl", "preview_url", "snapshotUrl", "snapshot_url", "url", "path"]
+                .iter()
+                .find_map(|k| camera::text(&cfg, &[k]))
+                .map(|raw| camera::split_url_value(&raw.to_ascii_lowercase(), &raw).1)
+                .unwrap_or_default();
+            derive_rtsp_path(&http, code)?
+        }
     };
 
     Ok(RtspTarget {
         code: code.to_string(),
-        host: t.host.clone(),
+        host,
         port,
         path,
-        user: t.user.clone(),
-        password: t.password.clone(),
+        user,
+        password,
     })
 }
 
@@ -320,18 +357,39 @@ pub fn interleaved_channels(value: &str) -> Option<(u8, u8)> {
 
 // ============================================================ SDP
 
+/// 这条视频轨的编码。两种都走纯软件解码，不需要播放器或外部 dll。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    H265,
+}
+
+impl VideoCodec {
+    pub fn name(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "H.264",
+            VideoCodec::H265 => "H.265",
+        }
+    }
+}
+
 /// 要订的那条视频轨。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VideoTrack {
     /// SETUP/PLAY 用的完整 URI（相对 control 已按 base 拼好）
     pub uri: String,
-    /// 这路 H.264 的 payload type（现场那台是 96，但绝不能写死）
+    /// 这路视频的 payload type（现场那台是 96，但绝不能写死）
     pub payload_type: u8,
-    /// SDP `sprop-parameter-sets` 预带的 SPS/PPS（裸 NAL，不含起始码）
+    /// SDP `sprop-parameter-sets` / `sprop-vps,sprop-sps,sprop-pps` 预带的参数集（裸 NAL，不含起始码）
     pub parameter_sets: Vec<Vec<u8>>,
+    /// 编码格式：H.264（RFC 6184）或 H.265（RFC 7798）
+    pub codec: VideoCodec,
+    /// RFC 7798 AP 包里是否带 2 字节 DONL（SDP `sprop-max-don-diff > 0`）
+    pub hevc_donl: bool,
 }
 
-/// SDP → **第一条 H.264 视频轨**。
+/// SDP → **第一条可用视频轨**（优先 H.264 子码流，其次 H.265 主码流）。
 ///
 /// 为什么要按媒体段切着找：音频轨也带 `a=control`，整份文本抓最后一个 control
 /// 就会订到音频上去（真机这么踩过一次，画面永远等不来帧）。
@@ -357,23 +415,34 @@ pub fn video_track(base_uri: &str, sdp: &str) -> Result<VideoTrack, String> {
         }
     }
     let mut rejected: Option<String> = None;
+    let mut h265_fallback: Option<VideoTrack> = None;
     for (video, lines) in &sections {
         if !*video {
             continue;
         }
         match video_section(base_uri, session_control.as_deref(), lines) {
-            Ok(Some(track)) => return Ok(track),
-            // 这一段不是 H.264 视频轨：接着找下一段
+            Ok(Some(track)) if track.codec == VideoCodec::H264 => return Ok(track),
+            Ok(Some(track)) => {
+                // 记住 H.265 轨：同一份 SDP 里若还有 H.264 子码流就优先省带宽那路，
+                // 只有 H.265 时才回退用它（主码流高清也能在磅禾里看了）。
+                if h265_fallback.is_none() {
+                    h265_fallback = Some(track);
+                }
+            }
+            // 这一段不是 H.264/H.265 视频轨：接着找下一段
             Ok(None) => {}
             // 段有问题但原因得留着：没有可用轨道时，报的就是这句，而不是
-            // "没有 H.264 轨"——那会把人引到视频参数页上去，而真问题是地址。
+            // "没有视频轨"——那会把人引到视频参数页上去，而真问题是地址。
             Err(why) => {
                 rejected.get_or_insert(why);
             }
         }
     }
+    if let Some(track) = h265_fallback {
+        return Ok(track);
+    }
     Err(rejected.unwrap_or_else(|| {
-        "这台机的码流里没有 H.264 视频轨：预览只解 H.264，请到摄像机 web 界面把**子码流**的编码从 H.265 改成 H.264（主码流留着给抓拍/录像）".to_string()
+        "这台机的码流里没有可用的 H.264/H.265 视频轨：预览支持这两种编码，请到摄像机 web 界面确认已启用视频码流".to_string()
     }))
 }
 
@@ -390,35 +459,56 @@ fn video_section(
         return Ok(None);
     }
     let mut control: Option<String> = None;
-    let mut fmtp: Option<(u8, String)> = None;
+    let mut fmtps: Vec<(u8, String)> = Vec::new();
     let mut h264_pt: Option<u8> = None;
+    let mut h265_pt: Option<u8> = None;
     for line in lines.iter().skip(1) {
         if let Some(v) = line.strip_prefix("a=rtpmap:") {
             let Some((pt, encoding)) = v.split_once(' ') else { continue };
-            if encoding
-                .split('/')
-                .next()
-                .is_some_and(|e| e.eq_ignore_ascii_case("H264"))
+            let codec_name = encoding.split('/').next().unwrap_or("").trim();
+            let Ok(pt) = pt.trim().parse::<u8>() else { continue };
+            if codec_name.eq_ignore_ascii_case("H264") {
+                h264_pt = Some(pt);
+            } else if codec_name.eq_ignore_ascii_case("H265")
+                || codec_name.eq_ignore_ascii_case("HEVC")
             {
-                h264_pt = pt.trim().parse().ok();
+                h265_pt = Some(pt);
             }
         } else if let Some(v) = line.strip_prefix("a=fmtp:") {
             if let Some((pt, rest)) = v.split_once(' ') {
                 if let Ok(p) = pt.trim().parse::<u8>() {
-                    fmtp = Some((p, rest.to_string()));
+                    fmtps.push((p, rest.to_string()));
                 }
             }
         } else if let Some(v) = line.strip_prefix("a=control:") {
             control = Some(v.trim().to_string());
         }
     }
-    let Some(payload_type) = h264_pt else {
-        return Ok(None);
+    let (payload_type, codec) = match (h264_pt, h265_pt) {
+        (Some(pt), _) => (pt, VideoCodec::H264),
+        (None, Some(pt)) => (pt, VideoCodec::H265),
+        (None, None) => return Ok(None),
     };
-    let parameter_sets = match fmtp {
-        Some((p, f)) if p == payload_type => sprop_parameter_sets(&f),
-        _ => Vec::new(),
+    let fmtp = fmtps.iter().find(|(p, _)| *p == payload_type).map(|(_, f)| f.as_str()).unwrap_or("");
+    let parameter_sets = match codec {
+        VideoCodec::H264 => sprop_parameter_sets(fmtp, "sprop-parameter-sets"),
+        // RFC 7798 §8.1：VPS/SPS/PPS 分别放在 sprop-vps / sprop-sps / sprop-pps
+        VideoCodec::H265 => {
+            let mut sets = Vec::new();
+            for key in ["sprop-vps", "sprop-sps", "sprop-pps"] {
+                sets.extend(sprop_parameter_sets(fmtp, key));
+            }
+            sets
+        }
     };
+    let hevc_donl = fmtp
+        .split(';')
+        .find_map(|kv| match kv.split_once('=') {
+            Some((k, v)) if k.trim().eq_ignore_ascii_case("sprop-max-don-diff") => v.trim().parse::<u32>().ok(),
+            _ => None,
+        })
+        .unwrap_or(0)
+        > 0;
     let uri = match control.as_deref().or(session_control) {
         Some(c) => join_control(base_uri, c)?,
         None => base_uri.trim_end_matches('/').to_string(),
@@ -427,14 +517,17 @@ fn video_section(
         uri,
         payload_type,
         parameter_sets,
+        codec,
+        hevc_donl,
     }))
 }
 
-/// `profile-level-id=42001f;packetization-mode=1;sprop-parameter-sets=Z…` → 解码后的参数集。
-fn sprop_parameter_sets(fmtp: &str) -> Vec<Vec<u8>> {
+/// `key=value;...` 里某个以逗号分隔的 base64 参数集列表（H.264 的
+/// `sprop-parameter-sets=Z…,aM…`，或 H.265 的 `sprop-vps=…;sprop-sps=…;sprop-pps=…`）→ 裸 NAL。
+fn sprop_parameter_sets(fmtp: &str, key: &str) -> Vec<Vec<u8>> {
     fmtp.split(';')
         .find_map(|kv| match kv.split_once('=') {
-            Some((k, v)) if k.trim().eq_ignore_ascii_case("sprop-parameter-sets") => Some(v),
+            Some((k, v)) if k.trim().eq_ignore_ascii_case(key) => Some(v),
             _ => None,
         })
         .map(|v| {
@@ -566,21 +659,42 @@ pub fn parse_rtp(buf: &[u8]) -> Option<Rtp<'_>> {
     })
 }
 
-/// NAL 类型（去掉 fgc 位）。空 NAL 当 0 处理，调用方按"不是关键帧"看。
+/// H.264 NAL 类型（去掉 fgc 位）。空 NAL 当 0 处理，调用方按"不是关键帧"看。
 pub fn nal_type(nal: &[u8]) -> u8 {
     nal.first().map(|b| b & 0x1F).unwrap_or(0)
 }
 
-/// IDR 切片：解码器有了它才谈得上"这一帧是干净的"。
+/// H.265 NAL 类型：2 字节头里的 `nal_unit_type = (byte0 >> 1) & 0x3F`（ITU-T H.265 §7.3.1.2）。
+pub fn hevc_nal_type(nal: &[u8]) -> u8 {
+    nal.first().map(|b| (b >> 1) & 0x3F).unwrap_or(0)
+}
+
+/// H.264 IDR 切片：解码器有了它才谈得上"这一帧是干净的"。
 pub const NAL_IDR: u8 = 5;
 
-/// RTP 载荷 → H.264 访问单元（RFC 6184 §5.7/§5.8：单 NAL / STAP-A / FU-A）。
+/// H.265 随机接入点（BLA / IDR / CRA）：从这些 NAL 起手才能干净地开始解。
+pub const HEVC_KEYFRAME_MIN: u8 = 16;
+pub const HEVC_KEYFRAME_MAX: u8 = 21;
+
+pub fn has_keyframe(au: &[Vec<u8>], codec: VideoCodec) -> bool {
+    match codec {
+        VideoCodec::H264 => has_idr(au),
+        VideoCodec::H265 => au
+            .iter()
+            .any(|n| (HEVC_KEYFRAME_MIN..=HEVC_KEYFRAME_MAX).contains(&hevc_nal_type(n))),
+    }
+}
+
+/// RTP 载荷 → 访问单元：H.264 走 RFC 6184（单 NAL / STAP-A / FU-A），
+/// H.265 走 RFC 7798（单 NAL / AP / FU）。
 ///
 /// 一帧结束有两条线索，哪条先到用哪条：RTP 的 marker 位，或时间戳跳到了下一帧。
-/// 中途接入一条正在跑的流时，第一帧常常是从中间截断的 FU-A——起点丢了就整片丢掉，
+/// 中途接入一条正在跑的流时，第一帧常常是从中间截断的 FU——起点丢了就整片丢掉，
 /// 绝不把半截 NAL 塞给解码器（那只会解出一屏马赛克，比黑屏更坏）。
 #[derive(Debug, Default)]
-pub struct H264Stream {
+pub struct NalStream {
+    codec: VideoCodec,
+    hevc_donl: bool,
     au: Vec<Vec<u8>>,
     au_bytes: usize,
     au_ts: Option<u32>,
@@ -591,14 +705,25 @@ pub struct H264Stream {
     pub dropped: u64,
 }
 
-impl H264Stream {
+/// 历史名字：H.264 原实现就叫 `H264Stream`，契约测试与调用方仍用它（默认 H.264）。
+pub type H264Stream = NalStream;
+
+impl NalStream {
+    pub fn new(codec: VideoCodec, hevc_donl: bool) -> Self {
+        Self {
+            codec,
+            hevc_donl,
+            ..Self::default()
+        }
+    }
+
     /// 吃一个 RTP 载荷，返回**已凑齐**的访问单元（每个是一批裸 NAL，不含起始码）。
     pub fn feed(&mut self, payload: &[u8], ts: u32, marker: bool) -> Vec<Vec<Vec<u8>>> {
         let mut out: Vec<Vec<Vec<u8>>> = Vec::new();
         if payload.is_empty() {
             return out;
         }
-        // 换帧点上半截 FU-A 已无意义：整片作废（半截 NAL 喂解码器就是一屏马赛克），
+        // 换帧点上半截 FU 已无意义：整片作废（半截 NAL 喂解码器就是一屏马赛克），
         // 并计入 dropped——不然现场看"丢包 0"却永远等不来画面，无从下手。
         if self.in_fu && self.fu_ts != ts {
             self.dropped += 1;
@@ -609,6 +734,17 @@ impl H264Stream {
         if !self.au.is_empty() && self.au_ts != Some(ts) {
             out.push(self.flush());
         }
+        match self.codec {
+            VideoCodec::H264 => self.feed_h264(payload, ts),
+            VideoCodec::H265 => self.feed_h265(payload, ts),
+        }
+        if marker && !self.au.is_empty() {
+            out.push(self.flush());
+        }
+        out
+    }
+
+    fn feed_h264(&mut self, payload: &[u8], ts: u32) {
         match payload[0] & 0x1F {
             1..=23 => self.push_nal(payload.to_vec(), ts),
             // STAP-A：1 字节头之后是 [2 字节长度][NAL] 若干段
@@ -655,10 +791,71 @@ impl H264Stream {
             // 而不是当单 NAL 塞给解码器——那会把错误扩散到整帧。
             _ => self.dropped += 1,
         }
-        if marker && !self.au.is_empty() {
-            out.push(self.flush());
+    }
+
+    /// RFC 7798 §4.4：HEVC 的 NAL 头固定 2 字节，payload type = `(b0 >> 1) & 0x3F`。
+    /// 48=AP（聚合包）、49=FU（分片单元），其余 0..=47 是单 NAL。
+    fn feed_h265(&mut self, payload: &[u8], ts: u32) {
+        if payload.len() < 2 {
+            self.dropped += 1;
+            return;
         }
-        out
+        match (payload[0] >> 1) & 0x3F {
+            0..=47 => self.push_nal(payload.to_vec(), ts),
+            // AP： [2 字节 RTP 载荷头][可选 2 字节 DONL] + 若干 [2 字节长度][NAL]
+            48 => {
+                let mut i = if self.hevc_donl { 4 } else { 2 };
+                if i > payload.len() {
+                    self.dropped += 1;
+                    return;
+                }
+                let mut parsed = 0usize;
+                while i + 2 <= payload.len() {
+                    let n = u16::from_be_bytes([payload[i], payload[i + 1]]) as usize;
+                    i += 2;
+                    if n == 0 || i + n > payload.len() {
+                        self.dropped += 1;
+                        break;
+                    }
+                    self.push_nal(payload[i..i + n].to_vec(), ts);
+                    i += n;
+                    parsed += 1;
+                }
+                if parsed == 0 {
+                    self.dropped += 1;
+                }
+            }
+            // FU： [2 字节 NAL 头][1 字节 FU header][片段]，FU header 低 5 位是原 NAL type
+            49 => {
+                if payload.len() < 3 {
+                    self.dropped += 1;
+                } else {
+                    let start = payload[2] & 0x80 != 0;
+                    let end = payload[2] & 0x40 != 0;
+                    if start {
+                        self.fu.clear();
+                        // 保留 forbidden_zero_bit（b0 bit7）与 nuh_layer_id 最高位（b0 bit0），
+                        // 把 49 换回 FU header 报出的真实 type（<<1 落在 b0 bit6..bit1）。
+                        self.fu.push((payload[0] & 0x81) | ((payload[2] & 0x1F) << 1));
+                        self.fu.push(payload[1]);
+                        self.fu.extend_from_slice(&payload[3..]);
+                        self.fu_ts = ts;
+                        self.in_fu = true;
+                    } else if self.in_fu && self.fu_ts == ts {
+                        self.fu.extend_from_slice(&payload[3..]);
+                    } else {
+                        self.dropped += 1;
+                        self.in_fu = false;
+                    }
+                    if end && self.in_fu && self.fu_ts == ts {
+                        let nal = std::mem::take(&mut self.fu);
+                        self.in_fu = false;
+                        self.push_nal(nal, ts);
+                    }
+                }
+            }
+            _ => self.dropped += 1,
+        }
     }
 
     fn push_nal(&mut self, nal: Vec<u8>, ts: u32) {
@@ -699,15 +896,26 @@ pub struct JpegFrame {
     pub height: u16,
 }
 
-/// openh264 解码器 + 关键帧闸门 + JPEG 缓冲。一台机一份，跑在那台机的读线程上。
+/// 一路解码器：H.264 用 openh264（Cisco C 源码），H.265 用 rusty_h265（纯 Rust）。
+enum DecoderImpl {
+    H264 {
+        decoder: openh264::decoder::Decoder,
+        /// 每次 `decode` 的入参缓冲：攒出「起始码 + NAL」的 Annex-B 形态再交出去。
+        scratch: Vec<u8>,
+    },
+    H265 {
+        decoder: rusty_h265::Decoder,
+    },
+}
+
+/// 解码器 + 关键帧闸门 + JPEG 缓冲。一台机一份，跑在那台机的读线程上。
 struct Renderer {
-    decoder: openh264::decoder::Decoder,
+    inner: DecoderImpl,
+    codec: VideoCodec,
     /// SDP 预带的参数集。解码器重建之后还要再喂一次——有些固件的关键帧不带内联
     /// SPS/PPS，重建后手上没有参数集就等于从此解不开。
     parameter_sets: Vec<Vec<u8>>,
-    /// 每次 `decode` 的入参缓冲：攒出「起始码 + NAL」的 Annex-B 形态再交出去。
-    scratch: Vec<u8>,
-    /// 手上有没有见过 IDR。没见过之前不往界面推。
+    /// 手上有没有见过关键帧（H.264 IDR / H.265 IDR 或 CRA）。没见过之前不往界面推。
     keyframe: bool,
 }
 
@@ -733,13 +941,26 @@ pub fn has_idr(au: &[Vec<u8>]) -> bool {
 }
 
 impl Renderer {
-    fn new() -> Result<Self, String> {
-        let decoder = openh264::decoder::Decoder::new()
-            .map_err(|e| format!("起不了 H.264 解码器：{e}"))?;
+    fn new(codec: VideoCodec) -> Result<Self, String> {
+        let inner = match codec {
+            VideoCodec::H264 => {
+                let decoder = openh264::decoder::Decoder::new()
+                    .map_err(|e| format!("起不了 H.264 解码器：{e}"))?;
+                DecoderImpl::H264 {
+                    decoder,
+                    scratch: Vec::new(),
+                }
+            }
+            VideoCodec::H265 => {
+                let mut decoder = rusty_h265::Decoder::new();
+                decoder.max_luma_samples = HEVC_MAX_LUMA_SAMPLES;
+                DecoderImpl::H265 { decoder }
+            }
+        };
         Ok(Self {
-            decoder,
+            inner,
+            codec,
             parameter_sets: Vec::new(),
-            scratch: Vec::new(),
             keyframe: false,
         })
     }
@@ -748,36 +969,56 @@ impl Renderer {
         self.parameter_sets = parameter_sets.to_vec();
     }
 
-    /// 解码器重建（解坏了之后用）：参数集留下，帧计数与关键帧闸门清零，从头等一个 IDR。
+    /// 解码器重建（解坏了之后用）：参数集留下，帧计数与关键帧闸门清零，从头等一个关键帧。
     fn rebuild(&mut self) -> Result<(), String> {
         let ps = self.parameter_sets.clone();
-        let mut fresh = Renderer::new()?;
+        let mut fresh = Renderer::new(self.codec)?;
         fresh.set_parameter_sets(&ps);
         fresh.prime(&ps);
         *self = fresh;
         Ok(())
     }
 
-    /// 先把 SDP 预带的 SPS/PPS 喂一次：中途接入时不带参数集，解码器连这张图多大都不知道。
-    /// 这一步出不了画面（`decode` 回 `None`），失败也不致命——带内还会再来一次。
+    /// 先把 SDP 预带的参数集喂一次：中途接入时不带参数集，解码器连这张图多大都不知道。
+    /// 这一步出不了画面（`decode` 回 `None` / `next_frame` 回 `Again`），失败也不致命——带内还会再来一次。
     fn prime(&mut self, parameter_sets: &[Vec<u8>]) {
-        for ps in parameter_sets {
-            self.scratch.clear();
-            self.scratch.extend_from_slice(&NAL_START);
-            self.scratch.extend_from_slice(ps);
-            let _ = self.decoder.decode_with_options(&self.scratch, no_flush());
+        match &mut self.inner {
+            DecoderImpl::H264 { decoder, scratch } => {
+                for ps in parameter_sets {
+                    scratch.clear();
+                    scratch.extend_from_slice(&NAL_START);
+                    scratch.extend_from_slice(ps);
+                    let _ = decoder.decode_with_options(scratch, no_flush());
+                }
+            }
+            DecoderImpl::H265 { decoder } => {
+                for ps in parameter_sets {
+                    // Error::Again 是 push/pull 模型的正常信号："再喂点输入"，不是失败。
+                    if let Err(e) = decoder.push_nal(ps, None) {
+                        if !matches!(e, rusty_h265::Error::Again) {
+                            eprintln!("[cam-hevc] 预带参数集被拒：{e:?}");
+                        }
+                    }
+                }
+                while matches!(decoder.next_frame(), Ok(_)) {}
+            }
         }
     }
 
     /// 喂一个访问单元。出一帧回 `Some`；还在等关键帧或只到了参数集回 `None`。
     ///
-    /// RGB 缓冲由调用方给：解出来的 `DecodedYUV` 借用了 `self.decoder`，它还在的时候
+    /// 缓冲由调用方给：H.264 解出的 `DecodedYUV` 借用了 `self.decoder`，它还在的时候
     /// 这个 Renderer 不能再被借第二次——把 scratch 放在外面是唯一不改语义的写法。
-    fn push(&mut self, au: Vec<Vec<u8>>, rgb: &mut Vec<u8>) -> Result<Option<JpegFrame>, String> {
+    fn push(
+        &mut self,
+        au: Vec<Vec<u8>>,
+        rgb: &mut Vec<u8>,
+        ycbcr: &mut Vec<u8>,
+    ) -> Result<Option<JpegFrame>, String> {
         if au.is_empty() {
             return Ok(None);
         }
-        if has_idr(&au) {
+        if has_keyframe(&au, self.codec) {
             self.keyframe = true;
         }
         if !self.keyframe {
@@ -787,24 +1028,61 @@ impl Renderer {
         // 失败原因先记下来、跳出循环之后再重建解码器：`img` 借着 `self.decoder`，
         // 而它要到整条 `for` 的 match 结束才还——在分支里动 self 就是借两次。
         let mut failed: Option<String> = None;
-        for nal in &au {
-            self.scratch.clear();
-            self.scratch.extend_from_slice(&NAL_START);
-            self.scratch.extend_from_slice(nal);
-            match self.decoder.decode_with_options(&self.scratch, no_flush()) {
-                Ok(Some(img)) => match to_jpeg(&img, rgb) {
-                    Ok(frame) => out = Some(frame),
-                    Err(why) => {
-                        failed = Some(why);
+        match &mut self.inner {
+            DecoderImpl::H264 { decoder, scratch } => {
+                for nal in &au {
+                    scratch.clear();
+                    scratch.extend_from_slice(&NAL_START);
+                    scratch.extend_from_slice(nal);
+                    match decoder.decode_with_options(scratch, no_flush()) {
+                        Ok(Some(img)) => match to_jpeg(&img, rgb) {
+                            Ok(frame) => out = Some(frame),
+                            Err(why) => {
+                                failed = Some(why);
+                                break;
+                            }
+                        },
+                        Ok(None) => {}
+                        Err(e) => {
+                            // 解坏了就当这条流从此不可信：重建解码器、回到"等下一个关键帧"。
+                            // 半花屏留在屏上比什么都没有更坏——磅员会拿它判断压边。
+                            failed = Some(format!("H.264 解码失败（{e}）：重新等一个关键帧"));
+                            break;
+                        }
+                    }
+                }
+            }
+            DecoderImpl::H265 { decoder } => {
+                for nal in &au {
+                    match decoder.push_nal(nal, None) {
+                        Ok(()) | Err(rusty_h265::Error::Again) => {}
+                        Err(e) => {
+                            failed = Some(format!("H.265 解码失败（{e:?}）：重新等一个关键帧"));
+                            break;
+                        }
+                    }
+                    loop {
+                        match decoder.next_frame() {
+                            Ok(frame) => match hevc_to_jpeg(&frame, ycbcr) {
+                                Ok(f) => out = Some(f),
+                                Err(why) => {
+                                    failed = Some(why);
+                                    break;
+                                }
+                            },
+                            Err(rusty_h265::Error::Again) => break,
+                            Err(e) => {
+                                failed = Some(format!("H.265 出帧失败（{e:?}）：重新等一个关键帧"));
+                                break;
+                            }
+                        }
+                        if failed.is_some() {
+                            break;
+                        }
+                    }
+                    if failed.is_some() {
                         break;
                     }
-                },
-                Ok(None) => {}
-                Err(e) => {
-                    // 解坏了就当这条流从此不可信：重建解码器、回到"等下一个关键帧"。
-                    // 半花屏留在屏上比什么都没有更坏——磅员会拿它判断压边。
-                    failed = Some(format!("H.264 解码失败（{e}）：重新等一个关键帧"));
-                    break;
                 }
             }
         }
@@ -841,7 +1119,163 @@ fn to_jpeg(img: &openh264::decoder::DecodedYUV<'_>, rgb: &mut Vec<u8>) -> Result
     })
 }
 
+/// H.265 解出的 4:2:0 平面 YUV → 预览 JPEG。
+///
+/// 不走 RGB：jpeg-encoder 直接吃 `ColorType::Ycbcr`，省一遍全画幅浮点/整数转换。
+/// 主码流若是 2880×1624 这种大画幅，先在 YUV 域按 2 的整数倍做 box 平均（抗锯齿）
+/// 缩到长边 ≤[`HEVC_PREVIEW_MAX_EDGE`]，再把 4:2:0 平面交织成 packed YCbCr。
+fn hevc_to_jpeg(frame: &rusty_h265::Frame, ycbcr: &mut Vec<u8>) -> Result<JpegFrame, String> {
+    let pic = &frame.picture;
+    if pic.chroma_format_idc != 1 {
+        return Err(format!(
+            "H.265 色度格式 {} 暂不支持：请到摄像机侧把编码设为 4:2:0",
+            pic.chroma_format_idc
+        ));
+    }
+    let (w, h) = (frame.width, frame.height);
+    if w == 0 || h == 0 {
+        return Err("解出来是一张零尺寸的图".into());
+    }
+    let wide = pic.bit_depth_luma > 8 || pic.bit_depth_chroma > 8;
+    let bytes_per_sample = if wide { 2 } else { 1 };
+    let (cw, ch) = (w / 2, h / 2);
+    let expected = (w * h + 2 * cw * ch) * bytes_per_sample;
+    let mut yuv = Vec::with_capacity(expected);
+    frame.write_yuv(&mut yuv);
+    if yuv.len() != expected {
+        return Err(format!("H.265 画面字节数不符（{} ≠ {expected}）", yuv.len()));
+    }
+    // 10-bit 等高位深统一右移回 8-bit（预览 JPEG 本来就是 8-bit）。
+    let shift = pic.bit_depth_luma.saturating_sub(8);
+    let plane: Vec<u8> = if wide {
+        yuv.chunks_exact(2)
+            .map(|b| (u16::from_le_bytes([b[0], b[1]]) >> shift).min(255) as u8)
+            .collect()
+    } else {
+        yuv
+    };
+
+    let mut scale = 1usize;
+    while w / scale > HEVC_PREVIEW_MAX_EDGE || h / scale > HEVC_PREVIEW_MAX_EDGE {
+        scale *= 2;
+    }
+    let (sw, sh) = ((w / scale) & !1, (h / scale) & !1);
+    if sw == 0 || sh == 0 || sw > u16::MAX as usize || sh > u16::MAX as usize {
+        return Err(format!("{w}×{h} 超出预览支持范围"));
+    }
+    let cs = (scale / 2).max(1);
+    let cb_off = w * h;
+    let cr_off = cb_off + cw * ch;
+    ycbcr.resize(sw * sh * 3, 0);
+    for by in 0..(sh / 2) {
+        for bx in 0..(sw / 2) {
+            let cb = box_avg(&plane, cw, bx * cs, by * cs, cs, cs, cb_off);
+            let cr = box_avg(&plane, cw, bx * cs, by * cs, cs, cs, cr_off);
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let (ox, oy) = (bx * 2 + dx, by * 2 + dy);
+                    let y = box_avg(&plane, w, ox * scale, oy * scale, scale, scale, 0);
+                    let at = (oy * sw + ox) * 3;
+                    ycbcr[at] = y;
+                    ycbcr[at + 1] = cb;
+                    ycbcr[at + 2] = cr;
+                }
+            }
+        }
+    }
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, JPEG_QUALITY)
+        .encode(ycbcr, sw as u16, sh as u16, jpeg_encoder::ColorType::Ycbcr)
+        .map_err(|e| format!("压 JPEG 失败：{e}"))?;
+    Ok(JpegFrame {
+        jpeg,
+        width: sw as u16,
+        height: sh as u16,
+    })
+}
+
+/// 平面上的一个 `bw × bh` 块求平均（2×2 下采样与色度复用的唯一原语）。
+fn box_avg(plane: &[u8], stride: usize, x0: usize, y0: usize, bw: usize, bh: usize, off: usize) -> u8 {
+    let mut sum = 0u32;
+    for y in y0..y0 + bh {
+        let row = off + y * stride;
+        for x in x0..x0 + bw {
+            sum += u32::from(plane[row + x]);
+        }
+    }
+    (sum / (bw * bh) as u32) as u8
+}
+
 // ============================================================ 会话
+
+/// 401 学到的质询方案。
+///
+/// 两种都得认：海康/大华回 `Digest`，而 TP-LINK 的 RTSP 服务实测回的是
+/// `Basic realm="TP-LINK IP-Camera"`（且常与一条 Digest **并列**在同一个 401 里）。
+/// 此前这里只接 Digest，Basic 质询在 [`camera::parse_digest_challenge`] 里当场判错，
+/// 于是那台机**每次**预览都停在「认证头不是 Digest 质询」——不是设备不支持 RTSP，是我们不应答。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Challenge {
+    Digest(DigestChallenge),
+    Basic,
+}
+
+impl Challenge {
+    /// 只比方案不比参数：Digest 的 nonce 每趟都可能换，换 nonce 属于"同一种再答一次"，
+    /// 而换方案才是"这一种它不认"。
+    fn same_scheme(&self, other: &Challenge) -> bool {
+        matches!(
+            (self, other),
+            (Challenge::Digest(_), Challenge::Digest(_)) | (Challenge::Basic, Challenge::Basic)
+        )
+    }
+}
+
+/// 认质询头。前缀判定与 HTTP 抓拍那条通道同一套（见 `camera::auth_from_www_authenticate`
+/// 的口径），但这里要拿到参数所以自己扫前缀；两种都不是就照原文报，别静默当匿名放行。
+fn parse_challenge(header: &str) -> Result<Challenge, String> {
+    let body = header.trim();
+    if body.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("digest")) {
+        return Ok(Challenge::Digest(camera::parse_digest_challenge(body)?));
+    }
+    if body.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("basic")) {
+        return Ok(Challenge::Basic);
+    }
+    Err(format!("摄像机回的认证头既不是 Digest 也不是 Basic：{header}"))
+}
+
+/// 401 里**全部**可应答的质询，按设备给的顺序。
+///
+/// 为什么要全量：`HttpHead.www_authenticate` 只留最后一条（同名头覆盖），而 TP-LINK 那台
+/// 实测在同一个 401 里并列给了 Basic 与 Digest，只认其中一种。取第一条去答，答错就得换——
+/// 这里把两种都交出去，由 [`Session::call`] 挨个试。一条都不认才报错。
+fn offered_challenges(head: &HttpHead) -> Result<Vec<Challenge>, String> {
+    let mut raws: Vec<&str> = head
+        .headers
+        .iter()
+        .filter(|(k, _)| k == "www-authenticate")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    if raws.is_empty() {
+        raws = head.www_authenticate.as_deref().into_iter().collect();
+    }
+    let mut out: Vec<Challenge> = Vec::new();
+    let mut last_err = None;
+    for raw in raws {
+        match parse_challenge(raw) {
+            Ok(c) => {
+                if !out.iter().any(|o| o.same_scheme(&c)) {
+                    out.push(c);
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if out.is_empty() {
+        return Err(last_err.unwrap_or_else(|| "摄像机回 401 却没带可应答的质询".to_string()));
+    }
+    Ok(out)
+}
 
 /// 一条已经握手完成（DESCRIBE→SETUP→PLAY）的 RTSP/TCP 会话。
 struct Session {
@@ -852,8 +1286,9 @@ struct Session {
     pending: VecDeque<RtspMsg>,
     cseq: u32,
     target: RtspTarget,
-    /// 401 质询。有了它，后面每一趟请求都按自己的 method+URI 现算一条应答。
-    challenge: Option<DigestChallenge>,
+    /// 401 质询。有了它，后面每一趟请求都按自己的 method+URI 现算一条应答
+    /// （Basic 那一路凭证固定，但同样要等对端先开口要，别提前把口令发出去）。
+    challenge: Option<Challenge>,
     session_id: Option<String>,
     track_uri: String,
     video_pt: u8,
@@ -895,13 +1330,16 @@ impl Session {
         self.last_activity.elapsed() >= self.keepalive_gap
     }
 
-    /// 按 method + URI 现算一条 Digest 应答。RTSP 不像 HTTP 能复用同一条头：
+    /// 按 method + URI 现算一条应答。RTSP 不像 HTTP 能复用同一条头：
     /// 每一趟请求的 URI 都不同（DESCRIBE 用会话 URI，SETUP 用轨道 URI），签错了必 401。
+    /// Basic 不看这两个入参——凭证就是 `user:password` 本身。
     fn auth_for(&self, method: &str, uri: &str) -> Option<String> {
-        let ch = self.challenge.as_ref()?;
         let user = self.target.user.as_deref().unwrap_or_default();
         let password = self.target.password.as_deref().unwrap_or_default();
-        camera::digest_header(user, password, method, uri, ch).ok()
+        match self.challenge.as_ref()? {
+            Challenge::Digest(ch) => camera::digest_header(user, password, method, uri, ch).ok(),
+            Challenge::Basic => Some(camera::basic_authorization(user, password)),
+        }
     }
 
     fn send_raw(&mut self, method: &str, uri: &str, extra: &[(&str, &str)]) -> Result<(), String> {
@@ -965,27 +1403,54 @@ impl Session {
     ) -> Result<(HttpHead, Vec<u8>), String> {
         let mut first_err: Option<String> = None;
         let mut rounds = 0u8; // 本条连接上"学完质询再重打"的轮数，换连接清零
+        let mut answered: Vec<Challenge> = Vec::new(); // 本条连接上答过并被退回来的方案（比方案不比 nonce）
         loop {
             match self.call_once(method, uri, extra) {
                 Ok((head, body)) => {
                     if head.status != 401 {
                         return Ok((head, body));
                     }
-                    let Some(raw) = head.www_authenticate.as_deref() else {
+                    let offered = match offered_challenges(&head) {
+                        Ok(v) => v,
+                        // 一条可应答的质询都没有：这不是"再试一次"能救的，把那句原话交出去
+                        Err(e) => return Err(e),
+                    };
+                    // 上一趟答的那个方案，这趟被**原样**退回＝这一种它不认（或我们算错），
+                    // 换它并列给的另一种种一次；回了个新 nonce（stale/轮换）则照原方案重签。
+                    let rejected = self.challenge.clone();
+                    let stuck = rejected
+                        .as_ref()
+                        .is_some_and(|c| offered.iter().any(|o| o == c));
+                    let next = if stuck {
+                        offered
+                            .iter()
+                            .find(|o| !answered.iter().any(|a| a.same_scheme(o)))
+                            .cloned()
+                    } else {
+                        // 新 nonce（stale/轮换）：照原方案重签；没答过就挑设备给的第一个
+                        rejected
+                            .as_ref()
+                            .and_then(|c| offered.iter().find(|o| o.same_scheme(c)))
+                            .or_else(|| offered.first())
+                            .cloned()
+                    };
+                    let Some(challenge) = next else {
+                        // 设备给的方案全答过还是 401：这是口令/权限层面的拒绝，再兜圈子只会
+                        // 往相机的登录失败计数上叠。状态码原样交出去，由 rtsp_failure 说人话
+                        // （is_auth_failure 认这类失败并停止重连，避免撞锁账号）。
+                        if let Some(raw) = head.www_authenticate.as_deref() {
+                            // 现场取证用：质询原文不含口令，可缺了它就分不清"应答算错"还是"相机拒答"。
+                            eprintln!("[预览] {method} 认证被拒，最后一次的质询原文：{raw}");
+                        }
                         return Ok((head, body));
                     };
-                    let challenge = camera::parse_digest_challenge(raw)?;
-                    // 同一个质询已经答过还是 401：这是口令/权限层面的拒绝，再兜圈子只会
-                    // 往相机的登录失败计数上叠。状态码原样交出去，由 rtsp_failure 说人话
-                    // （is_auth_failure 认这类失败并停止重连，避免撞锁账号）。
-                    if rounds >= 2 || self.challenge.as_ref() == Some(&challenge) {
-                        // 现场取证用：质询原文不含口令，可缺了它就分不清"应答算错"还是"相机拒答"。
-                        eprintln!("[预览] {method} 认证被拒，最后一次的质询原文：{raw}");
+                    // 同一连接最多重打 3 趟（匿名 → 方案一 → 方案二），到点一样就地交出
+                    if rounds >= 3 {
                         return Ok((head, body));
                     }
                     // 质询记在会话上：后面每一趟（SETUP/PLAY）都按自己的 method+URI 现签应答。
-                    // 401 回的是**新**质询（stale / nonce 轮换）就照新的重签再打一趟。
-                    self.challenge = Some(challenge);
+                    self.challenge = Some(challenge.clone());
+                    answered.push(challenge);
                     rounds += 1;
                 }
                 Err(e) => {
@@ -1007,6 +1472,9 @@ impl Session {
                     // 正是搬着旧质询重打，把口令没错的机器也报成"DESCRIBE 被拒绝（RTSP 401）"。
                     std::mem::swap(self, &mut fresh);
                     rounds = 0;
+                    // 新连接上什么都还没答过：`answered` 里那些是按"这条 TCP 退过我一次"记的，
+                    // 留着会让新连接第一趟就直接换方案。
+                    answered.clear();
                 }
             }
         }
@@ -1138,15 +1606,101 @@ pub fn rtsp_failure(method: &str, head: &HttpHead) -> String {
     }
 }
 
+// ============================================================ 一次性用法（自检 / 兜底抓拍）
+
+/// 联机测试的 RTSP 半边：只发 DESCRIBE，看台账那条地址拉不拉得开、里面是不是 H.264/H.265。
+///
+/// 不做 SETUP/PLAY：那会在相机上占一条真会话，磅房几台机一起点测试容易把连接数吃满，
+/// 而"能不能拉开"这件事 DESCRIBE 的 SDP 已经答完了。
+/// 回 `(是否可用, 给人看的一句话)`，与抓拍半边 [`camera::probe_snapshot`] 同一个形状。
+pub fn probe_rtsp(target: &RtspTarget) -> (bool, String) {
+    let (ok, why, _) = probe_rtsp_info(target);
+    (ok, why)
+}
+
+/// 与 [`probe_rtsp`] 同源，额外带回实测到的编码，供 ONVIF 结论写清是 H.264 还是 H.265。
+pub fn probe_rtsp_info(target: &RtspTarget) -> (bool, String, Option<VideoCodec>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let uri = target.uri();
+    let mut session = match Session::new(target.clone(), stop) {
+        Ok(s) => s,
+        Err(why) => return (false, why, None),
+    };
+    let (head, sdp) = match session.call("DESCRIBE", &uri, &[("Accept", "application/sdp")]) {
+        Ok(v) => v,
+        Err(why) => return (false, why, None),
+    };
+    if head.status != 200 {
+        return (false, rtsp_failure("DESCRIBE", &head), None);
+    }
+    let text = String::from_utf8_lossy(&sdp).to_string();
+    match video_track(&uri, &text) {
+        Ok(track) => (
+            true,
+            format!(
+                "RTSP 可拉：{uri} · {} 载荷 {pt} · 预带参数集 {sets}",
+                track.codec.name(),
+                pt = track.payload_type,
+                sets = if track.parameter_sets.is_empty() { "无（等 IDR 内联）" } else { "有" },
+            ),
+            Some(track.codec),
+        ),
+        // 这句里已经写清是"没有可用视频轨"还是"地址不对"，原样交出去
+        Err(why) => (false, why, None),
+    }
+}
+
+/// 过磅抓拍的兜底半边：开一条会话、解出**第一帧** JPEG 就走人。
+///
+/// 给没有 HTTP 抓图端点的机型（TP-LINK 那类 ONVIF 通但 GetSnapshotUri 回
+/// ActionNotSupported 的）用：预览通道本来就能解出整帧，抓拍没必要另找一条 HTTP 路。
+///
+/// `budget` 必须明显大于子码流的一个 GOP（现场那台 I 帧间隔 50 ≈ 5 秒），否则每次都在
+/// 等关键帧的路上超时。超时/解不出统一 `Err(中文短句)`，由抓拍那边按无抓拍降级。
+pub fn capture_frame(target: &RtspTarget, budget: Duration) -> Result<Vec<u8>, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (mut session, track) = open_session(target, &stop)?;
+    let mut player = Player::new(&track)?;
+    let until = Instant::now() + budget;
+    loop {
+        if Instant::now() >= until {
+            session.teardown();
+            return Err(format!(
+                "{} 秒内没从 RTSP 解出一帧：码流的关键帧间隔太长或这台机此刻没在出图",
+                budget.as_secs()
+            ));
+        }
+        let (video_channel, video_pt) = (session.video_channel, session.video_pt);
+        match session.poll(Instant::now() + POLL_GAP)? {
+            Some(RtspMsg::Interleaved { channel, packet }) => {
+                let mut frames = player.on_packet(channel, video_channel, &packet, video_pt)?;
+                if let Some(frame) = frames.pop() {
+                    session.teardown();
+                    return Ok(frame.jpeg);
+                }
+            }
+            Some(RtspMsg::Response(head, _)) => {
+                if head.status >= 400 {
+                    session.teardown();
+                    return Err(rtsp_failure("收流", &head));
+                }
+            }
+            None => {}
+        }
+    }
+}
+
 // ============================================================ 推流线程
 
 /// 一台机的一条流的线程内状态。
 struct Player {
-    stream: H264Stream,
+    stream: NalStream,
     renderer: Renderer,
-    /// YUV→RGB 的中转缓冲。放在这里而不是 `Renderer` 里：解码出来的那一帧还借着
+    /// H.264 的 YUV→RGB 中转缓冲。放在这里而不是 `Renderer` 里：解码出来的那一帧还借着
     /// 解码器，同一时刻不能再从 `Renderer` 借一块 scratch 出来（见 [`Renderer::push`]）。
     rgb: Vec<u8>,
+    /// H.265 的 4:2:0 平面 YUV → packed YCbCr 中转缓冲，理由同上。
+    ycbcr: Vec<u8>,
     last_frame: Instant,
     seq: u64,
     // ---- 临时诊断（定位 8fps 到底卡在哪一段）：一个滚动 ~1 秒窗口内的计数，够定位就删。
@@ -1160,13 +1714,14 @@ struct Player {
 
 impl Player {
     fn new(track: &VideoTrack) -> Result<Self, String> {
-        let mut renderer = Renderer::new()?;
+        let mut renderer = Renderer::new(track.codec)?;
         renderer.set_parameter_sets(&track.parameter_sets);
         renderer.prime(&track.parameter_sets);
         Ok(Self {
-            stream: H264Stream::default(),
+            stream: NalStream::new(track.codec, track.hevc_donl),
             renderer,
             rgb: Vec::new(),
+            ycbcr: Vec::new(),
             last_frame: Instant::now(),
             seq: 0,
             dbg_win_start: Instant::now(),
@@ -1227,7 +1782,7 @@ impl Player {
         self.dbg_packets += 1;
         for au in self.stream.feed(rtp.payload, rtp.timestamp, rtp.marker) {
             self.dbg_au += 1;
-            if let Some(frame) = self.renderer.push(au, &mut self.rgb)? {
+            if let Some(frame) = self.renderer.push(au, &mut self.rgb, &mut self.ycbcr)? {
                 out.push(frame);
             }
         }
@@ -1322,7 +1877,7 @@ fn drive(
         }
         if player.last_frame.elapsed() >= FRAME_STARVE {
             return Err(format!(
-                "{} 秒没出一帧：可能掉线，或这台机的子码流停了",
+                "{} 秒没出一帧：可能掉线，或这台机的视频码流停了",
                 FRAME_STARVE.as_secs()
             ));
         }
@@ -1465,12 +2020,15 @@ thread_local! {
     static APP: std::cell::RefCell<Option<AppHandle>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 一路活的会话（线程 + 停止位 + 引用计数）。
+/// 一路活的会话（线程 + 停止位 + 引用计数 + 建会话时的台账配置指纹）。
 struct Entry {
     stop: Arc<AtomicBool>,
     joiner: Option<JoinHandle<()>>,
     refs: u32,
     live: Arc<Mutex<StreamStatus>>,
+    /// 建这条会话时台账里这台相机的配置快照（见 `fingerprint_of`）。
+    /// 配置一变就得停旧起新，否则改了 RTSP 地址/端口/口令还在连旧的那台。
+    fingerprint: String,
 }
 
 /// Tauri 托管状态：`app.manage(camera_stream::CameraStreamHub::default())`。
@@ -1486,6 +2044,35 @@ struct HubState {
     generation: u64,
 }
 
+/// 一次 `acquire` 的决策：复用旧会话（引用 +1），还是按新配置重建。
+/// 抽成纯判定是为了能离线钉住「配置一变就重建、且继承旧引用数」这条契约。
+#[derive(Debug)]
+enum AcquirePlan {
+    Reuse(u32),
+    Rebuild { inherited_refs: u32 },
+}
+
+impl HubState {
+    fn plan_acquire(&self, code: &str, fingerprint: &str) -> AcquirePlan {
+        let alive = self
+            .entries
+            .get(code)
+            .is_some_and(|e| lock(&e.live).running);
+        if alive {
+            if let Some(e) = self.entries.get(code) {
+                return if e.fingerprint == fingerprint {
+                    AcquirePlan::Reuse(e.refs.saturating_add(1))
+                } else {
+                    // 配置变了：旧订阅者不会重复 start，把他们的引用数迁到新会话，
+                    // 否则他们随后 stop 一次就把新会话提前关了。
+                    AcquirePlan::Rebuild { inherited_refs: e.refs.max(1) }
+                };
+            }
+        }
+        AcquirePlan::Rebuild { inherited_refs: 1 }
+    }
+}
+
 impl CameraStreamHub {
     pub fn snapshot(&self, code: &str) -> Option<StreamStatus> {
         let g = lock(&self.inner);
@@ -1495,35 +2082,37 @@ impl CameraStreamHub {
         Some(s)
     }
 
-    /// 订一路流：已经在跑就只是引用 +1，否则起线程。
+    /// 订一路流：活会话且配置没变就只是引用 +1，否则按最新台账起线程。
     ///
     /// 引用计数是 React 那侧的现实逼出来的：工作台一格 + 放大弹窗两处同看一台机，
     /// 关弹窗不该把工作台那一格的画面也停掉。
+    /// 配置变更时（如改了 RTSP 地址/端口/口令）活会话不能复用：停旧线程，把旧订阅者的
+    /// 引用数迁到新会话上，避免他们随后 stop 时把新会话提前关掉。
     fn acquire(
         &self,
         app: &AppHandle,
         target: RtspTarget,
+        fingerprint: String,
     ) -> Result<StreamStatus, String> {
         let mut guard = lock(&self.inner);
         let code = target.code.clone();
         // `running` 由线程自己在退出前置假，所以它是"这条会话还活着"的唯一凭据。
-        let alive = guard
-            .entries
-            .get(&code)
-            .is_some_and(|e| lock(&e.live).running);
-        if alive {
-            if let Some(entry) = guard.entries.get_mut(&code) {
-                entry.refs = entry.refs.saturating_add(1);
-                // 先抄成局部量：闭包借的是 `entry.live`，再在闭包里读 `entry.refs`
-                // 就等于同一时刻把整个 entry 借两遍。
-                let refs = entry.refs;
-                // 存进 live 里那份：状态事件由流线程自己发，它读的是这一份。
-                touch(&entry.live, |s| s.refs = refs);
-                let mut s = lock(&entry.live).clone();
-                s.refs = refs;
-                return Ok(s);
+        let initial_refs = match guard.plan_acquire(&code, &fingerprint) {
+            AcquirePlan::Reuse(refs) => {
+                if let Some(entry) = guard.entries.get_mut(&code) {
+                    entry.refs = refs;
+                    // 先抄成局部量：闭包借的是 `entry.live`，再在闭包里读 `entry.refs`
+                    // 就等于同一时刻把整个 entry 借两遍。
+                    // 存进 live 里那份：状态事件由流线程自己发，它读的是这一份。
+                    touch(&entry.live, |s| s.refs = refs);
+                    let mut s = lock(&entry.live).clone();
+                    s.refs = refs;
+                    return Ok(s);
+                }
+                1
             }
-        }
+            AcquirePlan::Rebuild { inherited_refs } => inherited_refs,
+        };
         if let Some(dead) = guard.entries.remove(&code) {
             // 线程已经不在了却还占着一路（解码器崩过一次被兜住）：不摘掉它，
             // 下面根本不会起重建的那条，这一格就永远停在"报错"直到重启程序。
@@ -1542,7 +2131,7 @@ impl CameraStreamHub {
             phase: PHASE_CONNECTING.to_string(),
             generation,
             started_at,
-            refs: 1,
+            refs: initial_refs,
             ..StreamStatus::default()
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1560,12 +2149,35 @@ impl CameraStreamHub {
             Entry {
                 stop,
                 joiner: Some(joiner),
-                refs: 1,
+                refs: initial_refs,
                 live: live.clone(),
+                fingerprint,
             },
         );
         let snap = lock(&live).clone();
         Ok(snap)
+    }
+
+    /// 台账配置变了：停掉这一路旧会话。前端收到 `device://config-changed` 会重订，
+    /// 所以这里不把旧引用数迁给谁；直接收线程、发一条 running=false 的状态（不报 error）
+    /// 让旧画面不再被当作仍在流。没有这一路时返回 false。
+    pub fn invalidate(&self, app: &AppHandle, code: &str) -> bool {
+        let mut guard = lock(&self.inner);
+        let Some(entry) = guard.entries.remove(code) else { return false };
+        entry.stop.store(true, Ordering::SeqCst);
+        if let Some(j) = entry.joiner {
+            let _ = j.join();
+        }
+        let mut status = lock(&entry.live).clone();
+        status.running = false;
+        status.connected = false;
+        status.refs = 0;
+        status.phase = PHASE_CONNECTING.to_string();
+        status.error = None;
+        // 事件在锁外发：持锁 emit 等于让 JS 侧的同步回调有机会反过来抢同一把锁
+        drop(guard);
+        let _ = app.emit(CAMERA_STATUS_EVENT, &status);
+        true
     }
 
     /// 退订一路。引用归零才停线程并**等它退出**：RTSP 会话留在摄像机侧不管，
@@ -1689,9 +2301,31 @@ fn hub_of(app: &AppHandle) -> Result<CameraStreamHub, String> {
 
 // ============================================================ 命令层
 
+/// 一路 RTSP 会话依赖的台账配置指纹。凡是会影响"连哪台、怎么连"的字段都在 `config_json`
+/// 里（host / user / password / snapshotUrl / previewUrl / rtspUrl / rtspPort / auth /
+/// onvifPath），口令若哪天拆进 `secret_json` 也要一并拼进来——台账一改，活会话的指纹就
+/// 对不上，下次开流自动停旧起新。
+pub(crate) fn fingerprint_of(row: &camera::LiveRow) -> String {
+    format!(
+        "{}|{}|{}",
+        row.code,
+        row.config_json,
+        row.secret_json.clone().unwrap_or_default()
+    )
+}
+
+/// 设备配置写命令提交后调用：停掉这一路可能还在用旧参数的 RTSP 会话。
+/// 前端收到 `device://config-changed` 会重新订阅并按新台账开流。
+pub fn invalidate_stream(app: &AppHandle, code: &str) {
+    if let Ok(hub) = hub_of(app) {
+        hub.invalidate(app, code);
+    }
+}
+
 /// 打开一路预览：**一条 RTSP 会话 + 一个解码线程**，之后画面靠事件推，前端不再轮询。
 ///
-/// 重复调用是安全的：同一个 `code` 只有一条会话，多出来的订阅只把引用计数加一。
+/// 重复调用是安全的：同一个 `code` 且配置未变时只有一条会话，多出来的订阅只把引用计数加一；
+/// 配置已变则停旧起新、继承旧引用数，保证改完参数不必重启程序就能看到新画面。
 /// 台账非法（Mock 档 / 已停用 / 本机 USB 机 / 认不出该怎么拉流）一律 `Err(中文短句)`，
 /// 由那一格显示在自己的框里——不弹框、不拦称重（04 §4.2 失败降级）。
 #[command]
@@ -1701,7 +2335,8 @@ pub async fn camera_stream_start(app: AppHandle, code: String) -> Result<StreamS
     }, "摄像机预览配置")
         .await?;
     let target = rtsp_target(&row)?;
-    hub_of(&app)?.acquire(&app, target)
+    let fingerprint = fingerprint_of(&row);
+    hub_of(&app)?.acquire(&app, target, fingerprint)
 }
 
 /// 退订一路（引用归零才真停线程并等它退出）。没在流时回 `None`，不报错。
@@ -1720,12 +2355,14 @@ pub fn camera_stream_status(app: AppHandle, code: String) -> Result<Option<Strea
 // ============================================================ 测试
 //
 // `Session::call` 的认证回退是纯网络状态机，集成测试（tests/）够不着私有项，
-// 这里用本机回环上的假相机把它钉死。三条剧本对应三个真坑：
+// 这里用本机回环上的假相机把它钉死。四条剧本对应四个真坑：
 //  - 相机在 401 后关掉这条 TCP：必须换连接**从头**再走质询（旧 nonce 绑旧连接，
 //    搬过去必吃 401——这正是现场"口令没错却报 DESCRIBE 被拒绝"的那条路径）；
 //  - 同连接上 401 回了**新** nonce（stale/轮换）：照新的再答一趟；
 //  - 同一个质询答过还是 401：口令/权限层面的拒绝，就地交出状态码，绝不无限重打
-//    （海康把每次 401 计进登录失败次数，兜圈子会把好账号撞进锁定）。
+//    （海康把每次 401 计进登录失败次数，兜圈子会把好账号撞进锁定）；
+//  - 一个 401 里**并列**给了 Basic 与 Digest（TP-LINK 实测）：只挑一条去答会赌错，
+//    答错那种就换另一种，两种都答过仍 401 才算被拒。
 
 #[cfg(test)]
 mod tests {
@@ -1743,10 +2380,12 @@ mod tests {
         }
     }
 
-    /// 假相机的一条"剧本"：收到请求 → 回 `status_line`（可带质询）→ 要不要掐线。
+    /// 假相机的一条"剧本"：收到请求 → 回 `status_line`（可带一到两条质询）→ 要不要掐线。
+    /// `chals` 是并列的 `WWW-Authenticate` 头，空切片表示不带——一台机同时报 Basic 和 Digest
+    /// 是这个模块里唯一需要复现的真实形状（TP-LINK 现场实测），单条字段表达不了。
     struct Step {
         status_line: &'static str,
-        challenge: Option<&'static str>, // WWW-Authenticate 原文，None 表示不带
+        chals: &'static [&'static str],
         close_after: bool,
     }
 
@@ -1788,7 +2427,7 @@ mod tests {
                     }
                     seen2.lock().unwrap().push(req);
                     let mut resp = format!("RTSP/1.0 {}\r\nCSeq: 1\r\n", step.status_line);
-                    if let Some(ch) = step.challenge {
+                    for ch in step.chals {
                         resp.push_str(&format!("WWW-Authenticate: {ch}\r\n"));
                     }
                     resp.push_str("\r\n");
@@ -1819,15 +2458,15 @@ mod tests {
         let (port, seen, _h) = fake_camera(vec![
             Step {
                 status_line: "401 Unauthorized",
-                challenge: Some(r#"Digest realm="IP Camera", nonce="A""#),
+                chals: &[r#"Digest realm="IP Camera", nonce="A""#],
                 close_after: true,
             },
             Step {
                 status_line: "401 Unauthorized",
-                challenge: Some(r#"Digest realm="IP Camera", nonce="B""#),
+                chals: &[r#"Digest realm="IP Camera", nonce="B""#],
                 close_after: false,
             },
-            Step { status_line: "200 OK", challenge: None, close_after: false },
+            Step { status_line: "200 OK", chals: &[], close_after: false },
         ]);
         let (head, _) = call_with(port).expect("换连接从头重走质询后应能拿到 200");
         assert_eq!(head.status, 200);
@@ -1843,15 +2482,15 @@ mod tests {
         let (port, seen, _h) = fake_camera(vec![
             Step {
                 status_line: "401 Unauthorized",
-                challenge: Some(r#"Digest realm="IP Camera", nonce="A""#),
+                chals: &[r#"Digest realm="IP Camera", nonce="A""#],
                 close_after: false,
             },
             Step {
                 status_line: "401 Unauthorized",
-                challenge: Some(r#"Digest realm="IP Camera", nonce="B""#),
+                chals: &[r#"Digest realm="IP Camera", nonce="B""#],
                 close_after: false,
             },
-            Step { status_line: "200 OK", challenge: None, close_after: false },
+            Step { status_line: "200 OK", chals: &[], close_after: false },
         ]);
         let (head, _) = call_with(port).expect("新质询要重签再打");
         assert_eq!(head.status, 200);
@@ -1865,12 +2504,12 @@ mod tests {
         let (port, seen, _h) = fake_camera(vec![
             Step {
                 status_line: "401 Unauthorized",
-                challenge: Some(r#"Digest realm="IP Camera", nonce="A""#),
+                chals: &[r#"Digest realm="IP Camera", nonce="A""#],
                 close_after: false,
             },
             Step {
                 status_line: "401 Unauthorized",
-                challenge: Some(r#"Digest realm="IP Camera", nonce="A""#),
+                chals: &[r#"Digest realm="IP Camera", nonce="A""#],
                 close_after: false,
             },
         ]);
@@ -1878,5 +2517,142 @@ mod tests {
         assert_eq!(head.status, 401);
         assert!(is_auth_failure(&rtsp_failure("DESCRIBE", &head)));
         assert_eq!(seen.lock().unwrap().len(), 2, "同一个质询只答一次");
+    }
+
+    #[test]
+    fn basic_challenge_is_answered_with_basic_credentials() {
+        // 现场那台 TP-LINK（192.168.1.60）只回 `Basic realm="TP-LINK IP-Camera"`，
+        // 台账里 ONVIF 检测填的却是 digest。旧客户端认不出 Basic，直接一句"质询不是 Digest"
+        // 把一台口令正确、能出画面的相机报成认证失败。
+        let (port, seen, _h) = fake_camera(vec![
+            Step {
+                status_line: "401 Unauthorized",
+                chals: &[r#"Basic realm="TP-LINK IP-Camera""#],
+                close_after: false,
+            },
+            Step { status_line: "200 OK", chals: &[], close_after: false },
+        ]);
+        let (head, _) = call_with(port).expect("Basic 质询要答得出去");
+        assert_eq!(head.status, 200);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "匿名一趟 + Basic 应答一趟");
+        assert!(!seen[0].contains("Authorization"), "第一趟照旧匿名试探：{}", seen[0]);
+        assert!(
+            seen[1].contains("Authorization: Basic YWRtaW46cHc="),
+            "Basic 就是把 user:password 原样 base64，不该去签 nonce：{}",
+            seen[1]
+        );
+    }
+
+    #[test]
+    fn basic_challenge_answered_once_too() {
+        // Basic 没有 nonce，判"答过没答过"只能看这趟带的头。答了还是 401＝口令/权限被拒，
+        // 就地交出，绝不循环——和 Digest 那条同一个道理。
+        let (port, seen, _h) = fake_camera(vec![
+            Step {
+                status_line: "401 Unauthorized",
+                chals: &[r#"Basic realm="IP-Camera""#],
+                close_after: false,
+            },
+            Step {
+                status_line: "401 Unauthorized",
+                chals: &[r#"Basic realm="IP-Camera""#],
+                close_after: false,
+            },
+        ]);
+        let (head, _) = call_with(port).expect("401 原样交回，不该报错");
+        assert_eq!(head.status, 401);
+        assert!(is_auth_failure(&rtsp_failure("DESCRIBE", &head)));
+        assert_eq!(seen.lock().unwrap().len(), 2, "同一个质询只答一次");
+    }
+
+    #[test]
+    fn a_challenge_that_is_neither_digest_nor_basic_says_which() {
+        // 认不出的方案（NTLM/Negotiate 那类）要给一句能照着查的话，而不是"401"了事。
+        let (port, _seen, _h) = fake_camera(vec![Step {
+            status_line: "401 Unauthorized",
+            chals: &["Negotiate TlRMTVNTUAABAAAAl4I4"],
+            close_after: false,
+        }]);
+        let err = call_with(port).expect_err("既不支持的方案不该被当成认证成功");
+        assert!(err.contains("既不是 Digest 也不是 Basic"), "回话要点名方案：{err}");
+        assert!(err.contains("Negotiate"), "回话要带上相机实际给的那句：{err}");
+    }
+
+    #[test]
+    fn dual_challenge_switches_from_the_rejected_scheme_to_the_other_one() {
+        // 现场那台 TP-LINK 的一个 401 里**并列**回了 Basic 与 Digest（两次抓包各看到一条，
+        // 说明两条都在，只是 `HttpHead.www_authenticate` 同名头只留最后一个）。
+        // 只照第一条去答＝赌运气：赌错就好端端把一台能出画面的机报成"认证被拒"。
+        // 剧本：匿名 → 401(digest A + basic) → 答 digest → 又原样退回 → 换 basic → 200。
+        let both: &[&str] = &[
+            r#"Digest realm="TP-LINK IP-Camera", nonce="A""#,
+            r#"Basic realm="TP-LINK IP-Camera""#,
+        ];
+        let (port, seen, _h) = fake_camera(vec![
+            Step { status_line: "401 Unauthorized", chals: both, close_after: false },
+            Step { status_line: "401 Unauthorized", chals: both, close_after: false },
+            Step { status_line: "200 OK", chals: &[], close_after: false },
+        ]);
+        let (head, _) = call_with(port).expect("digest 被拒后要用 basic 再答一趟");
+        assert_eq!(head.status, 200);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "匿名 + 两种方案各一趟：{seen:?}");
+        assert!(seen[1].contains("Authorization: Digest"), "先试设备给的第一个方案：{}", seen[1]);
+        assert!(
+            seen[2].contains("Authorization: Basic YWRtaW46cHc="),
+            "同一种被原样退回就得换并列的另一种：{}",
+            seen[2]
+        );
+    }
+
+    #[test]
+    fn both_schemes_answered_still_surrenders_after_three_requests() {
+        // 两种都答过还是 401：这就是口令/权限被拒，第四趟都不许发（相机的失败计数经不起兜圈）。
+        let both: &[&str] = &[
+            r#"Digest realm="IP-Camera", nonce="A""#,
+            r#"Basic realm="IP-Camera""#,
+        ];
+        let (port, seen, _h) = fake_camera(vec![
+            Step { status_line: "401 Unauthorized", chals: both, close_after: false },
+            Step { status_line: "401 Unauthorized", chals: both, close_after: false },
+            Step { status_line: "401 Unauthorized", chals: both, close_after: false },
+        ]);
+        let (head, _) = call_with(port).expect("401 原样交回，不该报错");
+        assert_eq!(head.status, 401);
+        assert!(is_auth_failure(&rtsp_failure("DESCRIBE", &head)));
+        assert_eq!(seen.lock().unwrap().len(), 3, "匿名 + 两种方案，到此为止");
+    }
+
+    #[test]
+    fn config_change_rebuilds_session_and_inherits_refs() {
+        // 改了 RTSP 地址/端口/口令后，活会话不能因为 code 没变就被复用；
+        // 同时旧订阅者的引用数要迁到新会话，免得他们 stop 时把新会话提前关掉。
+        let mut state = HubState::default();
+        state.entries.insert(
+            "cam1".into(),
+            Entry {
+                stop: Arc::new(AtomicBool::new(false)),
+                joiner: None,
+                refs: 2,
+                live: Arc::new(Mutex::new(StreamStatus {
+                    code: "cam1".into(),
+                    running: true,
+                    ..StreamStatus::default()
+                })),
+                fingerprint: "cfg-A".into(),
+            },
+        );
+        assert!(matches!(state.plan_acquire("cam1", "cfg-A"), AcquirePlan::Reuse(3)));
+        match state.plan_acquire("cam1", "cfg-B") {
+            AcquirePlan::Rebuild { inherited_refs } => assert_eq!(inherited_refs, 2),
+            other => panic!("配置变了必须重建，实际 {other:?}"),
+        }
+        // 会话已经死了（线程自己退出）：无论指纹相同与否都重建，引用数归 1
+        lock(&state.entries["cam1"].live).running = false;
+        match state.plan_acquire("cam1", "cfg-B") {
+            AcquirePlan::Rebuild { inherited_refs } => assert_eq!(inherited_refs, 1),
+            other => panic!("死会话必须重建，实际 {other:?}"),
+        }
     }
 }

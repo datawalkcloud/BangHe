@@ -519,8 +519,8 @@ fn every_migration_file_is_registered() {
 ///  第 31、32 张是 0043/0045 的 `custom_field` / `custom_field_value`，档案自定义字段的字典与值；
 ///  第 33 张是 0046 的 `bank` 开户银行两级字典，02 §M6；
 ///  第 34、35 张是 0047 的 `payment_method_def` 与 0009 的 `card`（§9.26/§9.36）；
-///  第 36 张起是 0052 的 `disbursement_org` / `party_disbursement_contract`——代发资格与签约，
-///  见 briefs/农户签约与粮款代发-产品规划.md）
+/// 第 36、37 张是 0052 的 `disbursement_org` / `party_disbursement_contract`——代发资格与签约；
+///  第 38 张是 0056 的 `fund_account` 企业资金账户，见 §9.39；0057 新增农户单位收款账户，见 §9.40）
 #[test]
 fn doc_section9_table_set_matches_database() {
     let doc = parse_doc();
@@ -532,7 +532,7 @@ fn doc_section9_table_set_matches_database() {
         declared, actual,
         "§9 声明的表与实际库不一致（左=文档 右=实际）。schema_migration 已由执行器建，不参与比对"
     );
-    assert_eq!(declared.len(), 36, "§9 应当是 36 张表");
+    assert_eq!(declared.len(), 38, "§9 应当是 38 张表");
 }
 
 /// 剥掉部分索引写法带来的 `WHERE ...` 尾巴：`UNIQUE WHERE NOT NULL` 描述的是
@@ -2413,4 +2413,20 @@ fn migration_0050_rescues_a_db_stuck_with_orphan_agency_print_rows() {
         .query_row("SELECT COUNT(*) FROM schema_migration WHERE name = '0050_print_log_trim_doc_type.sql'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(recorded, 1, "0050 必须成功记账，库不再停在 0049");
+}
+
+#[test]
+fn migration_0057_preserves_existing_party_bank_details() {
+    let idx = MIGRATIONS.iter().position(|m| m.name == "0057_party_bank_account.sql").unwrap();
+    let mut conn = in_memory_migrated("test", &MIGRATIONS[..idx]).unwrap();
+    conn.execute_batch("INSERT INTO party(id,name,party_type,bank_account_enc,bank_name,created_at,created_by)
+        VALUES(9551,'甲','farmer',CAST('0012345678' AS BLOB),'农行','2026-01-01',1),
+              (9552,'乙','company',NULL,NULL,'2026-01-01',1)").unwrap();
+    migrate::apply_with(&mut conn,"test",None,None,&MIGRATIONS[..=idx]).unwrap();
+    let accounts = banghe_lib::party_banks::list(&conn,9551).unwrap();
+    assert_eq!(accounts.len(),1);
+    assert_eq!(accounts[0].tail,"5678");
+    assert_eq!(accounts[0].holder,"甲");
+    assert!(accounts[0].is_default);
+    assert!(banghe_lib::party_banks::list(&conn,9552).unwrap().is_empty());
 }

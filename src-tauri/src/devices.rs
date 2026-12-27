@@ -47,7 +47,7 @@ use std::time::Instant;
 use chrono::Local;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 use crate::auth::AuthProfile;
 use crate::codes::next_code;
@@ -56,6 +56,28 @@ use crate::orders::{audit, read_only, write_tx};
 /// 写台账要求的岗位。`src/store/session.ts` 的 `device.manage` 只发给站长，
 /// 这里再判一次——前端被改也越不过去（05 §6.1）。
 const DEVICE_ROLES: &[&str] = &["station_master"];
+
+/// 设备台账写成功后广播的事件名，与 `src/lib/camera-stream.ts` 的 `DEVICE_CONFIG_CHANGED_EVENT` 同源。
+///
+/// 为什么需要它：地磅读数线程、相机 RTSP 会话、设备中心的「联机测试通过」结论都是**按改动前
+/// 的台账模板建起来的**，只写库不通知它们，现场就会看到「参数存了、画面/报错/绿灯还是旧的」。
+/// 所有真正改了 `device_config` 的命令提交后一律发这一条，订阅方各自失效或重建；
+/// 相机会话自己还会比对配置指纹，连不经此命令的改库（恢复备份）也能在下次开流时自愈。
+pub const DEVICE_CONFIG_CHANGED_EVENT: &str = "device://config-changed";
+
+/// 事件载荷：只带 `code`，订阅方按自己关心的那台机过滤。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceConfigChanged {
+    pub code: String,
+}
+
+fn emit_config_changed(app: &AppHandle, code: &str) {
+    // 先停掉这一路按旧参数建起来的 RTSP 会话（若还活着），再通知界面重订。
+    // 顺序不能反：先通知会让前端在旧会话还在时重开，徒增一次连接。
+    crate::camera_stream::invalidate_stream(app, code);
+    let _ = app.emit(DEVICE_CONFIG_CHANGED_EVENT, DeviceConfigChanged { code: code.to_string() });
+}
 
 /// `device_config.kind` 的 CHECK 值域（03 §9.20），与 `src/lib/constants.ts` 的 `DeviceKind`、
 /// `domain/enums.rs` 的 `DeviceKind::VALUES` 与 0024 迁移的 CHECK 同源（四处同批改，
@@ -567,12 +589,33 @@ pub struct UpdateDeviceInput {
     pub operator_id: Option<i64>,
 }
 
+/// 换驱动后必须清掉的「对侧寻址键」。
+///
+/// 保存配置走合并语义（表单没露出的键保留，避免把自动探测回填的 RTSP 路径抹掉），
+/// 但同一台设备换驱动后，旧那一套寻址键会跟着合并回来，运行时按旧键分叉就是
+/// 「改了参数不生效」的根源（本机 USB ↔ 内网 ONVIF、ESC/POS 直连 ↔ 打印队列）。
+/// 这里按 `kind + driver` 声明互斥键组，新增驱动/类型时只需补这一处。
+fn stale_config_keys(kind: &str, driver: &str) -> &'static [&'static str] {
+    match (kind, driver) {
+        ("camera", "local_uvc") => &[
+            "host", "port", "user", "password", "snapshotUrl", "previewUrl",
+            "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort",
+            "auth", "onvifPath",
+        ],
+        ("camera", _) => &["transport", "deviceName", "deviceId"],
+        ("printer", "escpos_usbprint" | "raw_escpos") => &["rawQueue"],
+        ("printer", _) => &["vid", "pid", "transport"],
+        _ => &[],
+    }
+}
+
 /// 编辑已登记设备（改名称 / 驱动 / 关键参数 / 默认标记）。
 ///
 /// **编码与类型不可改**：编码是台账主键、被磅单打印留痕与外键引用，改它会把历史接不上；
 /// 类型锁死是因为换 `kind` 等于换一整套 config 语义与探测通道——错录类型应「停用 + 重新登记」。
 /// `config` 走**合并**（与 [`update_device_config`] 同口径）：表单没露出的键保留不动，绝不
-/// 因为"这次没提交"就把现场配好的参数悄悄抹掉。改了驱动或配置就把上次联机结论作废、回到
+/// 因为"这次没提交"就把现场配好的参数悄悄抹掉；只对换驱动后互斥的对侧寻址键做清理
+/// （见 [`stale_config_keys`]）。改了驱动或配置就把上次联机结论作废、回到
 /// 未检测——不留着"参数都变了还挂上次绿标"的假在线（02 §M9 的精神）。
 pub fn update_device(conn: &Connection, actor: &AuthProfile, input: UpdateDeviceInput) -> Result<DeviceConfig, String> {
     let name = input.name.trim().to_string();
@@ -592,6 +635,11 @@ pub fn update_device(conn: &Connection, actor: &AuthProfile, input: UpdateDevice
     let mut next = d.config.clone();
     for (k, v) in &input.config {
         next.insert(k.clone(), v.clone());
+    }
+    // 换驱动后清掉对侧残留键（含此前已存成混合配置的台账），否则切完驱动的
+    // 相机仍带着 transport=local，实时画面、联机测试与抓拍都会走回旧 USB 摄像头。
+    for k in stale_config_keys(&input.kind, &driver) {
+        next.remove(*k);
     }
     let new_cfg = config_json(&next);
     let driver_changed = driver != d.driver;
@@ -653,35 +701,22 @@ pub fn update_device(conn: &Connection, actor: &AuthProfile, input: UpdateDevice
     load_device(conn, d.id)?.ok_or_else(|| "设备修改保存失败：改动后读不到该行".to_string())
 }
 
-/// 删除设备（错录清理）。**有业务历史的一律拒删**：只要被任一称重记录 `device_id`
-/// 或抓拍附件 `source_device_id` 引用，删掉会把那些磅单/照片的"哪台设备采的"删成悬空、
-/// 审计接不上（02 §M9 要可追溯）——这类只能「停用」（留在台账、不再参与作业）。
-/// 只有两处引用都为 0 才真删；拒绝不写任何行（`write_tx` 见 Err 回滚也无所谓）。
+/// 删除设备（错录清理）。**一律允许删**：设备与磅单/照片只是"哪台设备采的"出处关系，
+/// 保留这层关系意义不大——重要的是照片本身。删除时把子表出处置 NULL
+/// （`weigh_record.device_id`、`attachment.source_device_id`，两列都可空），
+/// 磅单读数与抓拍照片文件原样保留，绝不删子表任何一行。
 pub fn delete_device(conn: &Connection, actor: &AuthProfile, code: &str) -> Result<Vec<DeviceConfig>, String> {
     let d = device_by_code(conn, code)?;
-    let refs: [(&str, &str); 2] = [
-        ("weigh_record", "SELECT COUNT(*) FROM weigh_record WHERE device_id = ?1"),
-        ("attachment", "SELECT COUNT(*) FROM attachment WHERE source_device_id = ?1"),
-    ];
-    let mut total: i64 = 0;
-    let mut hits: Vec<String> = Vec::new();
-    for (table, sql) in refs {
-        let n: i64 = conn
-            .query_row(sql, params![d.id], |r| r.get(0))
-            .map_err(|e| format!("检查设备引用失败：{e}"))?;
-        total += n;
-        if n > 0 {
-            hits.push(format!("{table} {n} 条"));
-        }
-    }
-    if total > 0 {
-        return Err(format!(
-            "设备「{}」已被{}引用，删除会让这些磅单/照片的设备出处悬空、审计接不上——不能删，请改用「停用」（留在台账、不再参与作业）",
-            d.name,
-            hits.join("、")
-        ));
-    }
-
+    let n_records: i64 = conn
+        .query_row("SELECT COUNT(*) FROM weigh_record WHERE device_id = ?1", params![d.id], |r| r.get(0))
+        .map_err(|e| format!("统计设备引用失败：{e}"))?;
+    let n_captures: i64 = conn
+        .query_row("SELECT COUNT(*) FROM attachment WHERE source_device_id = ?1", params![d.id], |r| r.get(0))
+        .map_err(|e| format!("统计设备引用失败：{e}"))?;
+    conn.execute("UPDATE weigh_record SET device_id = NULL WHERE device_id = ?1", params![d.id])
+        .map_err(|e| format!("解除设备引用失败：{e}"))?;
+    conn.execute("UPDATE attachment SET source_device_id = NULL WHERE source_device_id = ?1", params![d.id])
+        .map_err(|e| format!("解除设备引用失败：{e}"))?;
     conn.execute("DELETE FROM device_config WHERE id = ?1", params![d.id])
         .map_err(|e| format!("删除设备失败：{e}"))?;
     audit(
@@ -690,7 +725,10 @@ pub fn delete_device(conn: &Connection, actor: &AuthProfile, code: &str) -> Resu
         "device.delete",
         "device_config",
         &d.code,
-        Some(&format!("删除 {}（{} · 驱动 {}），无任何业务历史", d.name, d.kind, d.driver)),
+        Some(&format!(
+            "删除 {}（{} · 驱动 {}）；称重记录出处置空 {} 条、抓拍附件出处置空 {} 条（照片与读数原样保留）",
+            d.name, d.kind, d.driver, n_records, n_captures
+        )),
         None,
     );
     list_devices(conn)
@@ -710,10 +748,16 @@ pub enum ProbePlan {
     IdCard,
     /// 地磅：本机通道就是那条串口读数流（正在收数即在线；没在流时一次性开端口试读几帧）
     Scale,
-    /// 内网摄像机：按台账端点真抓一次图（与过磅抓拍、工作台预览同一条 `grab` 通道，
-    /// 测过就等于出得来图）。`max_bytes` 是这次读台账时算出的单图上限。
+    /// 内网摄像机：两条通道分开验——HTTP 抓图（磅单附图吃这条）与 RTSP 拉流
+    /// （工作台实时画面吃这条）。一台机**允许只通一条**：TP-LINK 那类 ONVIF 通但设备根本
+    /// 没有 HTTP 抓图端点，抓拍走的是 RTSP 取帧兜底（见 `camera::snapshot_for`）。
+    /// 建不出端点的那条通道，`*_note` 是台账给的原话，直接进回话，不由探测另编一句。
     Camera {
-        target: crate::camera::SnapshotTarget,
+        snapshot: Option<crate::camera::SnapshotTarget>,
+        snapshot_note: Option<String>,
+        stream: Option<crate::camera_stream::RtspTarget>,
+        stream_note: Option<String>,
+        /// 这次读台账时算出的单图上限
         max_bytes: usize,
     },
     /// 本机没有这条驱动对应的探测通道（含已退役的串口扫码枪：台账里若仍留着旧 scanner 行，走这里）
@@ -792,7 +836,8 @@ pub fn probe_plan(conn: &Connection, code: &str) -> Result<ProbePlan, String> {
         }
         return Ok(ProbePlan::Scale);
     }
-    // 内网摄像机：探的就是抓拍与工作台预览那条 HTTP 通道，测过＝磅单出得来图、画面看得见。
+    // 内网摄像机：探的是**过磅抓拍**与**工作台实时画面**这两条真通道（HTTP 抓图 / RTSP 拉流），
+    // 测过＝磅单出得来图、画面看得见。
     // Mock / 停用 / 本机 USB 三条**绝不开口**：本机机的探测通道只存在于 WebView2 里
     // （`src/lib/local-camera.ts` 的 probeLocalCamera 真开一次流），服务端去抓它只会
     // 拿一句"未配置 host"，把一台好机器报成故障。
@@ -819,25 +864,46 @@ pub fn probe_plan(conn: &Connection, code: &str) -> Result<ProbePlan, String> {
                 r.get::<_, Option<String>>(0)
             })
             .unwrap_or(None);
-        return match crate::camera::target_from_config(d.id, &d.code, &cfg, secret.as_deref()) {
-            Ok(target) => Ok(ProbePlan::Camera {
-                target,
-                max_bytes: crate::camera::max_snapshot_bytes(conn),
-            }),
-            // 配置非法不是"探测失败"而是"没配好"：回话要指向设备中心那几个输入框，而不是记一次网络故障
-            Err(reason) => Ok(ProbePlan::NotWired { message: reason }),
+        let snapshot = crate::camera::target_from_config(d.id, &d.code, &cfg, secret.as_deref());
+        // 拉流那条通道**不看抓图路径配没配**：`rtsp_target_for` 直接从台账 host + rtspUrl 拼，
+        // 否则一台只出 RTSP 的相机会被判成"整机不可用"，实时画面也被一并关死。
+        let stream = crate::camera_stream::rtsp_target_for(&d.code, &cfg, secret.as_deref());
+        // 两条都建不起来才是"没配好"：回话要同时点名，现场才知道该补哪个框。
+        if let (Err(s), Err(r)) = (&snapshot, &stream) {
+            return Ok(ProbePlan::NotWired { message: format!("抓拍与实时画面两条通道都没配起来：{s}｜{r}") });
+        }
+        let (snapshot, snapshot_note) = match snapshot {
+            Ok(t) => (Some(t), None),
+            Err(e) => (None, Some(e)),
         };
+        let (stream, stream_note) = match stream {
+            Ok(t) => (Some(t), None),
+            Err(e) => (None, Some(e)),
+        };
+        // 配置非法不是"探测失败"而是"没配好"：回话要指向设备中心那几个输入框，而不是记一次网络故障
+        return Ok(ProbePlan::Camera {
+            snapshot,
+            snapshot_note,
+            stream,
+            stream_note,
+            max_bytes: crate::camera::max_snapshot_bytes(conn),
+        });
     }
     Ok(ProbePlan::NotWired { message: format!("该驱动（{}）暂未接入本机探测通道，请在设备面板按指引验证", d.driver) })
 }
 
-/// 一次自检的回执：TS 侧就是 `{ ok, message, elapsedMs }`。
+/// 一次自检的回执：TS 侧就是 `{ ok, message, elapsedMs, snapshotOk, streamOk }`。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceTestOutcome {
     pub ok: bool,
     pub message: String,
     pub elapsed_ms: u64,
+    /// 摄像机专有：HTTP 抓图这条通道（过磅抓拍）实测结果。非摄像机是 `None`，
+    /// 前端据此区分"这台机没有这个概念"和"有但测挂了"。
+    pub snapshot_ok: Option<bool>,
+    /// 摄像机专有：RTSP 拉流这条通道（工作台实时画面）实测结果。
+    pub stream_ok: Option<bool>,
 }
 
 // ------------------------------------------------------------------ 地磅自检口径
@@ -903,6 +969,7 @@ pub async fn device_test(app: AppHandle, code: String) -> Result<DeviceTestOutco
     // `code` 下面要移动进 probe_plan 的闭包，地磅分支还要再用一次，先克隆一份
     let scale_code = code.clone();
     let plan = read_only(&app, move |conn| probe_plan(conn, &code), "设备自检读取").await?;
+    let mut camera_channels: Option<(bool, bool)> = None;
     let (ok, message) = match plan {
         ProbePlan::Missing => (false, "设备不存在".to_string()),
         ProbePlan::NotWired { message } => (false, message),
@@ -969,25 +1036,81 @@ pub async fn device_test(app: AppHandle, code: String) -> Result<DeviceTestOutco
                 }
             }
         }
-        ProbePlan::Camera { target, max_bytes } => {
-            // 一次 HTTP 往返最长 3 秒（Digest 是两趟，最坏 6 秒），丢给一次性线程去等，
-            // 别占住 async 运行时那几条工作线程——同屏还有磅的读数与别的命令要用它。
-            tauri::async_runtime::spawn_blocking(move || crate::camera::probe_snapshot(&target, max_bytes))
-                .await
-                .map_err(|e| format!("摄像机自检任务失败：{e}"))?
+        ProbePlan::Camera { snapshot, snapshot_note, stream, stream_note, max_bytes } => {
+            // 一趟自检最坏是"HTTP 抓图 Digest 两趟（6 秒）+ RTSP DESCRIBE 带质询重连（5 秒）"。
+            // 丢给一次性线程去等，别占住 async 运行时那几条工作线程——同屏还有磅的读数与别的命令要用它。
+            let verdict = tauri::async_runtime::spawn_blocking(move || {
+                camera_probe(snapshot, snapshot_note, stream, stream_note, max_bytes)
+            })
+            .await
+            .map_err(|e| format!("摄像机自检任务失败：{e}"))?;
+            camera_channels = Some((verdict.snapshot_ok, verdict.stream_ok));
+            (verdict.ok, verdict.message)
         }
     };
-    Ok(DeviceTestOutcome { ok, message, elapsed_ms: started.elapsed().as_millis() as u64 })
+    Ok(DeviceTestOutcome {
+        ok,
+        message,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        snapshot_ok: camera_channels.map(|c| c.0),
+        stream_ok: camera_channels.map(|c| c.1),
+    })
+}
+
+/// 摄像机自检的两条通道实测 + 合成一句话结论。判据与运行时一致：
+/// 磅单附图吃 `snapshot`，工作台画面吃 `stream`；台账里根本没给抓图路径时，
+/// 抓拍由 `camera::snapshot_for` 退到 RTSP 取帧，那种情况**不算故障**，只作说明。
+fn camera_probe(
+    snapshot: Option<crate::camera::SnapshotTarget>,
+    snapshot_note: Option<String>,
+    stream: Option<crate::camera_stream::RtspTarget>,
+    stream_note: Option<String>,
+    max_bytes: usize,
+) -> CameraVerdict {
+    let (snapshot_ok, snapshot_msg) = match &snapshot {
+        Some(t) => crate::camera::probe_snapshot(t, max_bytes),
+        None => (false, snapshot_note.unwrap_or_else(|| "台账里没有 HTTP 抓图路径".to_string())),
+    };
+    let (stream_ok, stream_msg) = match &stream {
+        Some(t) => crate::camera_stream::probe_rtsp(t),
+        None => (false, stream_note.unwrap_or_else(|| "台账里没有可用的 RTSP 地址".to_string())),
+    };
+    let (ok, message) = match (snapshot_ok, stream_ok) {
+        (true, true) => (true, format!("{snapshot_msg}｜实时画面 {stream_msg}")),
+        (true, false) => (true, format!("{snapshot_msg}｜实时画面拉不起来：{stream_msg}")),
+        // 没配抓图路径 + 拉流可通：这正是 TP-LINK 那台的正常形态，抓拍另有 RTSP 兜底
+        (false, true) if snapshot.is_none() => (
+            true,
+            format!("{stream_msg}｜这台机没有 HTTP 抓图端点，过磅抓拍改从 RTSP 取帧"),
+        ),
+        (false, true) => (false, format!("抓拍通道失败：{snapshot_msg}｜实时画面 {stream_msg}")),
+        (false, false) => (false, format!("抓拍：{snapshot_msg}｜实时画面：{stream_msg}")),
+    };
+    CameraVerdict { ok, message, snapshot_ok, stream_ok }
+}
+
+/// [`camera_probe`] 的回执，比裸四元组好读。
+struct CameraVerdict {
+    ok: bool,
+    message: String,
+    snapshot_ok: bool,
+    stream_ok: bool,
 }
 
 #[tauri::command]
 pub async fn device_enabled(app: AppHandle, code: String, enabled: bool) -> Result<Vec<DeviceConfig>, String> {
-    write_tx(&app, move |conn, actor| set_device_enabled(conn, actor, &code, enabled), DEVICE_ROLES, "启用或停用设备").await
+    let c = code.clone();
+    let out = write_tx(&app, move |conn, actor| set_device_enabled(conn, actor, &c, enabled), DEVICE_ROLES, "启用或停用设备").await?;
+    emit_config_changed(&app, &code);
+    Ok(out)
 }
 
 #[tauri::command]
 pub async fn device_mock(app: AppHandle, code: String, mock: bool) -> Result<Vec<DeviceConfig>, String> {
-    write_tx(&app, move |conn, actor| set_device_mock(conn, actor, &code, mock), DEVICE_ROLES, "切换设备数据来源").await
+    let c = code.clone();
+    let out = write_tx(&app, move |conn, actor| set_device_mock(conn, actor, &c, mock), DEVICE_ROLES, "切换设备数据来源").await?;
+    emit_config_changed(&app, &code);
+    Ok(out)
 }
 
 /// 工作台切换当前磅（改的是台账 `is_default`，见 [`set_current_scale`]）。
@@ -1006,7 +1129,10 @@ pub async fn scale_select(app: AppHandle, code: String) -> Result<Vec<DeviceConf
 
 #[tauri::command]
 pub async fn device_config_update(app: AppHandle, input: UpdateDeviceConfigInput) -> Result<DeviceConfig, String> {
-    write_tx(&app, move |conn, actor| update_device_config(conn, actor, input), DEVICE_ROLES, "修改设备配置").await
+    let code = input.code.clone();
+    let out = write_tx(&app, move |conn, actor| update_device_config(conn, actor, input), DEVICE_ROLES, "修改设备配置").await?;
+    emit_config_changed(&app, &code);
+    Ok(out)
 }
 
 #[tauri::command]
@@ -1024,11 +1150,17 @@ pub async fn device_create(app: AppHandle, input: CreateDeviceInput) -> Result<D
 /// 修改已登记设备（名称 / 驱动 / 关键参数 / 默认标记）。编码与类型不可改（见 [`update_device`]）。
 #[tauri::command]
 pub async fn device_update(app: AppHandle, input: UpdateDeviceInput) -> Result<DeviceConfig, String> {
-    write_tx(&app, move |conn, actor| update_device(conn, actor, input), DEVICE_ROLES, "修改设备").await
+    let code = input.code.clone();
+    let out = write_tx(&app, move |conn, actor| update_device(conn, actor, input), DEVICE_ROLES, "修改设备").await?;
+    emit_config_changed(&app, &code);
+    Ok(out)
 }
 
-/// 删除设备。有业务历史（被称重记录或抓拍附件引用）的一律拒删，见 [`delete_device`]。
+/// 删除设备。一律允许：子表出处置 NULL，磅单读数与抓拍照片原样保留，见 [`delete_device`]。
 #[tauri::command]
 pub async fn device_delete(app: AppHandle, code: String) -> Result<Vec<DeviceConfig>, String> {
-    write_tx(&app, move |conn, actor| delete_device(conn, actor, &code), DEVICE_ROLES, "删除设备").await
+    let c = code.clone();
+    let out = write_tx(&app, move |conn, actor| delete_device(conn, actor, &c), DEVICE_ROLES, "删除设备").await?;
+    emit_config_changed(&app, &code);
+    Ok(out)
 }

@@ -32,6 +32,16 @@ fn actor(id: i64, role: &str) -> AuthProfile {
     AuthProfile { id, username: format!("u{id}"), display_name: format!("测试{id}"), role: role.into(), must_change_pwd: false }
 }
 
+/// 0056：银行转账必须能解析到可用付款账户；测试里按需插一个启用的银行资金账户。
+fn test_bank_account(conn: &Connection) -> Option<i64> {
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO fund_account (code, name, method_code, bank_account_type, bank_name, account_name, account_no_enc, account_tail, is_default, enabled, created_at, created_by)
+         VALUES ('ZJTEST', '测试基本户', 'bank', 'basic', '中国农业银行', '测试粮站', X'00', '6852', 1, 1, '2026-01-01T00:00:00.000+08:00', 1)",
+        [],
+    );
+    conn.query_row("SELECT id FROM fund_account WHERE code = 'ZJTEST'", [], |r| r.get(0)).ok()
+}
+
 /// user_account 外键要求真实行：站长=1（0002 种子），磅员/出纳另建。
 fn ensure_users(conn: &Connection) {
     for (u, role) in [("w2", "weigher"), ("cash", "cashier"), ("reg", "registrar")] {
@@ -165,7 +175,7 @@ fn settle_ticket(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
     let r = settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no,
             price_fen_per_ton: price,
             package_deduct_01kg: 0,
@@ -193,7 +203,7 @@ fn pay_org(conn: &Connection, org_id: i64, lines: &[(&str, i64)], total_fen: i64
     pay_org_batch(
         conn,
         &actor(4, "cashier"),
-        OrgPayInput { expected_account_tail: None,
+        OrgPayInput { payee_account_id: None, payer_account_id: if method == "bank" { test_bank_account(conn) } else { None }, expected_account_tail: None,
             confirm_terminated: false, org_party_id: org_id,
             lines: lines.iter().map(|(no, fen)| BatchPayLine { settle_no: no.to_string(), amount_fen: *fen }).collect(),
             method: method.into(),
@@ -423,7 +433,7 @@ fn mixed_batch_is_rejected_wholly_and_names_the_ticket() {
     let e = pay_org_batch(
         &conn,
         &actor(4, "cashier"),
-        OrgPayInput { expected_account_tail: None,
+        OrgPayInput { payee_account_id: None, payer_account_id: test_bank_account(&conn), expected_account_tail: None,
             confirm_terminated: false, org_party_id: a,
             lines: vec![BatchPayLine { settle_no: z.clone(), amount_fen: 300_000 }],
             method: "bank".into(),
@@ -489,8 +499,7 @@ fn self_sales_and_agency_are_counted_separately() {
     let e = pay_batch(
         &conn,
         &actor(4, "cashier"),
-        BatchPayInput {
-            lines: vec![BatchPayLine { settle_no: agency.clone(), amount_fen: 1 }],
+        BatchPayInput { payee_account_id: None, payer_account_id: None, lines: vec![BatchPayLine { settle_no: agency.clone(), amount_fen: 1 }],
             method: "cash".into(),
             trade_no: None,
             operator_id: None,
@@ -811,7 +820,7 @@ fn setup_review(choice:&str)->(Connection,i64,i64,i64,i64,String){
  (c,f,a,b,id,no)
 }
 fn rec(c:&Connection,no:&str,method:&str) -> Result<(),String>{
- record_payment(c,&actor(3,"cashier"),RecordPaymentInput{ expected_account_tail: None,
+ record_payment(c,&actor(3,"cashier"),RecordPaymentInput { payee_account_id: None, payer_account_id: if method == "bank" { test_bank_account(c) } else { None }, expected_account_tail: None,
          confirm_terminated: false, settle_no:no.into(),amount_fen:100_000,method:method.into(),trade_no:Some("review1".into()),account:Some("6220003333".into()),remark:None,operator_id:None}).map(|_|())
 }
 #[test]fn review_account(){
@@ -836,7 +845,7 @@ fn rec(c:&Connection,no:&str,method:&str) -> Result<(),String>{
 #[test]fn review_expired_confirmed_pays_original_org(){
  let(c,_,a,_,id,no)=setup_review("org");
  terminate_contract(&c,&actor(1,"station_master"),ContractTerminateInput{id,reason:"review".into()}).unwrap();
- pay_org_batch(&c,&actor(4,"cashier"),OrgPayInput{ expected_account_tail: None,confirm_terminated:true,org_party_id:a,lines:vec![BatchPayLine{settle_no:no.clone(),amount_fen:100_000}],method:"bank".into(),total_fen:100_000,trade_no:Some("SN-CONF".into()),operator_id:None,remark:None}).expect("复核确认后应能付完");
+ pay_org_batch(&c,&actor(4,"cashier"),OrgPayInput { payee_account_id: None, payer_account_id: test_bank_account(&c), expected_account_tail: None,confirm_terminated:true,org_party_id:a,lines:vec![BatchPayLine{settle_no:no.clone(),amount_fen:100_000}],method:"bank".into(),total_fen:100_000,trade_no:Some("SN-CONF".into()),operator_id:None,remark:None}).expect("复核确认后应能付完");
  assert_eq!(settle_row(&c,&no).payee_party_id,Some(a),"复核放行仍归原主体");
 }
 #[test]fn review_unset_mix(){
@@ -984,7 +993,7 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
 #[test]fn check_partial_unset(){
  let(c,f,a,_,_,_)=setup_review("org");
  let no=prepare_order(&c,f,300_000,true,Some("unset"));
- let r=settle(&c,&actor(3,"cashier"),SettleInput{ expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:true,paid_amount_fen:Some(100000),payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("unset".into())}).expect("结算应成功").expect("单应存在");
+ let r=settle(&c,&actor(3,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:true,paid_amount_fen:Some(100000),payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("unset".into())}).expect("结算应成功").expect("单应存在");
  let s=r.settlement;
  assert_eq!(s.payee_choice,"self","当场部分付款即锁定为本人");
  assert!(pay_org(&c,a,&[(&s.settle_no,100_000)],100_000,"bank","later").is_err(),"锁本人后不许再混付组织，实际：{:?}",pay_rows(&c,&s.settle_no));
@@ -992,7 +1001,7 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
 #[test]fn check_weigher_org(){
   let(c,f,_,_,_,_)=setup_review("org");
   let no=prepare_order(&c,f,300_000,false,None);
-  let res=settle(&c,&actor(2,"weigher"),SettleInput{ expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
+  let res=settle(&c,&actor(2,"weigher"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
   assert!(res.is_err(),"磅员不得指定代发组织：{:?}",res.map(|r|r.map(|x|x.settlement.payee_choice)));
 }
 
@@ -1077,14 +1086,14 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
   let f=party(&c,"张三","341204199301272113","farmer",None);
   sign(&c,f,a,"2026-01-01",None).unwrap();
   let no=settle_ticket(&c,f,300_000,false,Some("org"));
-  let e=pay_org_batch(&c,&actor(4,"cashier"),OrgPayInput{ org_party_id:a, lines:vec![BatchPayLine{ settle_no:no.clone(), amount_fen:300_000 }], method:"bank".into(), total_fen:300_000, trade_no:Some("SN-T".into()), confirm_terminated:false, expected_account_tail:Some("ZZZZ".into()), operator_id:None, remark:None }).unwrap_err();
+  let e=pay_org_batch(&c,&actor(4,"cashier"),OrgPayInput { payee_account_id: None, payer_account_id: test_bank_account(&c), org_party_id:a, lines:vec![BatchPayLine{ settle_no:no.clone(), amount_fen:300_000 }], method:"bank".into(), total_fen:300_000, trade_no:Some("SN-T".into()), confirm_terminated:false, expected_account_tail:Some("ZZZZ".into()), operator_id:None, remark:None }).unwrap_err();
   assert!(e.contains("变更"),"账户尾号不符应退回：{e}");
 }
 
 // —— 小工具：走结算但只关心「会不会报错 / 报什么」，不复用 settle_ticket 的 expect ——
 fn settle_ticket_checked(c:&Connection, farmer:i64, choice:Option<&str>)->String{
   let no=prepare_order(c,farmer,300_000,false,choice);
-  match settle(c,&actor(4,"cashier"),SettleInput{ expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:choice.map(str::to_string) }) {
+  match settle(c,&actor(4,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:choice.map(str::to_string) }) {
     Ok(Some(r))=>r.settlement.settle_no,
     Ok(None)=>"__none__".into(),
     Err(e)=>e,
@@ -1092,7 +1101,7 @@ fn settle_ticket_checked(c:&Connection, farmer:i64, choice:Option<&str>)->String
 }
 fn settle_via_method(c:&Connection, farmer:i64, method:&str)->Option<String>{
   let no=prepare_order(c,farmer,300_000,false,None);
-  match settle(c,&actor(4,"cashier"),SettleInput{ expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:method.into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:None }) {
+  match settle(c,&actor(4,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:method.into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:None }) {
     Ok(_) => None,
     Err(e) => Some(e),
   }
@@ -1114,7 +1123,7 @@ fn edit(c:&Connection,p:i64,role:&str,k:&str,v:&str)->Result<(),String>{
 }
 fn settle_as(c:&Connection,f:i64,choice:Option<&str>,method:&str)->Result<String,String>{
  let no=prepare_order(c,f,300_000,false,None);
- let r=settle(c,&actor(3,"cashier"),SettleInput{expected_org_party_id:None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:method.into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:choice.map(str::to_owned)})?.unwrap();
+ let r=settle(c,&actor(3,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id:None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:method.into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:choice.map(str::to_owned)})?.unwrap();
  Ok(r.settlement.settle_no)
 }
 #[test]fn audit_01_legacy_default_after_end(){
@@ -1206,7 +1215,7 @@ fn settle_as(c:&Connection,f:i64,choice:Option<&str>,method:&str)->Result<String
  let no=prepare_order(&c,f,300_000,false,None);
  let shown=banghe_lib::orders::load_order_full(&c,&no).unwrap().unwrap().agency_payee_name.unwrap();
  save_contract(&c,&actor(1,"station_master"),ContractSaveInput{farmer_party_id:f,org_party_id:b,effective_date:"2020-01-01".into(),expiry_date:None,agreement_no:None,remark:None,replace:true}).unwrap();
- let res=settle(&c,&actor(3,"cashier"),SettleInput{expected_org_party_id:None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
+ let res=settle(&c,&actor(3,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id:None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
  if let Ok(Some(r))=res{assert_eq!(r.settlement.payee_party_id,Some(a),"display {shown}, saved {}",r.settlement.payee_name);}
 }
 #[test]fn audit_17_current_and_future_same_date(){
@@ -1230,7 +1239,7 @@ fn settle_as(c:&Connection,f:i64,choice:Option<&str>,method:&str)->Result<String
 #[test]fn audit_20_mixed_batch(){
  let(c,f,a,_,_,no)=setup_review("self");add_old(&c,a);
  let n=settle_ticket(&c,f,400000,false,Some("unset"));
- let b=pay_batch(&c,&actor(3,"cashier"),BatchPayInput{lines:vec![BatchPayLine{settle_no:no.clone(),amount_fen:100000},BatchPayLine{settle_no:n.clone(),amount_fen:200000}],method:"old".into(),trade_no:None,operator_id:None});
+ let b=pay_batch(&c,&actor(3,"cashier"),BatchPayInput { payee_account_id: None, payer_account_id: None, lines:vec![BatchPayLine{settle_no:no.clone(),amount_fen:100000},BatchPayLine{settle_no:n.clone(),amount_fen:200000}],method:"old".into(),trade_no:None,operator_id:None});
  if let Ok(batch)=b{let rows=batch_breakdown(&c,&batch.batch_no,true).unwrap();assert_eq!(rows[0].payee_name,rows[1].payee_name,"rows {:?}",rows);}
 }
 
@@ -1278,7 +1287,7 @@ fn settle_as(c:&Connection,f:i64,choice:Option<&str>,method:&str)->Result<String
 }
 #[test]fn audit_27_org_batch_after_termination_wrong(){
  let(c,_,_,b,id,no)=setup_review("org");end(&c,id);
- assert!(pay_org_batch(&c,&actor(3,"cashier"),OrgPayInput{expected_account_tail:None,confirm_terminated:true,org_party_id:b,lines:vec![BatchPayLine{settle_no:no.clone(),amount_fen:100000}],method:"bank".into(),total_fen:100000,trade_no:Some("FINAL".into()),operator_id:None,remark:None}).is_err());
+ assert!(pay_org_batch(&c,&actor(3,"cashier"),OrgPayInput { payee_account_id: None, payer_account_id: test_bank_account(&c), expected_account_tail:None,confirm_terminated:true,org_party_id:b,lines:vec![BatchPayLine{settle_no:no.clone(),amount_fen:100000}],method:"bank".into(),total_fen:100000,trade_no:Some("FINAL".into()),operator_id:None,remark:None}).is_err());
 }
 #[test]fn audit_28_future_stop(){
  let(c,f,_,b,id,_)=setup_review("unset");end(&c,id);
@@ -1332,10 +1341,10 @@ fn settle_as(c:&Connection,f:i64,choice:Option<&str>,method:&str)->Result<String
 
 
 fn bank_tail(c:&Connection,no:&str,tail:Option<&str>)->Result<(),String>{
- record_payment(c,&actor(3,"cashier"),RecordPaymentInput{ expected_account_tail:tail.map(str::to_owned),confirm_terminated:false,settle_no:no.into(),amount_fen:100_000,method:"bank".into(),trade_no:Some("T".into()),account:None,remark:None,operator_id:None}).map(|_|())
+ record_payment(c,&actor(3,"cashier"),RecordPaymentInput { payee_account_id: None, payer_account_id: test_bank_account(c), expected_account_tail:tail.map(str::to_owned),confirm_terminated:false,settle_no:no.into(),amount_fen:100_000,method:"bank".into(),trade_no:Some("T".into()),account:None,remark:None,operator_id:None}).map(|_|())
 }
 fn batch_tail(c:&Connection,no:&str,a:i64,tail:&str)->Result<(),String>{
- pay_org_batch(c,&actor(4,"cashier"),OrgPayInput{expected_account_tail:Some(tail.to_owned()),confirm_terminated:false,org_party_id:a,lines:vec![BatchPayLine{settle_no:no.into(),amount_fen:100000}],method:"bank".into(),total_fen:100000,trade_no:Some("B".into()),operator_id:None,remark:None}).map(|_|())
+ pay_org_batch(c,&actor(4,"cashier"),OrgPayInput { payee_account_id: None, payer_account_id: test_bank_account(c), expected_account_tail:Some(tail.to_owned()),confirm_terminated:false,org_party_id:a,lines:vec![BatchPayLine{settle_no:no.into(),amount_fen:100000}],method:"bank".into(),total_fen:100000,trade_no:Some("B".into()),operator_id:None,remark:None}).map(|_|())
 }
 #[test]fn probe_36_same_tail(){
  let(c,_,a,_,_,no)=setup_review("org");
@@ -1403,7 +1412,7 @@ fn batch_tail(c:&Connection,no:&str,a:i64,tail:&str)->Result<(),String>{
  let no=prepare_order(&c,f,300_000,false,None);
  let shown=banghe_lib::orders::load_order_full(&c,&no).unwrap().unwrap().agency_payee_name.unwrap();
  save_contract(&c,&actor(1,"station_master"),ContractSaveInput{farmer_party_id:f,org_party_id:b,effective_date:"2020-01-01".into(),expiry_date:None,agreement_no:None,remark:None,replace:true}).unwrap();
- let res=settle(&c,&actor(3,"cashier"),SettleInput{expected_org_party_id:Some(a),order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
+ let res=settle(&c,&actor(3,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id:Some(a),order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
  if let Ok(Some(r))=res{assert_eq!(r.settlement.payee_party_id,Some(a),"display {shown}, saved {}",r.settlement.payee_name);}
 }
 

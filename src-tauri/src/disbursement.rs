@@ -737,7 +737,9 @@ pub fn org_batches(conn: &Connection, org_party_id: i64, from: Option<&str>, to:
                  FROM (SELECT r.batch_no AS batch_no,
                               COALESCE('B' || r.batch_no, 'S' || r.pay_no) AS grp,
                               r.paid_at, r.method, r.pay_no, r.amount_fen, r.reversed, r.trade_no,
-                              CASE WHEN r.method <> 'cash' THEN r.account_enc ELSE NULL END AS account,
+                              CASE WHEN r.method <> 'cash' THEN COALESCE(r.payee_account_tail,
+                                   CASE WHEN r.payee_account_id IS NULL THEN CAST(r.account_enc AS TEXT) END)
+                              END AS account,
                               s.party_id AS seller
                          FROM payment_record r
                          LEFT JOIN settlement s ON s.id = r.settlement_id

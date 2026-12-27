@@ -290,6 +290,14 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0055_retire_method_groups.sql",
         sql: include_str!("migrations/0055_retire_method_groups.sql"),
     },
+    Migration {
+        name: "0056_fund_account.sql",
+        sql: include_str!("migrations/0056_fund_account.sql"),
+    },
+    Migration {
+        name: "0057_party_bank_account.sql",
+        sql: include_str!("migrations/0057_party_bank_account.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。

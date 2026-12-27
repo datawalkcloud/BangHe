@@ -516,7 +516,7 @@ fn queue_excludes_terminal_orders() {
     settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: settled.clone(),
             price_fen_per_ton: 240_000,
             package_deduct_01kg: 0,

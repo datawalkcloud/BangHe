@@ -70,6 +70,20 @@ pub struct PaymentRecord {
     pub payee_party_id: Option<i64>,
     /// 收款用途 `self`/`agency`；`None` 同上（旧数据留空，不按当前签约反推）
     pub payee_purpose: Option<String>,
+    /// 我方付款资金账户 id（0056）。`None`＝历史流水未登记我方账户。
+    pub payer_account_id: Option<i64>,
+    pub payee_account_id: Option<i64>,
+    /// 付款账户简称快照（付款那一刻的 `fund_account.name`）
+    pub payer_account_name: Option<String>,
+    /// 付款账户开户银行快照
+    pub payer_bank_name: Option<String>,
+    /// 付款账户户名快照
+    pub payer_holder_name: Option<String>,
+    /// 付款账号尾号快照（仅后四位；完整账号不在流水与任何读接口）
+    pub payer_account_tail: Option<String>,
+    pub payee_bank_name: Option<String>,
+    pub payee_holder_name: Option<String>,
+    pub payee_account_tail: Option<String>,
 }
 
 /// 结算单详情的三件套（05 §3 `/settlements/$settleNo`）：
@@ -126,7 +140,9 @@ pub fn settlement_detail(conn: &Connection, settle_no: &str) -> Result<Option<Se
                     COALESCE(s.party_id, o.party_id, 0), COALESCE(p.name, ''),
                     pr.amount_fen, pr.method, pr.trade_no,
                     COALESCE(pr.payee_name, s.payee_name, p.name, ''), pr.paid_at, pr.operator_id,
-                    pr.voucher_no, pr.reversed, pr.remark, pr.batch_no, pr.payee_party_id, pr.payee_purpose
+                    pr.voucher_no, pr.reversed, pr.remark, pr.batch_no, pr.payee_party_id, pr.payee_purpose,
+                    pr.payer_account_id, pr.payer_account_name, pr.payer_bank_name, pr.payer_holder_name, pr.payer_account_tail,
+                    pr.payee_account_id, pr.payee_bank_name, pr.payee_holder_name, pr.payee_account_tail
              FROM payment_record pr
              LEFT JOIN settlement s ON s.id = pr.settlement_id
              LEFT JOIN weigh_order o ON o.id = pr.order_id
@@ -156,6 +172,15 @@ pub fn settlement_detail(conn: &Connection, settle_no: &str) -> Result<Option<Se
                     batch_no: r.get(17)?,
                     payee_party_id: r.get(18)?,
                     payee_purpose: r.get(19)?,
+                    payer_account_id: r.get(20)?,
+                    payer_account_name: r.get(21)?,
+                    payer_bank_name: r.get(22)?,
+                    payer_holder_name: r.get(23)?,
+                    payer_account_tail: r.get(24)?,
+                    payee_account_id: r.get(25)?,
+                    payee_bank_name: r.get(26)?,
+                    payee_holder_name: r.get(27)?,
+                    payee_account_tail: r.get(28)?,
                 })
             })
             .and_then(|m| m.collect::<Result<Vec<_>, _>>())
@@ -238,7 +263,7 @@ pub struct RecordPaymentInput {
     /// P0-05：付款框加载时显示的收款账户尾号。写事务里若组织改了卡（尾号不符）→ 整笔退回重确认。
     #[serde(default)]
     pub expected_account_tail: Option<String>,
-    /// 转账付款时选定的收款账号（农户档案里维护的那一个）。现金/代收不传即 NULL。
+    /// 兼容旧版单笔付款传入的账号。选定 payee_account_id 时只使用后端账户快照。
     /// 写入 `payment_record.account_enc` 供对账与导出；该密文列**不经任何读路径出门**
     /// （见 `payments.rs` 列清单与 payments_contract 的防外流用例）。
     #[serde(default)]
@@ -246,6 +271,10 @@ pub struct RecordPaymentInput {
     /// 付款备注（选填）：所有登记付款都可写一句话，落 `payment_record.remark` 供对账与追溯。
     #[serde(default)]
     pub remark: Option<String>,
+    /// 我方付款资金账户 id（0056）。银行转账必须能解析到可用账户；挂账核销不得传。
+    #[serde(default)]
+    pub payer_account_id: Option<i64>,
+    pub payee_account_id: Option<i64>,
     #[allow(dead_code)]
     #[serde(default)]
     pub operator_id: Option<i64>,
@@ -282,6 +311,8 @@ pub(crate) fn apply_ticket_payment(
     confirm_terminated: bool,
     expected_account_tail: Option<&str>,
     remark: Option<&str>,
+    payer: Option<&crate::fund_accounts::PayerSnapshot>,
+    payee_account_id: Option<i64>,
 ) -> Result<(i64, String), String> {
     type Head = (i64, String, String, i64, i64, String, i64, String, Option<i64>, Option<String>, Option<String>);
     let head: Option<Head> = conn
@@ -453,7 +484,7 @@ pub(crate) fn apply_ticket_payment(
                             }
                         }
                         let acct = org_acct(conn, subj)?;
-                        if method != "cash" && acct.is_none() {
+                        if method != "cash" && acct.is_none() && payee_account_id.is_none() {
                             return Err(format!("「{payee_name}」档案里没有登记银行账号，请先补全档案或改用现金登记"));
                         }
                         (payee_name, Some(subj), Some("agency"), acct)
@@ -492,7 +523,7 @@ pub(crate) fn apply_ticket_payment(
                             ));
                         }
                         let acct = org_acct(conn, subj)?;
-                        if method != "cash" && acct.is_none() {
+                        if method != "cash" && acct.is_none() && payee_account_id.is_none() {
                             return Err(format!(
                                 "「{name}」档案里没有登记银行账号，请先补全档案或改用现金登记"
                             ));
@@ -507,6 +538,7 @@ pub(crate) fn apply_ticket_payment(
             }
         }
     };
+    let recipient = crate::party_banks::resolve(conn, payee_party_id, method, payee_account_id)?;
     // 收款账户/户名漂移闸（audit_24 / probe_36 / probe_44）：归属到代发组织时已把组织账号+户名快照进单据（0054）。
     // 付款此刻取现值比对，只要**快照存在**且账号或户名有任何改动（含「尾号没变但换了卡」「只改户名」）→ 拦下重确认。
     // 快照为 NULL 的历史/回填单跳过，保持旧行为不变。
@@ -582,7 +614,7 @@ pub(crate) fn apply_ticket_payment(
     // P0-05（单笔）：付款框核对过的组织账户尾号，此刻若已改卡 → 拦住重确认，别按旧屏静默打款到新账户。
     if payee_purpose == Some("agency") {
         if let Some(exp) = expected_account_tail.map(str::trim).filter(|t| !t.is_empty()) {
-            let now_tail = account_enc.as_deref().map(|a| a.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>());
+            let now_tail = recipient.as_ref().map(|s| s.account.tail.clone()).or_else(|| account_enc.as_deref().map(|a| a.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>()));
             if now_tail.as_deref() != Some(exp) {
                 return Err(format!("收款账户已变更（核对时尾号 {exp}，现在为 {}），请刷新后重新确认再登记", now_tail.unwrap_or_else(|| "无".into())));
             }
@@ -596,17 +628,29 @@ pub(crate) fn apply_ticket_payment(
     let pay_no = next_no(conn, "FK")?;
     let remark = remark.map(str::trim).filter(|r| !r.is_empty());
     conn.execute(
-        "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, trade_no, payee_name, account_enc, paid_at, operator_id, reversed, batch_no, created_at, created_by, payee_party_id, payee_purpose, remark)
-         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?10, ?7, ?8, 0, ?9, ?7, ?8, ?11, ?12, ?13)",
+        "INSERT INTO payment_record (pay_no, settlement_id, order_id, amount_fen, method, trade_no, payee_name, account_enc, paid_at, operator_id, reversed, batch_no, created_at, created_by, payee_party_id, payee_purpose, remark,
+            payer_account_id, payer_account_name, payer_bank_name, payer_holder_name, payer_account_tail,
+            payee_account_id, payee_bank_name, payee_holder_name, payee_account_tail)
+         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?10, ?7, ?8, 0, ?9, ?7, ?8, ?11, ?12, ?13,
+            ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
         params![
             pay_no, id, amount_fen, method,
             trade_no.filter(|t| !t.is_empty()),
             payee_name, now, actor.id,
             batch_no,
-            account_enc,
+            recipient.as_ref().map(|s| &s.encrypted as &dyn rusqlite::ToSql).unwrap_or(&account_enc),
             payee_party_id,
             payee_purpose,
             remark,
+            payer.map(|p| p.id),
+            payer.map(|p| p.name.as_str()),
+            payer.and_then(|p| p.bank_name.as_deref()),
+            payer.and_then(|p| p.holder_name.as_deref()),
+            payer.and_then(|p| p.account_tail.as_deref()),
+            recipient.as_ref().map(|s| s.account.id),
+            recipient.as_ref().map(|s| &s.account.bank_name),
+            recipient.as_ref().map(|s| &s.account.holder),
+            recipient.as_ref().map(|s| &s.account.tail),
         ],
     )
     .map_err(|e| format!("付款流水写入失败：{e}"))?;
@@ -708,7 +752,8 @@ fn record_payment_core(
     }
 
     let now = now_iso();
-    let (id, _pay_no) = apply_ticket_payment(conn, actor, &input.settle_no, input.amount_fen, &input.method, Some(&trade_no), input.account.as_deref(), None, &now, None, input.confirm_terminated, input.expected_account_tail.as_deref(), input.remark.as_deref())?;
+    let payer = crate::fund_accounts::resolve_payer(conn, &input.method, input.payer_account_id)?;
+    let (id, _pay_no) = apply_ticket_payment(conn, actor, &input.settle_no, input.amount_fen, &input.method, Some(&trade_no), input.account.as_deref(), None, &now, None, input.confirm_terminated, input.expected_account_tail.as_deref(), input.remark.as_deref(), payer.as_ref(), input.payee_account_id)?;
     load_settlement_by_id(conn, id)
 }
 
@@ -757,6 +802,10 @@ pub struct BatchPayInput {
     pub method: String,
     #[serde(default)]
     pub trade_no: Option<String>,
+    /// 我方付款资金账户 id（0056）：同一次汇总付款共用同一个账户
+    #[serde(default)]
+    pub payer_account_id: Option<i64>,
+    pub payee_account_id: Option<i64>,
     #[allow(dead_code)]
     #[serde(default)]
     pub operator_id: Option<i64>,
@@ -803,7 +852,11 @@ pub fn pay_batch(conn: &Connection, actor: &AuthProfile, input: BatchPayInput) -
     // 逐票校验存在性。跨人不再硬拦：前端勾选跨人时会弹确认提示，确认后就合并进
     // 同一张汇总付款单（每位售粮人在流水里仍按各自的票分摊，audit 与流水可对回人）。
     for line in &input.lines {
-        if party_of(conn, &line.settle_no)?.is_none() {
+        let party = party_of(conn, &line.settle_no)?;
+        if input.payee_account_id.is_some() {
+            crate::party_banks::resolve(conn, party, &input.method, input.payee_account_id)?;
+        }
+        if party.is_none() {
             return Err(format!("结算单 {} 查无此单，请刷新后重新勾选", line.settle_no));
         }
         // 已指定代发组织的票**不在「按人付款」这条路上**（§业务规则 5）：一次汇款只有一个收款主体，
@@ -825,6 +878,7 @@ pub fn pay_batch(conn: &Connection, actor: &AuthProfile, input: BatchPayInput) -
     }
 
     let now = now_iso();
+    let payer = crate::fund_accounts::resolve_payer(conn, &input.method, input.payer_account_id)?;
     let batch_no = next_no(conn, "HZ")?;
     let mut total = 0i64;
     let mut ids = Vec::with_capacity(input.lines.len());
@@ -843,6 +897,8 @@ pub fn pay_batch(conn: &Connection, actor: &AuthProfile, input: BatchPayInput) -
             false,
             None,
             None,
+            payer.as_ref(),
+            input.payee_account_id,
         )?;
         total += line.amount_fen;
         ids.push(id);
@@ -881,6 +937,10 @@ pub struct OrgPayInput {
     pub operator_id: Option<i64>,
     #[serde(default)]
     pub remark: Option<String>,
+    /// 我方付款资金账户 id（0056）：整批共用同一个账户
+    #[serde(default)]
+    pub payer_account_id: Option<i64>,
+    pub payee_account_id: Option<i64>,
 }
 
 /// 按组织登记已付。整批在**同一事务**里（命令层 `write_tx` 给的），任何一票不过即整笔回滚——
@@ -950,12 +1010,13 @@ pub fn pay_org_batch(conn: &Connection, actor: &AuthProfile, input: OrgPayInput)
         return Err(format!("「{org_name}」的代发资格已停用，请到「代发组织」重新启用或改付本人"));
     }
     let acct = org_account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
-    if input.method != "cash" && acct.is_none() {
+    let selected = crate::party_banks::resolve(conn, Some(input.org_party_id), &input.method, input.payee_account_id)?;
+    if input.method != "cash" && acct.is_none() && selected.is_none() {
         return Err(format!("「{org_name}」档案里没有登记银行账号，请先补全档案或改用现金登记"));
     }
     // P0-05：弹窗里核对过的那个尾号，此刻若已被改卡换掉 → 整批退回重确认，绝不静默打款到新账户。
     if let Some(exp) = input.expected_account_tail.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let now_tail = acct.as_deref().map(|a| a.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>());
+        let now_tail = selected.as_ref().map(|s| s.account.tail.clone()).or_else(|| acct.as_deref().map(|a| a.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>()));
         if now_tail.as_deref() != Some(exp) {
             return Err(format!("「{org_name}」的收款账户已变更（核对时尾号 {exp}，现在为 {}），请刷新后重新确认再登记", now_tail.unwrap_or_else(|| "无".into())));
         }
@@ -1029,6 +1090,7 @@ pub fn pay_org_batch(conn: &Connection, actor: &AuthProfile, input: OrgPayInput)
     }
 
     let now = now_iso();
+    let payer = crate::fund_accounts::resolve_payer(conn, &input.method, input.payer_account_id)?;
     let batch_no = next_no(conn, "HZ")?;
     let mut total = 0i64;
     let mut ids = Vec::with_capacity(heads.len());
@@ -1054,6 +1116,8 @@ pub fn pay_org_batch(conn: &Connection, actor: &AuthProfile, input: OrgPayInput)
             input.confirm_terminated,
             None,
             input.remark.as_deref(),
+            payer.as_ref(),
+            input.payee_account_id,
         )?;
         total += line.amount_fen;
         ids.push(id);

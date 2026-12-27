@@ -39,6 +39,16 @@ fn actor(id: i64, role: &str) -> AuthProfile {
     AuthProfile { id, username: format!("u{id}"), display_name: format!("测试{id}"), role: role.into(), must_change_pwd: false }
 }
 
+/// 0056：银行转账必须能解析到可用付款账户；测试里按需插一个启用的银行资金账户。
+fn test_bank_account(conn: &Connection) -> Option<i64> {
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO fund_account (code, name, method_code, bank_account_type, bank_name, account_name, account_no_enc, account_tail, is_default, enabled, created_at, created_by)
+         VALUES ('ZJTEST', '测试基本户', 'bank', 'basic', '中国农业银行', '测试粮站', X'00', '6852', 1, 1, '2026-01-01T00:00:00.000+08:00', 1)",
+        [],
+    );
+    conn.query_row("SELECT id FROM fund_account WHERE code = 'ZJTEST'", [], |r| r.get(0)).ok()
+}
+
 fn new_party(conn: &Connection, name: &str, idc: &str) -> i64 {
     save_party(
         conn,
@@ -137,7 +147,7 @@ fn settle_unpaid(conn: &Connection, party: i64, variety: i64, method: &str) -> S
     let r = settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no,
             price_fen_per_ton: 240000,
             package_deduct_01kg: 0,
@@ -169,7 +179,7 @@ fn pay(conn: &Connection, settle_no: &str, amount_fen: i64, method: &str, trade_
     record_payment(
         conn,
         &actor(4, "cashier"),
-        RecordPaymentInput { expected_account_tail: None,
+        RecordPaymentInput { payee_account_id: None, payer_account_id: if method == "bank" { test_bank_account(conn) } else { None }, expected_account_tail: None,
         confirm_terminated: false, settle_no: settle_no.into(), amount_fen, method: method.into(), trade_no: trade_no.map(str::to_string), account: None, remark: None, operator_id: None },
     )
 }
@@ -349,7 +359,7 @@ fn record_payment_stores_selected_transfer_account_only_when_given() {
     record_payment(
         &conn,
         &actor(4, "cashier"),
-        RecordPaymentInput { expected_account_tail: None,
+        RecordPaymentInput { payee_account_id: None, payer_account_id: test_bank_account(&conn), expected_account_tail: None,
         confirm_terminated: false, settle_no: no.clone(), amount_fen: 600_000, method: "bank".into(), trade_no: Some("BI-7".into()), account: Some(" 6222 0200 1234 5678 ".into()), remark: None, operator_id: None },
     )
     .unwrap()
@@ -430,8 +440,7 @@ fn batch(conn: &Connection, lines: Vec<(&str, i64)>, method: &str, trade_no: Opt
     let r = pay_batch(
         &tx,
         &actor(4, "cashier"),
-        BatchPayInput {
-            lines: lines.into_iter().map(|(no, amt)| BatchPayLine { settle_no: no.into(), amount_fen: amt }).collect(),
+        BatchPayInput { payee_account_id: None, payer_account_id: None, lines: lines.into_iter().map(|(no, amt)| BatchPayLine { settle_no: no.into(), amount_fen: amt }).collect(),
             method: method.into(),
             trade_no: trade_no.map(str::to_string),
             operator_id: None,
@@ -691,4 +700,63 @@ fn payment_method_quick_creation() {
     let after = settlement_detail(&c, &third).unwrap().unwrap().settlement;
     assert_eq!(after.payment_status, "paid");
     assert_eq!(after.paid_fen, 2_400_000);
+}
+
+#[test]
+fn bank_batch_validates_all_owners_before_writing_and_snapshots_both_sides() {
+    let conn = db();
+    ensure_users(&conn);
+    let a = new_party(&conn, "周一周", "341204199301272023");
+    let b = new_party(&conn, "王二麻", "341204199301272024");
+    conn.execute("UPDATE party SET bank_account_enc='0012345678' WHERE id=?1", [a]).unwrap();
+    let account = banghe_lib::party_banks::list(&conn,a).unwrap()[0].id;
+    let payer = test_bank_account(&conn);
+    let first = settle_credit(&conn,a,wheat(&conn));
+    let second = settle_credit(&conn,a,wheat(&conn));
+    let other = settle_credit(&conn,b,wheat(&conn));
+    let attempt = |ticket: &str| pay_batch(&conn,&actor(4,"cashier"),BatchPayInput {
+        payee_account_id: Some(account), payer_account_id: payer,
+        lines: [&first[..],ticket].into_iter().map(|n| BatchPayLine {settle_no:n.into(),amount_fen:1000}).collect(),
+        method:"bank".into(),trade_no:Some("batch-bank-1".into()),operator_id:None,
+    });
+    assert!(attempt(&other).is_err());
+    assert_eq!(conn.query_row("SELECT count(*) FROM payment_record",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    attempt(&second).unwrap();
+    assert_eq!(conn.query_row("SELECT count(*) FROM payment_record WHERE payer_account_id=?1 AND payee_account_id=?2 AND payee_account_tail='5678'",
+        params![payer,account],|r|r.get::<_,i64>(0)).unwrap(),2);
+}
+
+#[test]
+fn immediate_and_later_bank_payments_can_use_different_recipient_accounts() {
+    let conn = db();
+    ensure_users(&conn);
+    let party = new_party(&conn, "周八", "341204199301272020");
+    conn.execute("UPDATE party SET bank_account_enc='0012345678' WHERE id=?1", [party]).unwrap();
+    banghe_lib::party_banks::add(&conn, &actor(1, "station_master"), banghe_lib::party_banks::Input {
+        party_id: party, bank_name: "乙行".into(), holder: "周八".into(), account_no: "99887766".into(),
+    }).unwrap();
+    let accounts = banghe_lib::party_banks::list(&conn,party).unwrap();
+    let cashier = actor(4, "cashier");
+    let payer = test_bank_account(&conn);
+    let no = settle_to_create(&conn,party,wheat(&conn));
+    let ticket = settle(&conn,&cashier,SettleInput {
+        order_no:no, pay_now:true, paid_amount_fen:Some(1000), payment_method:"bank".into(),
+        price_fen_per_ton:240000, price_list_id:Some(ensure_price(&conn,wheat(&conn))),
+        package_deduct_01kg:0, moisture_deduct_01kg:0, impurity_deduct_01kg:0,
+        other_deduct_01kg:0, deduction_fee_fen:0, settler_id:None, price_override_reason:None,
+        party_signed:Some(true), grade:None, payee_choice:Some("self".into()), expected_org_party_id:None,
+        payer_account_id:payer, payee_account_id:Some(accounts[0].id),
+    }).unwrap().unwrap().settlement;
+    record_payment(&conn,&cashier,RecordPaymentInput {
+        payer_account_id:payer, payee_account_id:Some(accounts[1].id),
+        expected_account_tail:None, confirm_terminated:false, settle_no:ticket.settle_no,
+        amount_fen:1000, method:"bank".into(), trade_no:Some("second-payment".into()),
+        account:Some("ignored".into()), remark:None, operator_id:None,
+    }).unwrap();
+    let mut st = conn.prepare("SELECT payee_account_tail,account_enc FROM payment_record ORDER BY id").unwrap();
+    let rows = st.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).unwrap()
+        .collect::<Result<Vec<_>,_>>().unwrap();
+    assert_eq!(rows[0].0,"5678");
+    assert_eq!(rows[1].0,"7766");
+    assert_eq!(banghe_lib::fund_accounts::decrypt_account_no(&rows[1].1).unwrap(),"99887766");
 }

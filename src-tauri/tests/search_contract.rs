@@ -149,7 +149,7 @@ fn settled_order(conn: &Connection, party_id: i64, variety: i64, price: i64) -> 
     let r = settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput { expected_org_party_id: None,
+        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no.clone(),
             price_fen_per_ton: 240000,
             package_deduct_01kg: 0,

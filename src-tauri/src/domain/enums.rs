@@ -90,6 +90,17 @@ crate::db_enum! {
     }
 }
 crate::db_enum! {
+    /// 企业资金账户性质（§9.39 `fund_account.bank_account_type`，迁移 0056）。
+    /// 仅银行账户填写；非银行类资金账户（现金/微信/支付宝）该列为 NULL。
+    FundAccountType {
+        Basic => "basic",
+        General => "general",
+        Special => "special",
+        Temporary => "temporary",
+        Other => "other",
+    }
+}
+crate::db_enum! {
     /// 售粮人类型（§9.6）
     PartyType {
         Farmer => "farmer",
@@ -494,4 +505,10 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "PayeePurpose", values: PayeePurpose::VALUES, table: Some("payment_record"), column: "payee_purpose", ts: Some("PayeePurpose"), ts_strict: true },
     EnumSpec { rust: "DisbursementOrgStatus", values: DisbursementOrgStatus::VALUES, table: Some("disbursement_org"), column: "status", ts: Some("DisbursementOrgStatus"), ts_strict: true },
     EnumSpec { rust: "DisbursementContractStatus", values: DisbursementContractStatus::VALUES, table: Some("party_disbursement_contract"), column: "status", ts: Some("DisbursementContractStatus"), ts_strict: true },
+    // 企业资金账户（0056）：账户性质与启停/默认标记三处同源。
+    EnumSpec { rust: "FundAccountType", values: FundAccountType::VALUES, table: Some("fund_account"), column: "bank_account_type", ts: Some("FundAccountType"), ts_strict: true },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fund_account"), column: "is_default", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fund_account"), column: "enabled", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("party_bank_account"), column: "is_default", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("party_bank_account"), column: "enabled", ts: None, ts_strict: false },
 ];

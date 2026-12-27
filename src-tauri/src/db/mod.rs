@@ -111,6 +111,8 @@ pub fn locked<T>(pool: &Arc<Mutex<Connection>>, f: impl FnOnce(&Connection) -> T
 /// 打开（必要时创建）站点库并完成启动迁移。
 pub fn open_and_migrate(app_dir: &Path, app_version: &str) -> Result<(Db, Report), MigrateError> {
     std::fs::create_dir_all(app_dir)?;
+    // 资金账户完整账号的落库密钥（0056）：与库同目录，首次启动自动生成，不进备份包。
+    crate::fund_accounts::init_crypto(app_dir).map_err(|e| MigrateError::Io(std::io::Error::other(e)))?;
     // 先读安装记号再开库：迁移和一切写入之前，migrate::apply 会据此决定要不要
     // 先落一份 pre_upgrade_ 快照（「覆盖安装后的首次启动」的退路）。
     let stamp = install_stamp(app_dir);
