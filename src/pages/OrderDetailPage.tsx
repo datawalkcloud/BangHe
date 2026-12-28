@@ -30,7 +30,7 @@ import { awaitingPayment, creditPayGate, toOrg, unpaidFen } from "@/lib/settle-g
 import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useVarieties, useWarehouses, useSlots, useCustomFields, useVisibleFields, customFieldsQueryOptions, usePaymentMethodLabel } from "@/hooks/useLookups";
 import { CustomFieldBlock, fieldValuesOf, submitFieldValues, missingRequiredFields, type CustomFieldValues } from "@/components/business/CustomFieldControl";
 import { customFieldDisplay } from "@/lib/custom-fields";
-import { actorId, useActor, useSession } from "@/store/session";
+import { actorId, useSession } from "@/store/session";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -97,7 +97,6 @@ export function OrderDetailBody({
   const names = useStaffNames();
   const methodLabel = usePaymentMethodLabel();
   const can = useSession((s) => s.can);
-  const actor = useActor();
   const { data: station } = useStation();
 
   /**
@@ -488,8 +487,8 @@ export function OrderDetailBody({
       : ["paid", "archived", "reversed"].includes(order.status) ||
           (order.status === "settled" && order.payment_status !== "unpaid")
         ? "本单已付款，改品种请先由站长红冲"
-        : order.status === "settled" && actor?.role !== "station_master"
-          ? "本单已结算，改品种仅限站长"
+        : order.status === "settled" && !can("order.post_settle")
+          ? "本单已结算，改品种需要「结算后改单」权限"
           : !can("order.variety")
             ? "当前岗位无权调整品种（需磅员、登记员、化验员、出纳或站长）"
             : null;
@@ -507,8 +506,8 @@ export function OrderDetailBody({
       : ["paid", "archived", "reversed"].includes(order.status) ||
         (order.status === "settled" && order.payment_status !== "unpaid")
         ? "本单已付款，改价请先由站长红冲"
-        : order.status === "settled" && actor?.role !== "station_master"
-          ? "本单已结算，改价仅限站长"
+        : order.status === "settled" && !can("order.post_settle")
+          ? "本单已结算，改价需要「结算后改单」权限"
           : !can("price.override")
             ? "当前岗位无权定价（需磅员或站长）"
             : null;

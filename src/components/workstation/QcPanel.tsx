@@ -298,7 +298,7 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
   const statusGate = !order
     ? "尚未制单，无法录入化验"
     : !can("qc.save")
-      ? "当前岗位无权录入化验，需化验员或站长"
+      ? "当前岗位无权录入化验，需化验员、磅员或站长"
       : null;
   const gateMiss = statusGate
     ?? (needVariety

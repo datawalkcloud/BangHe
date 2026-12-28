@@ -34,7 +34,7 @@ use tauri::AppHandle;
 use zip::ZipArchive;
 
 use crate::auth::AuthProfile;
-use crate::orders::{self, write_tx, FLOOR_ROLES};
+use crate::orders::{self, write_tx};
 
 const MAX_XLSX_BYTES: u64 = 10 * 1024 * 1024;
 /// 模板列头，缺一列就拒收，避免靠猜列序把重量导进单价
@@ -116,7 +116,7 @@ pub async fn order_import_preview(app: AppHandle, input: OrderExcelImportInput) 
     let path = checked_import_path(&input.path)?;
     let table = read_xlsx_first_sheet(&path)?;
     // 预览内含一次「演练写入 → 整体回滚」，借事务持锁保证演练期间不受并发写入干扰
-    write_tx(&app, move |conn, actor| preview_rows(conn, actor, &table), FLOOR_ROLES, "预览磅单 Excel").await
+    write_tx(&app, move |conn, actor| preview_rows(conn, actor, &table), "order.create", "预览磅单 Excel").await
 }
 
 fn checked_import_path(raw: &str) -> Result<std::path::PathBuf, String> {
@@ -139,7 +139,7 @@ pub async fn order_import_excel(app: AppHandle, input: OrderExcelImportInput) ->
     let path = checked_import_path(&input.path)?;
     // 解析放在写入事务之前：文件坏了根本不碰库、不取号
     let table = read_xlsx_first_sheet(&path)?;
-    write_tx(&app, move |conn, actor| import_rows(conn, actor, &table), FLOOR_ROLES, "导入磅单 Excel").await
+    write_tx(&app, move |conn, actor| import_rows(conn, actor, &table), "order.create", "导入磅单 Excel").await
 }
 
 /* ------------------------------------------------------------------ xlsx 解析 */

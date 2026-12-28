@@ -37,9 +37,8 @@ use rusqlite::{params, Connection};
 use banghe_lib::auth::AuthProfile;
 use banghe_lib::db::{self, in_memory_migrated, locked, MIGRATIONS};
 use banghe_lib::system::{
-    self, apply_restore, check_role, create_backup, list_audit, list_backups, preflight_copy,
+    self, apply_restore, check_permission, create_backup, list_audit, list_backups, preflight_copy,
     prune_backups, restore_apply_guard, sha256_of, verify_backup, AuditFilters, Locations,
-    BACKUP_ROLES, RESTORE_ROLES,
 };
 
 // ------------------------------------------------------------------------ 夹具
@@ -775,19 +774,23 @@ fn restore_requires_verbatim_confirm_and_the_right_role() {
     assert_eq!(order_count(&pool.lock().unwrap()), before, "确认不通过时一个字节都不许动");
     assert!(apply_restore(&pool, &loc, &owner, "banghe_19700101-000000_manual.db", "恢复备份").is_err());
 
-    // 岗位闸门（命令层用的就是这份 check_role，所以测它等于测线上那条）
-    for role in ["registrar", "weigher", "inspector", "keeper", "viewer"] {
-        let e = check_role(&actor(role), RESTORE_ROLES, "恢复备份（请找站长）").unwrap_err();
-        assert!(e.contains("岗位") && e.contains("station_master"), "{role} 应被拒：{e}");
-    }
-    assert!(check_role(&actor("station_master"), RESTORE_ROLES, "恢复备份").is_ok());
-    assert!(check_role(&actor("cashier"), BACKUP_ROLES, "手动备份").is_ok());
-    assert!(check_role(&actor("weigher"), BACKUP_ROLES, "手动备份").is_err(), "过磅员不该能触发备份");
-    assert!(check_role(&actor("cashier"), RESTORE_ROLES, "恢复备份").is_err(), "出纳能备份，但不能换库");
+    // 权限闸门：备份/恢复都按库里 RBAC 矩阵校验（命令层用的就是这道 check_permission）
     // 首登未改密的账号一律挡住：占位哈希状态下做任何不可逆动作都不合适
     let mut unset = actor("station_master");
     unset.must_change_pwd = true;
-    assert!(check_role(&unset, RESTORE_ROLES, "恢复备份").is_err());
+    locked(&pool, |conn| {
+        for role in ["registrar", "weigher", "inspector", "keeper", "viewer"] {
+            let e = check_permission(conn, &actor(role), "backup.restore", "恢复备份").unwrap_err();
+            assert!(e.contains("岗位") && e.contains("station_master"), "{role} 应被拒：{e}");
+        }
+        assert!(check_permission(conn, &actor("station_master"), "backup.restore", "恢复备份").is_ok());
+        assert!(check_permission(conn, &actor("cashier"), "backup.manage", "手动备份").is_ok());
+        assert!(check_permission(conn, &actor("weigher"), "backup.manage", "手动备份").is_err(), "过磅员不该能触发备份");
+        assert!(check_permission(conn, &actor("cashier"), "backup.restore", "恢复备份").is_err(), "出纳能备份，但不能换库");
+        assert!(check_permission(conn, &unset, "backup.restore", "恢复备份").is_err());
+        Ok::<(), String>(())
+    })
+    .unwrap();
     // 命令层真正调的是这道守卫（岗位与首登改密都在里面），所以这里也走它
     assert!(restore_apply_guard(&pool, &loc, &unset, &name, "恢复备份").is_err(), "改密前连换库也不许");
     assert_eq!(order_count(&pool.lock().unwrap()), before, "被岗位挡住时同样一个字节都不许动");

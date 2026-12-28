@@ -55,7 +55,7 @@ use crate::orders::{audit, read_only, write_tx};
 
 /// 写台账要求的岗位。`src/store/session.ts` 的 `device.manage` 只发给站长，
 /// 这里再判一次——前端被改也越不过去（05 §6.1）。
-const DEVICE_ROLES: &[&str] = &["station_master"];
+// 设备台账维护走 RBAC 权限点 `device.manage`（出厂默认仅站长）；工作台切换当前磅走 `order.create`。
 
 /// 设备台账写成功后广播的事件名，与 `src/lib/camera-stream.ts` 的 `DEVICE_CONFIG_CHANGED_EVENT` 同源。
 ///
@@ -1100,7 +1100,7 @@ struct CameraVerdict {
 #[tauri::command]
 pub async fn device_enabled(app: AppHandle, code: String, enabled: bool) -> Result<Vec<DeviceConfig>, String> {
     let c = code.clone();
-    let out = write_tx(&app, move |conn, actor| set_device_enabled(conn, actor, &c, enabled), DEVICE_ROLES, "启用或停用设备").await?;
+    let out = write_tx(&app, move |conn, actor| set_device_enabled(conn, actor, &c, enabled), "device.manage", "启用或停用设备").await?;
     emit_config_changed(&app, &code);
     Ok(out)
 }
@@ -1108,20 +1108,20 @@ pub async fn device_enabled(app: AppHandle, code: String, enabled: bool) -> Resu
 #[tauri::command]
 pub async fn device_mock(app: AppHandle, code: String, mock: bool) -> Result<Vec<DeviceConfig>, String> {
     let c = code.clone();
-    let out = write_tx(&app, move |conn, actor| set_device_mock(conn, actor, &c, mock), DEVICE_ROLES, "切换设备数据来源").await?;
+    let out = write_tx(&app, move |conn, actor| set_device_mock(conn, actor, &c, mock), "device.manage", "切换设备数据来源").await?;
     emit_config_changed(&app, &code);
     Ok(out)
 }
 
 /// 工作台切换当前磅（改的是台账 `is_default`，见 [`set_current_scale`]）。
-/// 闸门用磅房现场岗（[`crate::orders::FLOOR_ROLES`]），不是站长专属的 [`DEVICE_ROLES`]：
+/// 闸门用 `order.create`（磅房现场制单权限），不是 `device.manage`：
 /// 一辆车开上哪台秤是磅员当场做的决定，不是台账配置。
 #[tauri::command]
 pub async fn scale_select(app: AppHandle, code: String) -> Result<Vec<DeviceConfig>, String> {
     write_tx(
         &app,
         move |conn, actor| set_current_scale(conn, actor, &code),
-        crate::orders::FLOOR_ROLES,
+        "order.create",
         "切换当前地磅",
     )
     .await
@@ -1130,19 +1130,19 @@ pub async fn scale_select(app: AppHandle, code: String) -> Result<Vec<DeviceConf
 #[tauri::command]
 pub async fn device_config_update(app: AppHandle, input: UpdateDeviceConfigInput) -> Result<DeviceConfig, String> {
     let code = input.code.clone();
-    let out = write_tx(&app, move |conn, actor| update_device_config(conn, actor, input), DEVICE_ROLES, "修改设备配置").await?;
+    let out = write_tx(&app, move |conn, actor| update_device_config(conn, actor, input), "device.manage", "修改设备配置").await?;
     emit_config_changed(&app, &code);
     Ok(out)
 }
 
 #[tauri::command]
 pub async fn device_probe_report(app: AppHandle, code: String, res: ProbeResult) -> Result<DeviceConfig, String> {
-    write_tx(&app, move |conn, actor| report_device_probe(conn, actor, &code, res), DEVICE_ROLES, "回写设备联机状态").await
+    write_tx(&app, move |conn, actor| report_device_probe(conn, actor, &code, res), "device.manage", "回写设备联机状态").await
 }
 
 #[tauri::command]
 pub async fn device_create(app: AppHandle, input: CreateDeviceInput) -> Result<DeviceConfig, String> {
-    write_tx(&app, move |conn, actor| create_device(conn, actor, input), DEVICE_ROLES, "登记设备")
+    write_tx(&app, move |conn, actor| create_device(conn, actor, input), "device.manage", "登记设备")
         .await?
         .into_result()
 }
@@ -1151,7 +1151,7 @@ pub async fn device_create(app: AppHandle, input: CreateDeviceInput) -> Result<D
 #[tauri::command]
 pub async fn device_update(app: AppHandle, input: UpdateDeviceInput) -> Result<DeviceConfig, String> {
     let code = input.code.clone();
-    let out = write_tx(&app, move |conn, actor| update_device(conn, actor, input), DEVICE_ROLES, "修改设备").await?;
+    let out = write_tx(&app, move |conn, actor| update_device(conn, actor, input), "device.manage", "修改设备").await?;
     emit_config_changed(&app, &code);
     Ok(out)
 }
@@ -1160,7 +1160,7 @@ pub async fn device_update(app: AppHandle, input: UpdateDeviceInput) -> Result<D
 #[tauri::command]
 pub async fn device_delete(app: AppHandle, code: String) -> Result<Vec<DeviceConfig>, String> {
     let c = code.clone();
-    let out = write_tx(&app, move |conn, actor| delete_device(conn, actor, &c), DEVICE_ROLES, "删除设备").await?;
+    let out = write_tx(&app, move |conn, actor| delete_device(conn, actor, &c), "device.manage", "删除设备").await?;
     emit_config_changed(&app, &code);
     Ok(out)
 }

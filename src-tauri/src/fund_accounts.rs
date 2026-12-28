@@ -31,12 +31,10 @@ use tauri::AppHandle;
 
 use crate::auth::AuthProfile;
 use crate::db::migrate::now_iso;
-use crate::orders::{read_only, write_tx, SETTLE_ROLES};
+use crate::orders::{read_only, write_tx};
 
-/// 资金账户维护：出纳登记付款要用账户，站长兜底（与付款登记同岗）。
-pub const FUND_ACCOUNT_ROLES: &[&str] = SETTLE_ROLES;
-/// 查看完整账号只给站长；且每次查看都进审计。
-pub const FUND_REVEAL_ROLES: &[&str] = &["station_master"];
+// 资金账户维护走 `pay.record`（与前端 FundAccountsPage 的 can("pay.record") 同源），
+// 查看完整账号走 `setting.write`（前端 can("setting.write")）；每次查看完整账号都进审计。
 
 pub const KEY_FILE: &str = "fund_account.key";
 const NONCE_LEN: usize = 12;
@@ -778,25 +776,25 @@ pub async fn fund_account_list(app: AppHandle) -> Result<Vec<FundAccount>, Strin
 
 #[tauri::command]
 pub async fn fund_account_save(app: AppHandle, input: FundAccountSaveInput) -> Result<FundAccount, String> {
-    write_tx(&app, move |c, a| save_account(c, a, input), FUND_ACCOUNT_ROLES, "保存资金账户").await
+    write_tx(&app, move |c, a| save_account(c, a, input), "pay.record", "保存资金账户").await
 }
 
 #[tauri::command]
 pub async fn fund_account_set_active(app: AppHandle, id: i64, active: bool) -> Result<FundAccount, String> {
-    write_tx(&app, move |c, a| set_active(c, a, id, active), FUND_ACCOUNT_ROLES, "启停资金账户").await
+    write_tx(&app, move |c, a| set_active(c, a, id, active), "pay.record", "启停资金账户").await
 }
 
 #[tauri::command]
 pub async fn fund_account_set_default(app: AppHandle, id: i64) -> Result<FundAccount, String> {
-    write_tx(&app, move |c, a| set_default(c, a, id), FUND_ACCOUNT_ROLES, "设置默认资金账户").await
+    write_tx(&app, move |c, a| set_default(c, a, id), "pay.record", "设置默认资金账户").await
 }
 
 #[tauri::command]
 pub async fn fund_account_delete(app: AppHandle, id: i64) -> Result<String, String> {
-    write_tx(&app, move |c, a| remove_account(c, a, id), FUND_ACCOUNT_ROLES, "删除资金账户").await
+    write_tx(&app, move |c, a| remove_account(c, a, id), "pay.record", "删除资金账户").await
 }
 
 #[tauri::command]
 pub async fn fund_account_reveal(app: AppHandle, id: i64) -> Result<String, String> {
-    write_tx(&app, move |c, a| reveal_account(c, a, id), FUND_REVEAL_ROLES, "查看完整账号").await
+    write_tx(&app, move |c, a| reveal_account(c, a, id), "setting.write", "查看完整账号").await
 }

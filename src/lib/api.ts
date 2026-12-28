@@ -47,8 +47,9 @@ import { cardsApi } from "@/lib/cards-native";
 import { outboundApi } from "@/lib/outbound-native";
 import { windowApi } from "@/lib/window-native";
 import { disbursementApi } from "@/lib/disbursement-native";
+import { rbacApi } from "@/lib/rbac-native";
 
-export const api = { ...mockApi, ...mastersApi, ...dashboardApi, ...ordersApi, ...ordersCenterApi, ...reportsApi, ...systemApi, ...settlementsApi, ...ledgerApi, ...prefsApi, ...windowApi, ...qcApi, ...devicesApi, ...paymentsApi, ...paymentMethodsApi, ...fundAccountsApi, ...searchApi, ...cardsApi, ...outboundApi, ...disbursementApi };
+export const api = { ...mockApi, ...mastersApi, ...dashboardApi, ...ordersApi, ...ordersCenterApi, ...reportsApi, ...systemApi, ...settlementsApi, ...ledgerApi, ...prefsApi, ...windowApi, ...qcApi, ...devicesApi, ...paymentsApi, ...paymentMethodsApi, ...fundAccountsApi, ...searchApi, ...cardsApi, ...outboundApi, ...disbursementApi, ...rbacApi };
 
 export type Api = typeof api;
 export type { OrderRow, PartyDetail } from "@/mock/api";

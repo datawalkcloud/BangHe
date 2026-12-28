@@ -31,6 +31,8 @@ export interface AuthSession {
   idleTtlSecs: number;
   /** 锁屏中：会话仍有效，但业务命令在 Rust 侧一律被拒，直到 unlock 验密 */
   locked: boolean;
+  /** RBAC：当前岗位被授予的权限点（后端按 role_permission 现算；前端 `can()` 读它） */
+  permissions: string[];
 }
 
 export interface LoginOutcome {
@@ -83,6 +85,8 @@ async function demoSignIn(): Promise<LoginOutcome> {
   if (!hit) {
     return { ok: false, error: "账号或密码错误", session: null, needsPasswordSetup: null, attemptsLeft: null, lockedUntil: null };
   }
+  // 演示模式同样走浏览器 mock 里的权限矩阵，界面改完矩阵再切账号也看得到效果
+  const matrix = await api.rbacMatrix();
   return {
     ok: true,
     error: null,
@@ -94,6 +98,7 @@ async function demoSignIn(): Promise<LoginOutcome> {
       // 演示模式没有服务端会话，自然也没有空闲锁屏
       idleTtlSecs: 0,
       locked: false,
+      permissions: matrix.grants[hit.role] ?? [],
     },
     needsPasswordSetup: false,
     attemptsLeft: null,

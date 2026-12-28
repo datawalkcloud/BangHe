@@ -12,7 +12,7 @@ const query = (partyId: number) => ({
 });
 
 export function PartyBankAccounts({ partyId }: { partyId: number }) {
-  const master = useSession(s => s.session?.actor.role === "station_master");
+  const master = useSession((s) => s.can("party.bank"));
   const accounts = useQuery(query(partyId));
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);

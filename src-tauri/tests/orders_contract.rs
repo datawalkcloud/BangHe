@@ -2760,7 +2760,7 @@ fn set_price_keeps_reason_optional_and_blocks_settled_orders() {
     capture_tare(&conn, &no, 100000, None);
     settle_now(&conn, &no, 240000, false); // pay_now=false ⇒ 挂账，payment_status = unpaid
     let e = set_price(&conn, &actor(1, "weigher"), adjust(260000, "市场价又涨了")).unwrap_err();
-    assert!(e.contains("仅限站长"), "已结算改价要挡在站长之外，实际：{e}");
+    assert!(e.contains("结算后改单"), "已结算改价要挡在无「结算后改单」权限的岗位之外，实际：{e}");
     assert_eq!(price_audit(&no).len(), 3, "被拦下的改价不留痕");
 
     // ⑥ 站长改这张已结算未付款单的价：单价落库，货款/应付按结算重量重算，并回写结算单与明细

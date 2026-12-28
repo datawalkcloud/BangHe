@@ -43,16 +43,14 @@ fn pool_of(app: &AppHandle) -> Result<Pool, String> {
         .ok_or_else(|| "数据库尚未就绪（启动迁移未完成）".to_string())
 }
 
-/// 命令层的写入闸门：必须在线、且必须是站长。
-fn operator(app: &AppHandle) -> Result<AuthProfile, String> {
+/// 命令层的写入闸门：必须在线，且当前岗位被授予指定 RBAC 权限点
+/// （档案/参数/员工走 `setting.write`，价目表走 `price.edit`，出厂默认均只给站长）。
+fn operator(app: &AppHandle, permission: &str, what: &str) -> Result<AuthProfile, String> {
     let actor = auth::current_actor(app)
         .ok_or_else(|| "登录已失效，请重新登录后再保存档案".to_string())?;
-    if actor.role != WRITE_ROLE.to_string() {
-        return Err(format!(
-            "「{}」的岗位无权修改基础档案，需要站长",
-            actor.username
-        ));
-    }
+    let pool = pool_of(app)?;
+    let guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+    crate::rbac::check_permission(&guard, &actor, permission, what)?;
     Ok(actor)
 }
 
@@ -1450,7 +1448,7 @@ pub async fn master_staff(app: AppHandle) -> Result<Vec<Staff>, String> {
 #[tauri::command]
 pub async fn master_save_variety(app: AppHandle, input: VarietyInput) -> Result<Variety, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_variety(conn, &actor, input)))
         .await
         .map_err(|e| format!("品种保存任务失败：{e}"))?
@@ -1459,7 +1457,7 @@ pub async fn master_save_variety(app: AppHandle, input: VarietyInput) -> Result<
 #[tauri::command]
 pub async fn master_delete_variety(app: AppHandle, input: DeleteVarietyInput) -> Result<Variety, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_variety(conn, &actor, input.id)))
         .await
         .map_err(|e| format!("品种删除任务失败：{e}"))?
@@ -1468,7 +1466,7 @@ pub async fn master_delete_variety(app: AppHandle, input: DeleteVarietyInput) ->
 #[tauri::command]
 pub async fn master_save_warehouse(app: AppHandle, input: WarehouseInput) -> Result<Warehouse, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_warehouse(conn, &actor, input)))
         .await
         .map_err(|e| format!("仓房保存任务失败：{e}"))?
@@ -1477,7 +1475,7 @@ pub async fn master_save_warehouse(app: AppHandle, input: WarehouseInput) -> Res
 #[tauri::command]
 pub async fn master_save_slot(app: AppHandle, input: SlotInput) -> Result<Slot, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_slot(conn, &actor, input)))
         .await
         .map_err(|e| format!("货位保存任务失败：{e}"))?
@@ -1486,7 +1484,7 @@ pub async fn master_save_slot(app: AppHandle, input: SlotInput) -> Result<Slot, 
 #[tauri::command]
 pub async fn master_delete_warehouse(app: AppHandle, input: DeleteWarehouseInput) -> Result<Warehouse, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_warehouse(conn, &actor, input.id)))
         .await
         .map_err(|e| format!("仓房删除任务失败：{e}"))?
@@ -1495,7 +1493,7 @@ pub async fn master_delete_warehouse(app: AppHandle, input: DeleteWarehouseInput
 #[tauri::command]
 pub async fn master_delete_slot(app: AppHandle, input: DeleteSlotInput) -> Result<Slot, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_slot(conn, &actor, input.id)))
         .await
         .map_err(|e| format!("货位删除任务失败：{e}"))?
@@ -1504,7 +1502,7 @@ pub async fn master_delete_slot(app: AppHandle, input: DeleteSlotInput) -> Resul
 #[tauri::command]
 pub async fn master_save_price(app: AppHandle, input: PriceInput) -> Result<Price, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "price.edit", "维护价目表")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_price(conn, &actor, input)))
         .await
         .map_err(|e| format!("价目保存任务失败：{e}"))?
@@ -1513,7 +1511,7 @@ pub async fn master_save_price(app: AppHandle, input: PriceInput) -> Result<Pric
 #[tauri::command]
 pub async fn master_save_staff(app: AppHandle, input: StaffInput) -> Result<Staff, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_staff(conn, &actor, input)))
         .await
         .map_err(|e| format!("员工保存任务失败：{e}"))?
@@ -1532,7 +1530,7 @@ pub async fn master_settings(app: AppHandle) -> Result<Vec<Setting>, String> {
 #[tauri::command]
 pub async fn master_save_setting(app: AppHandle, input: SettingInput) -> Result<Vec<Setting>, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_setting(conn, &actor, input)))
         .await
         .map_err(|e| format!("参数保存任务失败：{e}"))?
@@ -1696,7 +1694,7 @@ pub async fn master_quick_options(app: AppHandle) -> Result<Vec<QuickOption>, St
 #[tauri::command]
 pub async fn master_save_quick_option(app: AppHandle, input: QuickOptionInput) -> Result<QuickOption, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_quick_option(conn, &actor, input)))
         .await
         .map_err(|e| format!("常用语保存任务失败：{e}"))?
@@ -1708,7 +1706,7 @@ pub async fn master_delete_quick_option(
     input: DeleteQuickOptionInput,
 ) -> Result<QuickOption, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_quick_option(conn, &actor, input.id)))
         .await
         .map_err(|e| format!("常用语删除任务失败：{e}"))?
@@ -1917,7 +1915,7 @@ pub async fn master_variety_grades(app: AppHandle, variety_id: i64) -> Result<Ve
 #[tauri::command]
 pub async fn master_save_variety_grade(app: AppHandle, input: VarietyGradeInput) -> Result<VarietyGrade, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_variety_grade(conn, &actor, input)))
         .await
         .map_err(|e| format!("品种等级保存任务失败：{e}"))?
@@ -1929,7 +1927,7 @@ pub async fn master_delete_variety_grade(
     input: DeleteVarietyGradeInput,
 ) -> Result<VarietyGrade, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_variety_grade(conn, &actor, input.id)))
         .await
         .map_err(|e| format!("品种等级删除任务失败：{e}"))?
@@ -2096,7 +2094,7 @@ pub async fn master_variety_categories(app: AppHandle) -> Result<Vec<VarietyCate
 #[tauri::command]
 pub async fn master_save_variety_category(app: AppHandle, input: VarietyCategoryInput) -> Result<VarietyCategory, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_variety_category(conn, &actor, input)))
         .await
         .map_err(|e| format!("品种分类保存任务失败：{e}"))?
@@ -2108,7 +2106,7 @@ pub async fn master_delete_variety_category(
     input: DeleteVarietyCategoryInput,
 ) -> Result<VarietyCategory, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_variety_category(conn, &actor, input.id)))
         .await
         .map_err(|e| format!("品种分类删除任务失败：{e}"))?
@@ -2630,7 +2628,7 @@ pub struct CustomFieldEntityDto {
 #[tauri::command]
 pub async fn master_save_custom_field(app: AppHandle, input: CustomFieldInput) -> Result<CustomField, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_custom_field(conn, &actor, input)))
         .await
         .map_err(|e| format!("字段保存任务失败：{e}"))?
@@ -2642,7 +2640,7 @@ pub async fn master_delete_custom_field(
     input: DeleteCustomFieldInput,
 ) -> Result<CustomField, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_custom_field(conn, &actor, input.id)))
         .await
         .map_err(|e| format!("字段删除任务失败：{e}"))?
@@ -2853,7 +2851,7 @@ pub async fn master_banks(app: AppHandle) -> Result<Vec<Bank>, String> {
 #[tauri::command]
 pub async fn master_save_bank(app: AppHandle, input: BankInput) -> Result<Bank, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_bank(conn, &actor, input)))
         .await
         .map_err(|e| format!("银行保存任务失败：{e}"))?
@@ -2862,7 +2860,7 @@ pub async fn master_save_bank(app: AppHandle, input: BankInput) -> Result<Bank, 
 #[tauri::command]
 pub async fn master_delete_bank(app: AppHandle, input: DeleteBankInput) -> Result<Bank, String> {
     let pool = pool_of(&app)?;
-    let actor = operator(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_bank(conn, &actor, input.id)))
         .await
         .map_err(|e| format!("银行删除任务失败：{e}"))?

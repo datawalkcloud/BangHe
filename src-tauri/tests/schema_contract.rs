@@ -900,11 +900,27 @@ fn seed_baseline_matches_design_doc() {
     assert_eq!(ver, MIGRATIONS.len().to_string(), "app_meta.schema_version 应由迁移执行器写全");
     assert_eq!(appv, "0.1.0-test");
 
-    // §9.4 索引与 §9.5 空表：P1 才启用授权，首版不得凭空造权限
+    // §9.5 RBAC：0058 起灌入出厂默认授权（站长全量、磅员含化验录入 qc.save）
     let perms: i64 = conn
         .query_row("SELECT count(*) FROM role_permission", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(perms, 0, "role_permission 首版建表不灌数据，默认授予集待业务确认");
+    assert!(perms > 0, "0058 应灌入默认岗位权限矩阵");
+    let weigher_qc: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM role_permission WHERE role='weigher' AND permission='qc.save' AND granted=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(weigher_qc, 1, "磅员默认具备化验录入权限");
+    let master_settings: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM role_permission WHERE role='station_master' AND permission='setting.write' AND granted=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(master_settings, 1, "站长默认具备系统设置权限（矩阵兜底依赖）");
 }
 
 // ============================================================ 迁移执行器行为

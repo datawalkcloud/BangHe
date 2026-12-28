@@ -75,6 +75,7 @@ import type {
 } from "./types";
 import type { CardStatus, DeviceStatus, FundAccount, FundAccountSaveInput, OrderStatus, PaperKind, PaymentMethod, PaymentMethodDef, PrintChannel } from "@/lib/constants";
 import { DEFAULT_GRADE_TEMPLATE, PARTY_TYPE, VOID_REASON_MIN } from "@/lib/constants";
+import { defaultGrants, permissionCatalog, type RbacMatrix } from "@/lib/rbac-defaults";
 import { CUSTOM_FIELD_ENTITY } from "./types";
 import { stamp, type PrintVerify } from "@/lib/print-guard";
 // 价目取现行价的规则只有一份（`lookupPrice`）：制单带挂牌价、磅单改价、结算这条改价闸
@@ -571,7 +572,41 @@ function payeeFields(partyId: number, method: string, id?: number | null) {
   return { payee_account_id: id, payee_account_tail: a.account_no.slice(-4), payee_holder_name: a.holder, payee_bank_name: a.bank_name };
 }
 
+/* ------------------------------------------------------- RBAC 权限矩阵（演示态） */
+// 浏览器预览没有真库：权限矩阵放内存，初始为出厂默认；改动本会话内生效。
+let rbacGrants: Record<string, string[]> = defaultGrants();
+
+function cloneGrants(g: Record<string, string[]>): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(g).map(([k, v]) => [k, [...v]]));
+}
+
+function mockRbacMatrix(): RbacMatrix {
+  return { permissions: permissionCatalog(), grants: cloneGrants(rbacGrants) };
+}
+
+function mockSaveRbacMatrix(grants: Record<string, string[]>): RbacMatrix {
+  for (const role of Object.keys(grants)) {
+    if (!(role in rbacGrants)) throw new Error(`岗位「${role}」不存在`);
+  }
+  const next = cloneGrants(rbacGrants);
+  for (const [role, perms] of Object.entries(grants)) next[role] = [...new Set(perms)];
+  if (!(next.station_master ?? []).includes("setting.write")) {
+    throw new Error("站长必须保留「系统设置与基础档案」权限（setting.write），否则将无人能再调整权限矩阵");
+  }
+  rbacGrants = next;
+  return mockRbacMatrix();
+}
+
 export const api = {
+  /* ------------------------------------------------------- RBAC 权限矩阵 */
+  async rbacMatrix(): Promise<RbacMatrix> {
+    await sleep(0);
+    return mockRbacMatrix();
+  },
+  async saveRbacMatrix(grants: Record<string, string[]>): Promise<RbacMatrix> {
+    await sleep(0);
+    return mockSaveRbacMatrix(grants);
+  },
   async partyBankAccounts(partyId: number) {
     return activeBanks(partyId).map(({ id, holder, bank_name, account_no, is_default }) =>
       ({ id, holder, bank_name, tail: account_no.slice(-4), is_default }));

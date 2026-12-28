@@ -28,6 +28,7 @@ pub mod payments;
 pub mod prefs;
 pub mod qc;
 pub mod reports;
+pub mod rbac;
 pub mod scale;
 pub mod search;
 pub mod serial;
@@ -220,6 +221,8 @@ pub fn run() {
             masters::master_save_custom_field,
             masters::master_delete_custom_field,
             masters::master_custom_field_value_rows,
+            rbac::rbac_matrix_get,
+            rbac::rbac_matrix_set,
             dashboard::dashboard_data,
             orders::party_list,
             orders::party_get,

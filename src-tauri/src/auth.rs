@@ -131,6 +131,9 @@ pub struct Session {
     pub idle_ttl_secs: i64,
     /// 空闲超时锁屏中：会话还在，但业务命令一律拒绝，直到 [`auth_unlock`] 验密解锁
     pub locked: bool,
+    /// RBAC 权限矩阵算出的当前岗位权限点。只作前端 `can()` 的投影；
+    /// 后端命令层每次都按库里的 `role_permission` 现查（见 `crate::rbac`）。
+    pub permissions: Vec<String>,
 }
 
 /// `auth_login` 的回执。字段全部可缺省，前端按 `ok` 分支。
@@ -559,6 +562,18 @@ fn build_session(conn: &Connection, actor: &AuthProfile, stamp: &str) -> Session
         last_seen_at: stamp.to_string(),
         idle_ttl_secs: idle_ttl_from_settings(conn),
         locked: false,
+        permissions: crate::rbac::permissions_for(conn, &actor.role),
+    }
+}
+
+/// 权限矩阵改动后就地刷新当前会话的权限清单：前端 `can()` 立刻跟着新矩阵走，
+/// 不必重新登录。锁屏中的会话同样刷新（解锁后直接生效）。
+pub fn refresh_session_permissions(app: &AppHandle, conn: &Connection) {
+    let Some(state) = app.try_state::<AuthState>() else { return; };
+    let store = state.store();
+    let mut current = guard(&store);
+    if let Some(session) = current.as_mut() {
+        session.permissions = crate::rbac::permissions_for(conn, &session.actor.role);
     }
 }
 
@@ -624,9 +639,9 @@ pub fn change_password(conn: &Connection, actor: &AuthProfile, old: &str, new: &
 /// 站长把某账号打回"待设密码"（现场两件事：员工忘密码、新账号首登）。
 /// 打回后该账号只能用装机初始密码进一次，且必须改密。
 pub fn reset_password(conn: &Connection, actor: &AuthProfile, target: i64) -> ActionOutcome {
-    if actor.role != "station_master" {
-        audit(conn, Some(actor.id), &actor.display_name, "password.reset", Some(target), Some("非站长尝试重置密码"), false, None);
-        return ActionOutcome { ok: false, error: Some("只有站长可以重置他人密码".into()) };
+    if !crate::rbac::has_permission(conn, &actor.role, "setting.write") {
+        audit(conn, Some(actor.id), &actor.display_name, "password.reset", Some(target), Some("无系统设置权限尝试重置密码"), false, None);
+        return ActionOutcome { ok: false, error: Some("重置他人密码需要「系统设置与基础档案」权限（默认仅站长）".into()) };
     }
     let denied = |e: String| ActionOutcome { ok: false, error: Some(e) };
     let name: Option<String> = conn

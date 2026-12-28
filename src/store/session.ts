@@ -12,80 +12,12 @@
  *  2. `can()` 只管界面显隐（05 §5），命令层的权限校验在 Rust 侧做，两边不互相替代。
  */
 import { create } from "zustand";
-import type { Role } from "@/lib/constants";
 import * as auth from "@/lib/auth";
 import type { AuthProfile, AuthSession, LoginOutcome, ActionOutcome } from "@/lib/auth";
+import { PERMISSIONS, defaultPermissionsOf } from "@/lib/rbac-defaults";
 
-/** 岗位 → 能力集。前端用来隐藏按钮；后端命令层同样要校验（02 §11 RBAC） */
-export const PERMISSIONS: Record<string, Role[]> = {
-  "order.create": ["station_master", "registrar", "weigher"],
-  "order.void": ["station_master", "registrar", "weigher"],
-  /** 物理删除磅单（不可逆，仅站长；已付款需额外确认并填更长原因，与 Rust order_delete.rs 同源） */
-  "order.delete": ["station_master"],
-  "order.reverse": ["station_master"],
-  /** 补录/改派入仓去向：值仓的活（02 §11），站长兜底 */
-  "order.destination": ["station_master", "keeper"],
-  /** 调整业务定级：化验员定级、出纳结算时改判，站长兜底（与 Rust GRADE_ROLES 同源） */
-  "order.grade": ["station_master", "inspector", "cashier"],
-  /**
-   * 调整收购品种：制单当场定，制单后在「身份与制单」摘要、化验区、结算框任一处改判
-   * （与 Rust `orders.rs::VARIETY_ROLES` 同源）。品种是单价与化验基准的锚，写错的口子
-   * 开在制单那一刻之后，所以制单岗（登记员/磅员）也要能就地纠正，不止站长。
-   */
-  "order.variety": ["station_master", "registrar", "weigher", "inspector", "cashier"],
-  "tare.override": ["station_master"],
-  /** 价目表维护（调价、新增价目）：这是"改站点挂的牌子"，只给站长。与 Rust `masters.rs` 同源 */
-  "price.edit": ["station_master"],
-  /**
-   * 改单价：给**某一单**落价 / 改价（`order_set_price`），不是改价目表。
-   *
-   * 为什么磅员也有：农户到站是先问价、谈成才卸货的，价必须在过磅出票之前就落下来，否则票面
-   * 没有价、事后无从对账。而议价就发生在磅房窗口上——车停在磅上、价谈定了才卸货，让磅员跑去
-   * 叫出纳来落价，等于把成交那一刻拉长，而票是当场要打给客户的。这把钥匙不含收钱：
-   * 收付款在 `settle.create` / `pay.record` 上，与它互不相干。
-   *
-   * 与 Rust `orders.rs::PRICE_OVERRIDE_ROLES` 同源；审计动作码也叫 `price.override`
-   * （`SystemPage` 的「改单价」话术），能力点与动作码同名是既有用法（`tare.override` 亦然）。
-   */
-  "price.override": ["station_master", "weigher"],
-  "qc.save": ["station_master", "inspector"],
-  "weigh.capture": ["station_master", "weigher"],
-  "weigh.manual": ["station_master", "weigher"],
-  "settle.create": ["station_master", "cashier"],
-  /**
-   * 挂账结算：**能生成结算单把单挂上账，但不动现金**。
-   *
-   * 为什么要单开一条而不是把 `weigher` 加进 `settle.create`：磅房的现场节奏是"过完磅就走、
-   * 钱回头再算"（02 §F1.4），皮重刚捕完那一刻如果不许磅员把单挂上账，整条两刷一条流就得
-   * 卡在窗口等人取钱；可磅员若拿到 `settle.create`，同一把钥匙也开得了"当场付款"那扇门
-   * ——收钱是出纳的活（05 §5：磅员只负责出票，不负认定价与收付）。所以这里把两件事拆成
-   * 两把钥匙：磅员这把只挂账，`pay.record` 仍只给站长与出纳。
-   *
-   * 与 Rust `orders.rs::SETTLE_CREDIT_ROLES` 同源；命令层按 `pay_now` 选角色集，不是选并集。
-   */
-  "settle.credit": ["station_master", "cashier", "weigher"],
-  "settle.revoke": ["station_master"],
-  "pay.record": ["station_master", "cashier"],
-  /** 粮食出库（02 §M11）：值仓是主经办，站长兜底，磅员/登记员现场代做。
-   *  与 Rust `outbound.rs::OUTBOUND_ROLES` 同源；完成出库与制单同岗，共用这一条。 */
-  "outbound.create": ["station_master", "keeper", "registrar", "weigher"],
-  /** 作废与红冲要更重的岗：更正别人的账，不该由做这张单的人自己说了算
-   *  （与 Rust `outbound.rs::CLOSE_ROLES` 同源） */
-  "outbound.void": ["station_master", "keeper"],
-  "outbound.reverse": ["station_master", "keeper"],
-  "print": ["station_master", "registrar", "weigher", "inspector", "keeper", "cashier"],
-  "reprint": ["station_master"],
-  "setting.write": ["station_master"],
-  "data.export": ["station_master", "cashier", "viewer", "keeper"],
-  // 代发三把钥匙与后端命令层一一对应（disbursement.rs）：资格维护＝站长；签约/解约/批量确认＝站长+登记员；
-  // 指定收款方＝站长+出纳。原来只用一个未登记的 `party.manage`，导致登记员看后端有权、界面却点不到（P1-21）。
-  "disburse.org": ["station_master"],
-  "disburse.contract": ["station_master", "registrar"],
-  "disburse.designate": ["station_master", "cashier"],
-  "backup.manage": ["station_master", "cashier"],
-  "backup.restore": ["station_master"],
-  "device.manage": ["station_master"],
-};
+/** 出厂默认矩阵（兼容旧引用；桌面端运行时以会话下发的 `permissions` 为准，矩阵可在界面自定义） */
+export { PERMISSIONS };
 
 type Phase =
   /** 还没问过 Rust，界面什么都不该画（避免闪一下登录页） */
@@ -125,11 +57,15 @@ interface SessionState {
   setNotice: (text: string | null) => void;
 }
 
-/** 岗位够不够做某件事。站长全量放行，其余查表（05 §5） */
-function roleAllows(actor: AuthProfile | null | undefined, permission: string): boolean {
+/**
+ * 岗位够不够做某件事：
+ *  - 桌面端：会话带着后端按 `role_permission` 算出的 `permissions`，直接查它（矩阵改了立刻跟着变）；
+ *  - 兜底（演示/旧会话无该字段）：按出厂默认矩阵 `PERMISSIONS` 查。
+ */
+function roleAllows(actor: AuthProfile | null | undefined, permissions: string[] | undefined, permission: string): boolean {
   if (!actor) return false;
-  if (actor.role === "station_master") return true;
-  return PERMISSIONS[permission]?.includes(actor.role) ?? false;
+  if (Array.isArray(permissions)) return permissions.includes(permission);
+  return defaultPermissionsOf(actor.role).includes(permission);
 }
 
 /** boot() 只真正跑一次，其余调用等同 await 第一次的结果 */
@@ -142,7 +78,10 @@ export const useSession = create<SessionState>((set, get) => ({
   locked: false,
   notice: null,
   firstRunNeedsSetup: false,
-  can: (permission) => roleAllows(get().session?.actor, permission),
+  can: (permission) => {
+    const s = get().session;
+    return roleAllows(s?.actor, s?.permissions, permission);
+  },
 
   boot: () => {
     if (!booted) {
@@ -300,5 +239,6 @@ export function requireActor(): AuthProfile {
 
 /** 命令式权限判断（非组件环境，如菜单项禁用态计算） */
 export function can(permission: string): boolean {
-  return roleAllows(useSession.getState().session?.actor, permission);
+  const s = useSession.getState().session;
+  return roleAllows(s?.actor, s?.permissions, permission);
 }

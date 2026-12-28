@@ -23,8 +23,8 @@ use crate::auth::AuthProfile;
 use crate::db::migrate::now_iso;
 use crate::orders::{audit, read_only, write_tx};
 
-/// 发卡 / 回收 / 推进写入口位（05 §6.1）：磅房现场三岗 + 值仓，站长兜底。
-const CARD_WRITE_ROLES: &[&str] = &["station_master", "registrar", "weigher", "keeper"];
+// 流转卡权限点：登记/发卡/退卡走 `card.manage`（出厂默认：磅房现场三岗 + 值仓，站长兜底）；
+// 注销/恢复/删除走 `card.admin`（默认仅站长）。两者都可在「岗位权限矩阵」里自定义。
 
 /// 未到终态、可被发卡或刷卡推进的磅单状态（与 orders.rs 的 OPEN_WHERE 同集合）。
 const OPEN_STATUS: &[&str] = &[
@@ -563,27 +563,27 @@ pub async fn card_pool_list(app: AppHandle, input: PoolListInput) -> Result<Vec<
 
 #[tauri::command]
 pub async fn card_pool_register(app: AppHandle, input: RegisterInput) -> Result<CardPoolRow, String> {
-    write_tx(&app, move |conn, actor| pool_register(conn, actor, input), CARD_WRITE_ROLES, "登记流转卡").await
+    write_tx(&app, move |conn, actor| pool_register(conn, actor, input), "card.manage", "登记流转卡").await
 }
 
 #[tauri::command]
 pub async fn card_pool_retire(app: AppHandle, input: RetireInput) -> Result<CardPoolRow, String> {
-    write_tx(&app, move |conn, actor| pool_retire(conn, actor, input), &["station_master"], "注销流转卡").await
+    write_tx(&app, move |conn, actor| pool_retire(conn, actor, input), "card.admin", "注销流转卡").await
 }
 
 #[tauri::command]
 pub async fn card_pool_restore(app: AppHandle, card_no: String) -> Result<CardPoolRow, String> {
-    write_tx(&app, move |conn, actor| pool_restore(conn, actor, &card_no), &["station_master"], "恢复流转卡").await
+    write_tx(&app, move |conn, actor| pool_restore(conn, actor, &card_no), "card.admin", "恢复流转卡").await
 }
 
 #[tauri::command]
 pub async fn card_pool_delete(app: AppHandle, input: DeleteInput) -> Result<(), String> {
-    write_tx(&app, move |conn, actor| pool_delete(conn, actor, input), &["station_master"], "删除流转卡").await
+    write_tx(&app, move |conn, actor| pool_delete(conn, actor, input), "card.admin", "删除流转卡").await
 }
 
 #[tauri::command]
 pub async fn card_issue(app: AppHandle, input: IssueInput) -> Result<IssueResult, String> {
-    write_tx(&app, move |conn, actor| issue(conn, actor, input), CARD_WRITE_ROLES, "发卡").await
+    write_tx(&app, move |conn, actor| issue(conn, actor, input), "card.manage", "发卡").await
 }
 
 #[tauri::command]
@@ -593,5 +593,5 @@ pub async fn card_locate(app: AppHandle, card_no: String) -> Result<LocateResult
 
 #[tauri::command]
 pub async fn card_release(app: AppHandle, input: ReleaseInput) -> Result<Option<CardPoolRow>, String> {
-    write_tx(&app, move |conn, actor| release(conn, actor, input), CARD_WRITE_ROLES, "退卡").await
+    write_tx(&app, move |conn, actor| release(conn, actor, input), "card.manage", "退卡").await
 }

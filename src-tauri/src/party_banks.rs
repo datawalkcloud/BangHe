@@ -49,8 +49,8 @@ pub fn list(c: &Connection, party: i64) -> Result<Vec<Account>, String> {
 }
 
 pub fn add(c: &Connection, actor: &AuthProfile, input: Input) -> Result<(), String> {
-    if actor.role != "station_master" {
-        return Err("仅站长可以维护附加收款账户".into());
+    if !crate::rbac::has_permission(c, &actor.role, "party.bank") {
+        return Err("需要「维护收款账户」权限（默认仅站长）才能维护附加收款账户".into());
     }
     let party = input.party_id;
     let no = input.account_no.trim();
@@ -104,8 +104,8 @@ pub fn add(c: &Connection, actor: &AuthProfile, input: Input) -> Result<(), Stri
 }
 
 pub fn disable(c: &Connection, actor: &AuthProfile, party: i64, id: i64) -> Result<(), String> {
-    if actor.role != "station_master" {
-        return Err("仅站长可以维护附加收款账户".into());
+    if !crate::rbac::has_permission(c, &actor.role, "party.bank") {
+        return Err("需要「维护收款账户」权限（默认仅站长）才能维护附加收款账户".into());
     }
     if c.execute(
         "UPDATE party_bank_account SET enabled=0 WHERE party_id=?1 AND id=?2 AND is_default=0 AND enabled=1",
@@ -209,7 +209,7 @@ fn enabled_full(c: &Connection, party: i64) -> Result<Vec<(Account, Option<Vec<u
     rows.collect::<Result<Vec<_>, _>>().map_err(db)
 }
 
-/// 调用方必须已在 write_tx 事务内，且只准站长。整表保存收款账户：
+/// 调用方必须已在 write_tx 事务内，且具备 `party.bank` 权限（默认仅站长）。整表保存收款账户：
 /// rows 为保存后的全部启用行，旧行 account_no 留空表示保留原号，默认行 holder 留空
 /// 表示使用档案名称，新增行 id=null；
 /// tail 仅展示，入库尾号一律按号码末四位重取。expected_ids 是加载时的全部启用行 ID，
@@ -223,8 +223,8 @@ pub fn save_with_banks(
     mut input: crate::orders::PartySaveInput,
     edit: BankEdit,
 ) -> Result<crate::orders::Party, String> {
-    if actor.role != "station_master" {
-        return Err("仅站长可以维护收款账户".into());
+    if !crate::rbac::has_permission(c, &actor.role, "party.bank") {
+        return Err("需要「维护收款账户」权限（默认仅站长）才能维护收款账户".into());
     }
     let mut expected = std::collections::BTreeSet::new();
     for id in &edit.expected_ids {
@@ -444,7 +444,7 @@ pub async fn party_bank_add(app: AppHandle, input: Input) -> Result<(), String> 
     write_tx(
         &app,
         move |c, a| add(c, a, input),
-        &["station_master"],
+        "party.bank",
         "新增收款账户",
     )
     .await
@@ -454,7 +454,7 @@ pub async fn party_bank_disable(app: AppHandle, party_id: i64, id: i64) -> Resul
     write_tx(
         &app,
         move |c, a| disable(c, a, party_id, id),
-        &["station_master"],
+        "party.bank",
         "停用收款账户",
     )
     .await

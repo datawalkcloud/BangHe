@@ -298,6 +298,10 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0057_party_bank_account.sql",
         sql: include_str!("migrations/0057_party_bank_account.sql"),
     },
+    Migration {
+        name: "0058_rbac_defaults.sql",
+        sql: include_str!("migrations/0058_rbac_defaults.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。

@@ -289,7 +289,7 @@ export function PartyFormDialog({
   const qc = useQueryClient();
   const { data: warehouses = [] } = useWarehouses();
   const [form, setForm] = useState<PartyForm>(initial);
-  const canEditAccounts = useSession(s => s.session?.actor.role === "station_master");
+  const canEditAccounts = useSession((s) => s.can("party.bank"));
   const bankQuery = useQuery({
     queryKey: ["party-bank-accounts", form.id],
     queryFn: () => api.partyBankAccounts(form.id!),

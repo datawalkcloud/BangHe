@@ -46,9 +46,8 @@ pub fn today_str() -> String {
 /// 岗位闸门（§业务规则 7 的分工）：
 ///  - 代发资格、组织收款账户、异常复核＝站长；
 ///  - 维护签约＝站长 + 登记员（现场建档案的就是那一位）；
-///  - 登记付款＝出纳/站长，沿用 `orders::SETTLE_ROLES`，不在这里另开一把钥匙。
-const ORG_ROLES: &[&str] = &["station_master"];
-const CONTRACT_ROLES: &[&str] = &["station_master", "registrar"];
+///  - 登记付款走 `pay.record`，指定收款方走 `disburse.designate`（RBAC 权限点，出厂默认同旧岗位集）。
+// 代发资格 `disburse.org`、代发签约 `disburse.contract` 均为 RBAC 权限点，可在岗位权限矩阵里自定义。
 
 /// 日期串必须是 `YYYY-MM-DD`（粮站本地日期，与 `weigh_order.business_date` 同形制）。
 /// 不接 `2026-1-5` 这种手打形状：区间比较全靠字典序，一位之差就能把「已生效」读成「未生效」。
@@ -1732,35 +1731,35 @@ pub async fn contract_review_unbacked(app: AppHandle) -> Result<Vec<OrgPendingRo
 
 #[tauri::command]
 pub async fn disbursement_org_enable(app: AppHandle, input: OrgEnableInput) -> Result<OrgRow, String> {
-    write_tx(&app, move |conn, actor| enable_org(conn, actor, input), ORG_ROLES, "启用代发资格").await
+    write_tx(&app, move |conn, actor| enable_org(conn, actor, input), "disburse.org", "启用代发资格").await
 }
 
 #[tauri::command]
 pub async fn disbursement_org_update(app: AppHandle, input: OrgUpdateInput) -> Result<OrgRow, String> {
-    write_tx(&app, move |conn, actor| update_org(conn, actor, input), ORG_ROLES, "修改代发组织").await
+    write_tx(&app, move |conn, actor| update_org(conn, actor, input), "disburse.org", "修改代发组织").await
 }
 
 #[tauri::command]
 pub async fn disbursement_org_status(app: AppHandle, input: OrgStatusInput) -> Result<OrgRow, String> {
-    write_tx(&app, move |conn, actor| set_org_status(conn, actor, input), ORG_ROLES, "变更代发资格").await
+    write_tx(&app, move |conn, actor| set_org_status(conn, actor, input), "disburse.org", "变更代发资格").await
 }
 
 #[tauri::command]
 pub async fn contract_save(app: AppHandle, input: ContractSaveInput) -> Result<ContractRow, String> {
-    write_tx(&app, move |conn, actor| save_contract(conn, actor, input), CONTRACT_ROLES, "维护代发签约").await
+    write_tx(&app, move |conn, actor| save_contract(conn, actor, input), "disburse.contract", "维护代发签约").await
 }
 
 #[tauri::command]
 pub async fn contract_terminate(app: AppHandle, input: ContractTerminateInput) -> Result<ContractRow, String> {
-    write_tx(&app, move |conn, actor| terminate_contract(conn, actor, input), CONTRACT_ROLES, "代发解约").await
+    write_tx(&app, move |conn, actor| terminate_contract(conn, actor, input), "disburse.contract", "代发解约").await
 }
 
 #[tauri::command]
 pub async fn contract_reconcile_confirm(app: AppHandle, input: ReconcileConfirmInput) -> Result<ReconcileResult, String> {
-    write_tx(&app, move |conn, actor| reconcile_confirm(conn, actor, input), CONTRACT_ROLES, "批量确认代发签约").await
+    write_tx(&app, move |conn, actor| reconcile_confirm(conn, actor, input), "disburse.contract", "批量确认代发签约").await
 }
 
 #[tauri::command]
 pub async fn settlement_designate(app: AppHandle, input: DesignateInput) -> Result<Settlement, String> {
-    write_tx(&app, move |conn, actor| designate(conn, actor, input), crate::orders::SETTLE_ROLES, "指定收款方").await
+    write_tx(&app, move |conn, actor| designate(conn, actor, input), "disburse.designate", "指定收款方").await
 }

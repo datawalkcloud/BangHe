@@ -28,7 +28,7 @@ use tauri::AppHandle;
 
 use crate::auth::AuthProfile;
 use crate::orders::{
-    audit, load_settlement_by_id, map_order_row, map_party_row, next_no, read_only, setting_int, write_tx, ORDER_SELECT, PARTY_SELECT, SETTLE_ROLES,
+    audit, load_settlement_by_id, map_order_row, map_party_row, next_no, read_only, setting_int, write_tx, ORDER_SELECT, PARTY_SELECT,
 };
 use crate::orders::{Party, Settlement, WeighOrder};
 
@@ -1168,7 +1168,7 @@ pub async fn settlement_credits(app: AppHandle) -> Result<Vec<CreditRow>, String
 
 #[tauri::command]
 pub async fn settlement_assign_agency(app: AppHandle, no: String, method: String, expected_fen: i64) -> Result<Settlement, String> {
-    write_tx(&app, move |c, actor| assign_agency(c, actor, &no, &method, expected_fen), SETTLE_ROLES, "指定代收方式").await
+    write_tx(&app, move |c, actor| assign_agency(c, actor, &no, &method, expected_fen), "disburse.designate", "指定代收方式").await
 }
 
 /// 单笔付款时核对的收款方。保留打开表单时的归属，防止旧窗口按已改变的主体入账。
@@ -1230,17 +1230,17 @@ pub fn record_targeted_payment(
 
 #[tauri::command]
 pub async fn payment_add_targeted(app: AppHandle, input: RecordPaymentInput, target: PaymentTarget) -> Result<Option<Settlement>, String> {
-    write_tx(&app, move |conn, actor| record_targeted_payment(conn, actor, input, target), SETTLE_ROLES, "登记付款").await
+    write_tx(&app, move |conn, actor| record_targeted_payment(conn, actor, input, target), "pay.record", "登记付款").await
 }
 
 #[tauri::command]
 pub async fn payment_batch_add(app: AppHandle, input: BatchPayInput) -> Result<BatchPayResult, String> {
-    write_tx(&app, move |conn, actor| pay_batch(conn, actor, input), SETTLE_ROLES, "批量付款").await
+    write_tx(&app, move |conn, actor| pay_batch(conn, actor, input), "pay.record", "批量付款").await
 }
 
 /// 按代发组织汇总登记已付（§业务规则 5）。与「按人付款」共用 `payment_record.batch_no` 与逐票分摊，
 /// 只是把收款主体钉死成一家组织、渠道换成实际支付方式。任何一票不过 → 整批回滚。
 #[tauri::command]
 pub async fn org_payment_add(app: AppHandle, input: OrgPayInput) -> Result<BatchPayResult, String> {
-    write_tx(&app, move |conn, actor| pay_org_batch(conn, actor, input), SETTLE_ROLES, "登记代发付款").await
+    write_tx(&app, move |conn, actor| pay_org_batch(conn, actor, input), "pay.record", "登记代发付款").await
 }

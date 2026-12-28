@@ -161,7 +161,7 @@ export function CardsPage() {
         key: "action",
         header: "操作",
         cell: (r) => {
-          if (!can("device.manage")) return null;
+          if (!can("card.admin")) return null;
           return (
             <div className="flex items-center gap-1">
               {r.status === "retired" ? (
@@ -210,7 +210,7 @@ export function CardsPage() {
         description="批量登记贴签、注销或彻底删除误登的卡；工作台刷到没登记的卡会自动入库。"
         actions={
           <>
-            <Button size="sm" onClick={() => setScanOpen(true)} disabled={!can("order.create")}>
+            <Button size="sm" onClick={() => setScanOpen(true)} disabled={!can("card.manage")}>
               <ScanLineIcon />
               读卡登记
             </Button>
@@ -258,7 +258,7 @@ export function CardsPage() {
                 title="卡池里还没有卡"
                 description="工作台刷到未登记的卡会自动入库；要贴签辨认就点下面登记第一张。"
                 action={
-                  <Button size="sm" onClick={() => setScanOpen(true)}>
+                  <Button size="sm" onClick={() => setScanOpen(true)} disabled={!can("card.manage")}>
                     <ScanLineIcon />
                     读卡登记第一张
                   </Button>

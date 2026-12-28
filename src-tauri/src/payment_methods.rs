@@ -9,7 +9,7 @@
 use crate::{
     auth::AuthProfile,
     db::migrate::now_iso,
-    orders::{write_tx, SETTLE_ROLES},
+    orders::write_tx,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -257,17 +257,17 @@ pub fn remove(c: &Connection, actor: &AuthProfile, id: i64) -> Result<String, St
 
 #[tauri::command]
 pub async fn payment_method_list(app: AppHandle) -> Result<Vec<MethodDef>, String> {
-    write_tx(&app, |c, _| list(c), SETTLE_ROLES, "查看支付方式").await
+    write_tx(&app, |c, _| list(c), "pay.record", "查看支付方式").await
 }
 #[tauri::command]
 pub async fn payment_method_save(app: AppHandle, input: MethodSaveInput) -> Result<MethodDef, String> {
-    write_tx(&app, move |c, a| save(c, a, input), SETTLE_ROLES, "保存支付方式").await
+    write_tx(&app, move |c, a| save(c, a, input), "setting.write", "保存支付方式").await
 }
 #[tauri::command]
 pub async fn payment_method_set_active(app: AppHandle, id: i64, active: bool) -> Result<MethodDef, String> {
-    write_tx(&app, move |c, a| set_active(c, a, id, active), SETTLE_ROLES, "启停支付方式").await
+    write_tx(&app, move |c, a| set_active(c, a, id, active), "setting.write", "启停支付方式").await
 }
 #[tauri::command]
 pub async fn payment_method_delete(app: AppHandle, id: i64) -> Result<String, String> {
-    write_tx(&app, move |c, a| remove(c, a, id), SETTLE_ROLES, "删除支付方式").await
+    write_tx(&app, move |c, a| remove(c, a, id), "setting.write", "删除支付方式").await
 }

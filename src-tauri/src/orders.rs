@@ -61,55 +61,16 @@ fn today() -> String {
 }
 
 // ----------------------------------------------------------------------- 权限闸门
-// 与 05 §6.1 前端 can() 同源，这里是最后一道。读不设岗（viewer 也要能看队列与档案）。
+// RBAC：命令层按权限点判（`role_permission` 表，0058 灌默认、站长可在界面自定义）；
+// 与前端 `can()` 读的是同一份矩阵。读不设岗（viewer 也要能看队列与档案）。
 
-fn actor_with_roles(app: &AppHandle, roles: &[&str], what: &str) -> Result<AuthProfile, String> {
-    let actor = auth::current_actor(app).ok_or_else(|| "登录已失效或已锁屏，请先解锁再继续作业".to_string())?;
+/// 业务写命令的统一权限闸门：会话在线、已完成首登改密、且当前岗位被授予该权限点。
+fn require_permission(conn: &Connection, actor: &AuthProfile, permission: &str, what: &str) -> Result<(), String> {
     if actor.must_change_pwd {
         return Err("当前账号尚未完成首登改密，不能进行业务写入".into());
     }
-    if !roles.contains(&actor.role.as_str()) {
-        return Err(format!(
-            "岗位「{}」无权{what}，需要：{}",
-            actor.role,
-            roles.join(" / ")
-        ));
-    }
-    Ok(actor)
+    crate::rbac::check_permission(conn, actor, permission, what)
 }
-
-/// 制单 / 称重 / 建档：磅房现场岗三件套（05 §6.1 order.create、party.manage）
-///
-/// `devices::scale_select`（工作台切换当前磅）也挂在这一档：切换是**这一车要上哪台秤**的
-/// 现场动作，不是站长的台账配置，所以不走 `devices.rs` 里站长专属的那档岗位。
-pub(crate) const FLOOR_ROLES: &[&str] = &["station_master", "registrar", "weigher"];
-/// 化验录入（05 §6.1 qc.save）
-const QC_ROLES: &[&str] = &["station_master", "inspector"];
-/// 结算与当场付款（05 §6.1 settle.create）：能生成结算单，也能当场收钱
-pub(crate) const SETTLE_ROLES: &[&str] = &["station_master", "cashier"];
-/// 挂账结算（05 §6.1 settle.credit）：磅员也在这条上，**只能把单挂上账、不动现金**。
-///
-/// 两把钥匙分开的理由见 `src/store/session.ts` 里同名能力的注释：皮重刚捕完那一刻不让磅员
-/// 挂账，整条"两刷一条流"就得卡在窗口等人取钱；而把 `weigher` 并进 `SETTLE_ROLES`，
-/// 同一把钥匙也开得了"当场付款"那扇门。所以命令层按 `pay_now` 选角色集，**不取并集**。
-pub(crate) const SETTLE_CREDIT_ROLES: &[&str] = &["station_master", "cashier", "weigher"];
-/// 补录入仓去向：值仓的活，站长兜底（02 §11 保管员 = 指定仓房货位）
-const KEEPER_ROLES: &[&str] = &["station_master", "keeper"];
-/// 调整等级：化验员定级、出纳结算时改判、站长兜底（02 §11；结算常按实际议价改判）
-const GRADE_ROLES: &[&str] = &["station_master", "inspector", "cashier"];
-/// 定价 / 改价：磅房现场议价由磅员谈定即落，站长兜底（02 §F1.4）。
-///
-/// 为什么定价权要下到磅房：农户是**先问价、谈成才卸货**的，价必须在过磅出票之前就定下来，
-/// 否则票面没有价、事后无从对账。价目表只是"挂牌"起点，议价偏离可留一句事由（见 `set_price`）。
-/// 这把钥匙不含"收钱"——定价与收付款是两件事，出纳那把钥匙在 `SETTLE_ROLES` 上。
-///
-/// 名沿用既有的 `price.override`：前端 `store/session.ts` 的能力点、审计动作码、
-/// `SystemPage` 的「改单价」话术三处本来就是同一个词（`tare.override` 也是这么用的），
-/// 不要另造一个 `order.price`。
-const PRICE_OVERRIDE_ROLES: &[&str] = &["station_master", "weigher"];
-/// 调整收购品种：三个入口都改了同一列——磅员/登记员在制单格里定、化验员在化验区选（选完才有指标集）、
-/// 出纳在结算框改（改完单价重带），站长兜底。闸门取并集，细的收口靠各自的界面。
-const VARIETY_ROLES: &[&str] = &["station_master", "registrar", "weigher", "inspector", "cashier"];
 
 // 等级值域不再是本模块写死的常量：0039 起按品种存进 `variety_grade` 字典（§9.29），
 // 校验一律走 `crate::masters::grade_names_for(conn, variety_id)`。出库侧（`crate::outbound`）
@@ -1612,14 +1573,14 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
             if input.status.as_deref() == Some("disabled") || ptype.as_ref().is_some_and(|t| t != &original_type) {
                 check_agency_links(conn, id)?;
             }
-            // P0-06：代发组织的**收款账户**（卡号/户名/开户行）改动只许站长。磅员/登记员在窗口上编辑
-            // 组织档案（改电话、备注等）不该能把村里的收款卡换成别的，否则后续转账按改后卡号出款。
+            // P0-06：代发组织的**收款账户**（卡号/户名/开户行）改动只许有 `party.bank` 权限的岗位（默认站长）。
+            // 磅员/登记员在窗口上编辑组织档案（改电话、备注等）不该能把村里的收款卡换成别的，否则后续转账按改后卡号出款。
             // 只在账户字段**实际发生变化**时收紧，普通档案编辑照常放行。
             {
                 let is_disb_org: bool = conn
                     .query_row("SELECT EXISTS(SELECT 1 FROM disbursement_org WHERE party_id = ?1)", params![id], |r| r.get(0))
                     .map_err(|e| format!("检查代发资格失败：{e}"))?;
-                if is_disb_org && actor.role != "station_master" {
+                if is_disb_org && !crate::rbac::has_permission(conn, &actor.role, "party.bank") {
                     let cur: (Option<String>, Option<String>, Option<String>) = conn
                         .query_row("SELECT bank_account_enc, bank_name, bank_account_name FROM party WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                         .unwrap_or((None, None, None));
@@ -1631,7 +1592,7 @@ pub fn save_party(conn: &Connection, actor: &AuthProfile, input: PartySaveInput)
                     let changed_bank = input.bank_name.as_deref().map(str::trim).is_some_and(|v| cur.1.as_deref().unwrap_or("") != v);
                     let changed_holder = input.bank_account_name.as_deref().map(str::trim).is_some_and(|v| cur.2.as_deref().unwrap_or("") != v);
                     if changed_acct || changed_bank || changed_holder {
-                        return Err("代发组织的收款账户（卡号/户名/开户行）只能由站长修改".into());
+                        return Err("代发组织的收款账户（卡号/户名/开户行）需要「维护收款账户」权限（默认仅站长）".into());
                     }
                 }
             }
@@ -3287,8 +3248,8 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
         "SELECT default_agency_method_code FROM party WHERE id=?1", [party_id], |r| r.get(0),
     ).map_err(|e| e.to_string())?;
     if !input.pay_now && !chosen_is_direct {
-        if !SETTLE_ROLES.contains(&actor.role.as_str()) {
-            return Err("指定代收方式需要出纳或站长权限".into());
+        if !crate::rbac::has_permission(conn, &actor.role, "disburse.designate") {
+            return Err("指定代收方式需要具备「指定代发收款方」权限（默认出纳/站长）".into());
         }
         if party_default_agency.is_some_and(|default| default != chosen) {
             return Err("农户已有指定代收方式，请刷新磅单后确认".into());
@@ -3336,9 +3297,9 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
     }
     // 指定代发是「钱付给谁」的决定，须由出纳/站长确认（05 §6.1）；磅员那条钥匙只开「挂账、不动钱」，
     // 即便界面上亮出代发可选项，也不能由磅员把它落成结算单上的收款主体。
-    if designated_org && plan.contract_id.is_some() && !SETTLE_ROLES.contains(&actor.role.as_str()) {
+    if designated_org && plan.contract_id.is_some() && !crate::rbac::has_permission(conn, &actor.role, "disburse.designate") {
         return Err(format!(
-            "指定由「{}」代发需要出纳或站长确认，磅员请先按挂账结出，再到「付款挂账 › 按组织」指定收款方",
+            "指定由「{}」代发需要具备「指定代发收款方」权限（默认出纳/站长），请先按挂账结出，再到「付款挂账 › 按组织」指定收款方",
             plan.payee_name
         ));
     }
@@ -3760,13 +3721,17 @@ pub fn log_print(conn: &Connection, actor: &AuthProfile, input: PrintLogInput) -
 pub(crate) async fn write_tx<T: Send + 'static>(
     app: &AppHandle,
     f: impl FnOnce(&Connection, &AuthProfile) -> Result<T, String> + Send + 'static,
-    roles: &[&str],
+    permission: &'static str,
     what: &str,
 ) -> Result<T, String> {
     let pool = pool_of(app)?;
-    let actor = actor_with_roles(app, roles, what)?;
+    let actor = auth::current_actor(app)
+        .ok_or_else(|| "登录已失效或已锁屏，请先解锁再继续作业".to_string())?;
+    let what = what.to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let conn_guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+        // 权限现查库（不缓存）：站长刚在界面改完矩阵，下一条命令就得按新矩阵走
+        require_permission(&conn_guard, &actor, permission, &what)?;
         let tx = conn_guard.unchecked_transaction().map_err(|e| format!("开启事务失败：{e}"))?;
         let out = f(&tx, &actor)?;
         tx.commit().map_err(|e| format!("提交事务失败：{e}"))?;
@@ -3805,27 +3770,27 @@ pub async fn party_save(app: AppHandle, input: PartySaveRequest) -> Result<Party
     write_tx(&app, move |conn, actor| match input.bank_edit {
         Some(edit) => crate::party_banks::save_with_banks(conn, actor, input.party, edit),
         None => save_party(conn, actor, input.party),
-    }, FLOOR_ROLES, "维护售粮人档案").await
+    }, "order.create", "维护售粮人档案").await
 }
 
 /// 读卡核对通过→升级「已核验」。与建档同岗（磅房现场三件套）：核对本来就是登记员/磅员
 /// 在窗口上做的事，站长兜底。
 #[tauri::command]
 pub async fn party_verify_set(app: AppHandle, input: PartyVerifyInput) -> Result<Party, String> {
-    write_tx(&app, move |conn, actor| set_party_verified(conn, actor, input), FLOOR_ROLES, "读卡核对档案").await
+    write_tx(&app, move |conn, actor| set_party_verified(conn, actor, input), "order.create", "读卡核对档案").await
 }
 
 /// 就地改档案联系电话。与建档、读卡核对同岗：磅员在窗口上问一句「你电话多少」就能当场
 /// 改完，不用把人赶去档案页。档案是共享主数据，不设状态机闸。
 #[tauri::command]
 pub async fn party_phone_set(app: AppHandle, input: PartyPhoneInput) -> Result<Party, String> {
-    write_tx(&app, move |conn, actor| set_party_phone(conn, actor, input), FLOOR_ROLES, "维护档案联系电话").await
+    write_tx(&app, move |conn, actor| set_party_phone(conn, actor, input), "order.create", "维护档案联系电话").await
 }
 
 /// 删除售粮人档案（软删）。与建档同岗；有历史单据的档案由服务层拒删并引导停用。
 #[tauri::command]
 pub async fn party_delete(app: AppHandle, input: PartyDeleteInput) -> Result<Party, String> {
-    write_tx(&app, move |conn, actor| delete_party(conn, actor, input), FLOOR_ROLES, "删除售粮人档案").await
+    write_tx(&app, move |conn, actor| delete_party(conn, actor, input), "order.create", "删除售粮人档案").await
 }
 
 /// 数据目录：附件落盘与读回都以它为根（03 §9.15 的 `file_path` 就是相对它的路径）。
@@ -3841,7 +3806,7 @@ pub async fn party_photo_set(app: AppHandle, input: PartyPhotoInput) -> Result<P
     write_tx(
         &app,
         move |conn, actor| set_party_photo(conn, &dir, actor, input),
-        FLOOR_ROLES,
+        "order.create",
         "维护售粮人照片",
     )
     .await
@@ -3902,7 +3867,7 @@ pub async fn order_list(app: AppHandle, filters: OrderFilters) -> Result<PageRes
 #[tauri::command]
 pub async fn order_create(app: AppHandle, input: CreateOrderInput) -> Result<WeighOrder, String> {
     // 取号与绑卡（06 §4.0）就在这一笔事务里：卡那道闸不过，号与单一起回滚
-    write_tx(&app, move |conn, actor| create_order(conn, actor, input), FLOOR_ROLES, "制单").await
+    write_tx(&app, move |conn, actor| create_order(conn, actor, input), "order.create", "制单").await
 }
 
 #[tauri::command]
@@ -3914,7 +3879,9 @@ pub async fn order_capture(app: AppHandle, mut input: CaptureInput) -> Result<Op
         .into_iter()
         .filter(|f| !f.b64.trim().is_empty())
         .collect();
-    let order = write_tx(&app, move |conn, actor| capture(conn, actor, input), FLOOR_ROLES, "称重").await?;
+    // 手录与前端同一道闸门：`weigh.manual` 管手录、`weigh.capture` 管仪表捕获
+    let permission: &'static str = if input.source == "manual" { "weigh.manual" } else { "weigh.capture" };
+    let order = write_tx(&app, move |conn, actor| capture(conn, actor, input), permission, "称重").await?;
     if want_photo || !frames.is_empty() {
         if let Some(weighed) = order.as_ref() {
             // capture() 成功即新增一条轨迹，`records` 按 seq 升序，最后一条就是刚称的那个头
@@ -3997,7 +3964,7 @@ pub(crate) async fn attach_capture_photos(
 
 #[tauri::command]
 pub async fn qc_save(app: AppHandle, input: SaveQcInput) -> Result<Option<QcReport>, String> {
-    write_tx(&app, move |conn, actor| save_qc(conn, actor, input), QC_ROLES, "录入化验").await
+    write_tx(&app, move |conn, actor| save_qc(conn, actor, input), "qc.save", "录入化验").await
 }
 
 #[tauri::command]
@@ -4007,16 +3974,16 @@ pub async fn qc_list(app: AppHandle, opts: QcListOpts) -> Result<Vec<QcReport>, 
 
 #[tauri::command]
 pub async fn order_settle(app: AppHandle, input: SettleInput) -> Result<Option<SettleResult>, String> {
-    // 角色集按"这一单要不要动现金"选，不取并集：挂账（未付款）磅员也做得，当场付款仍限出纳/站长。
+    // 权限按"这一单要不要动现金"选，不取并集：挂账（未付款）磅员也做得，当场付款仍限出纳/站长。
     // 判据只看 `pay_now`——`paid_amount_fen` 只在 pay_now 为真时才有意义（见 SettleInput 注释），
     // 拿它当判据会给"pay_now=false 却带了个数"的 payload 留一条缝。
-    let roles: &[&str] = if input.pay_now { SETTLE_ROLES } else { SETTLE_CREDIT_ROLES };
-    write_tx(&app, move |conn, actor| settle(conn, actor, input), roles, "结算").await
+    let permission: &'static str = if input.pay_now { "settle.create" } else { "settle.credit" };
+    write_tx(&app, move |conn, actor| settle(conn, actor, input), permission, "结算").await
 }
 
 #[tauri::command]
 pub async fn print_log_add(app: AppHandle, input: PrintLogInput) -> Result<(), String> {
-    write_tx(&app, move |conn, actor| log_print(conn, actor, input), FLOOR_ROLES, "打印").await
+    write_tx(&app, move |conn, actor| log_print(conn, actor, input), "print", "打印").await
 }
 
 // --------------------------------------------------------------- 作废与结算归属
@@ -4152,7 +4119,7 @@ pub fn settlement_of(conn: &Connection, order_no: &str) -> Result<Option<Settlem
 
 #[tauri::command]
 pub async fn order_void(app: AppHandle, input: VoidOrderInput) -> Result<Option<WeighOrder>, String> {
-    write_tx(&app, move |conn, actor| void_order(conn, actor, input), FLOOR_ROLES, "作废磅单").await
+    write_tx(&app, move |conn, actor| void_order(conn, actor, input), "order.void", "作废磅单").await
 }
 
 #[tauri::command]
@@ -4231,7 +4198,7 @@ pub fn assign_destination(conn: &Connection, actor: &AuthProfile, input: AssignD
 
 #[tauri::command]
 pub async fn order_assign_destination(app: AppHandle, input: AssignDestinationInput) -> Result<Option<WeighOrder>, String> {
-    write_tx(&app, move |conn, actor| assign_destination(conn, actor, input), KEEPER_ROLES, "登记入仓去向").await
+    write_tx(&app, move |conn, actor| assign_destination(conn, actor, input), "order.destination", "登记入仓去向").await
 }
 
 // ------------------------------------------------------------------- 调整等级
@@ -4311,7 +4278,7 @@ pub fn set_grade(conn: &Connection, actor: &AuthProfile, input: GradeAdjustInput
 
 #[tauri::command]
 pub async fn order_set_grade(app: AppHandle, input: GradeAdjustInput) -> Result<Option<WeighOrder>, String> {
-    write_tx(&app, move |conn, actor| set_grade(conn, actor, input), GRADE_ROLES, "调整等级").await
+    write_tx(&app, move |conn, actor| set_grade(conn, actor, input), "order.grade", "调整等级").await
 }
 
 // --------------------------------------------------------------- 调整收购品种
@@ -4372,9 +4339,9 @@ pub fn set_variety(conn: &Connection, actor: &AuthProfile, input: VarietyAdjustI
             other => format!("本单当前为「{other}」，已结算并付款的单改品种请先由站长红冲"),
         });
     }
-    // 结算后改品种＝改一笔已入账的货款，只交给站长（与结算后改价同一道岗）。
-    if post_settle_editable && actor.role != "station_master" {
-        return Err("本单已结算，改品种仅限站长（02 §F6.3）".into());
+    // 结算后改品种＝改一笔已入账的货款，要额外的「结算后改单」权限（默认仅站长）。
+    if post_settle_editable && !crate::rbac::has_permission(conn, &actor.role, "order.post_settle") {
+        return Err("本单已结算，改品种需要「结算后改单」权限（默认仅站长，02 §F6.3）".into());
     }
     // 已结算的单品种是计价锚：必须指定新品种（清除品种等于把价对不回价目表）。
     if post_settle_editable && input.variety_id.is_none() {
@@ -4466,7 +4433,7 @@ pub fn set_variety(conn: &Connection, actor: &AuthProfile, input: VarietyAdjustI
 
 #[tauri::command]
 pub async fn order_set_variety(app: AppHandle, input: VarietyAdjustInput) -> Result<Option<WeighOrder>, String> {
-    write_tx(&app, move |conn, actor| set_variety(conn, actor, input), VARIETY_ROLES, "调整品种").await
+    write_tx(&app, move |conn, actor| set_variety(conn, actor, input), "order.variety", "调整品种").await
 }
 
 // ---------------------------------------------------------------------- 定价 / 改价
@@ -4520,9 +4487,9 @@ pub fn set_price(conn: &Connection, actor: &AuthProfile, input: PriceAdjustInput
             other => format!("本单当前为「{other}」，已结算并付款的单改价请先由站长红冲"),
         });
     }
-    // 结算之后改价＝改一笔已经入账的货款，比结算前的现场议价重得多——只交给站长。
-    if post_settle_editable && actor.role != "station_master" {
-        return Err("本单已结算，改价仅限站长（02 §F6.3）".into());
+    // 结算之后改价＝改一笔已经入账的货款，比结算前的现场议价重得多——要额外的「结算后改单」权限（默认仅站长）。
+    if post_settle_editable && !crate::rbac::has_permission(conn, &actor.role, "order.post_settle") {
+        return Err("本单已结算，改价需要「结算后改单」权限（默认仅站长，02 §F6.3）".into());
     }
     let Some(variety_id) = order.variety_id else {
         return Err("本单还没有定收购品种：价对不回价目表，请先定品种再定价".into());
@@ -4643,7 +4610,7 @@ pub fn set_price(conn: &Connection, actor: &AuthProfile, input: PriceAdjustInput
 
 #[tauri::command]
 pub async fn order_set_price(app: AppHandle, input: PriceAdjustInput) -> Result<Option<WeighOrder>, String> {
-    write_tx(&app, move |conn, actor| set_price(conn, actor, input), PRICE_OVERRIDE_ROLES, "定价").await
+    write_tx(&app, move |conn, actor| set_price(conn, actor, input), "price.override", "定价").await
 }
 
 // --------------------------------------------------------------- 修改基本信息（车牌 / 备注）
@@ -4741,5 +4708,5 @@ pub fn update_meta(conn: &Connection, actor: &AuthProfile, input: UpdateOrderInp
 
 #[tauri::command]
 pub async fn order_update(app: AppHandle, input: UpdateOrderInput) -> Result<Option<WeighOrder>, String> {
-    write_tx(&app, move |conn, actor| update_meta(conn, actor, input), FLOOR_ROLES, "修改磅单信息").await
+    write_tx(&app, move |conn, actor| update_meta(conn, actor, input), "order.create", "修改磅单信息").await
 }

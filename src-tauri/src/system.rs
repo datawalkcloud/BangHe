@@ -75,10 +75,8 @@ const FK_SAMPLE_MAX: usize = 50;
 const WAL_SUFFIX: &str = "-wal";
 const SHM_SUFFIX: &str = "-shm";
 
-/// 手动备份与恢复预检的岗位（05 §6.1 `backup.restore`；其余岗位提示找站长）。
-pub const BACKUP_ROLES: &[&str] = &["station_master", "cashier"];
-/// 换库与重启：只有站长。
-pub const RESTORE_ROLES: &[&str] = &["station_master"];
+// 备份与恢复走 RBAC 权限点：手动备份/导入外部副本＝`backup.manage`（出厂默认站长、出纳）；
+// 换库与重启＝`backup.restore`（出厂默认仅站长）。可在「岗位权限矩阵」里自定义。
 /// 恢复命令要求逐字确认的文案，与 `src/lib/system-native.ts` 的 `RESTORE_CONFIRM_TEXT` 同源。
 const RESTORE_CONFIRM_TEXT: &str = "恢复备份";
 /// 自动备份间隔（天）。这个键**没有种子**：`app_setting` 里有就照它跑，没有按
@@ -185,25 +183,19 @@ fn actor(app: &AppHandle) -> Result<AuthProfile, String> {
     auth::current_actor(app).ok_or_else(|| "登录已失效或已锁屏，请先解锁再继续".to_string())
 }
 
-/// 岗位闸门。抽成纯函数是因为命令层要 `AppHandle` 才拿得到会话，测试没法直接跑命令；
-/// 但"磅房岗能不能恢复数据库"这条边界必须被钉住，所以让它只依赖 [`AuthProfile`]。
-pub fn check_role(actor: &AuthProfile, roles: &[&str], what: &str) -> Result<(), String> {
+/// 权限闸门。抽成纯函数是因为命令层要 `AppHandle` 才拿得到会话，测试没法直接跑命令；
+/// 但"磅房岗能不能恢复数据库"这条边界必须被钉住。权限点查库里的 `role_permission`。
+pub fn check_permission(conn: &Connection, actor: &AuthProfile, permission: &str, what: &str) -> Result<(), String> {
     if actor.must_change_pwd {
         return Err("当前账号尚未完成首登改密，不能进行备份与恢复".into());
     }
-    if !roles.contains(&actor.role.as_str()) {
-        return Err(format!(
-            "岗位「{}」无权{what}，需要：{}",
-            actor.role,
-            roles.join(" / ")
-        ));
-    }
-    Ok(())
+    crate::rbac::check_permission(conn, actor, permission, what)
 }
 
-fn actor_with_roles(app: &AppHandle, roles: &[&str], what: &str) -> Result<AuthProfile, String> {
+fn actor_with_permission(app: &AppHandle, pool: &Pool, permission: &str, what: &str) -> Result<AuthProfile, String> {
     let actor = actor(app)?;
-    check_role(&actor, roles, what)?;
+    let guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+    check_permission(&guard, &actor, permission, what)?;
     Ok(actor)
 }
 
@@ -1512,7 +1504,10 @@ pub fn restore_apply_guard(
     name: &str,
     confirm: &str,
 ) -> Result<RestoreResult, String> {
-    check_role(actor, RESTORE_ROLES, "恢复备份（请找站长）")?;
+    {
+        let guard = pool.lock().unwrap_or_else(|p| p.into_inner());
+        check_permission(&guard, actor, "backup.restore", "恢复备份")?;
+    }
     apply_restore(pool, loc, actor, name, confirm)
 }
 
@@ -1734,11 +1729,11 @@ pub async fn restore_preflight(app: AppHandle, name: String) -> Result<Preflight
     .await
 }
 
-/// 手动备份。需要登录会话，且岗位在 [`BACKUP_ROLES`] 内。
+/// 手动备份。需要登录会话，且当前岗位被授予 `backup.manage` 权限。
 #[tauri::command]
 pub async fn backup_run(app: AppHandle, input: BackupRunInput) -> Result<BackupFile, String> {
     let pool = pool_of(&app)?;
-    let actor = actor_with_roles(&app, BACKUP_ROLES, "手动备份（请找站长或出纳）")?;
+    let actor = actor_with_permission(&app, &pool, "backup.manage", "手动备份")?;
     let loc = locations(&app)?;
     let kind = input.kind.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1774,7 +1769,7 @@ pub async fn backup_reveal(app: AppHandle) -> Result<String, String> {
 #[tauri::command]
 pub async fn backup_import(app: AppHandle, input: BackupImportInput) -> Result<BackupFile, String> {
     let pool = pool_of(&app)?;
-    let actor = actor_with_roles(&app, BACKUP_ROLES, "导入外部副本（请找站长或出纳）")?;
+    let actor = actor_with_permission(&app, &pool, "backup.manage", "导入外部副本")?;
     let loc = locations(&app)?;
     let path = input.path.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1905,7 +1900,8 @@ pub async fn restore_apply(app: AppHandle, input: RestoreApplyInput) -> Result<R
 /// 那条路跳过退出事件，会把 -wal 和未收敛的页留在原地。
 #[tauri::command]
 pub async fn app_restart(app: AppHandle) -> Result<(), String> {
-    let actor = actor_with_roles(&app, RESTORE_ROLES, "重启应用")?;
+    let pool = pool_of(&app)?;
+    let actor = actor_with_permission(&app, &pool, "backup.restore", "重启应用")?;
     if !RESTORE_DONE.load(Ordering::SeqCst) {
         return Err("本次运行没有执行过恢复，无需重启；恢复向导走完后这个按钮才有效".into());
     }

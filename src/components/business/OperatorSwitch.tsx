@@ -69,12 +69,14 @@ function useDemoStaff(enabled = true) {
   const active = staff.filter((u) => u.is_active === 1);
 
   const pick = useCallback(
-    (id: string) => {
+    async (id: string) => {
       const hit = active.find((u) => String(u.id) === id);
       if (!hit) {
         setSession({ phase: "out", session: null });
         return;
       }
+      // 演示模式同样按 mock 权限矩阵下发权限点，矩阵改完切账号立刻能看出差别
+      const matrix = await api.rbacMatrix();
       setSession({
         phase: "in",
         session: {
@@ -84,6 +86,7 @@ function useDemoStaff(enabled = true) {
           lastSeenAt: new Date().toISOString(),
           idleTtlSecs: 0,
           locked: false,
+          permissions: matrix.grants[hit.role] ?? [],
         },
       });
     },

@@ -55,11 +55,9 @@ use crate::auth::AuthProfile;
 use crate::orders::{audit, next_no, read_only, resolve_destination, write_tx};
 use crate::stock;
 
-/// 出库作业岗：值仓是主经办，站长兜底，磅员/登记员现场代做。
-/// 与 05 §6.1 前端 `can()` 同源，这里是最后一道。读不设岗。
-const OUTBOUND_ROLES: &[&str] = &["station_master", "keeper", "registrar", "weigher"];
-/// 作废与红冲要更重的岗：更正别人的账，不该由做这张单的人自己说了算。
-const CLOSE_ROLES: &[&str] = &["station_master", "keeper"];
+/// 出库作业权限点：值仓是主经办，站长兜底，磅员/登记员现场代做（出厂默认授予见 0058）。
+/// 作废/红冲走各自的权限点 `outbound.void` / `outbound.reverse`：更正别人的账要更重的授权。
+/// 读不设岗。
 
 /// 红冲/作废原因最短字数，与磅单作废同源（迎检要看得懂为什么冲）。
 const REASON_MIN: usize = 6;
@@ -1098,35 +1096,35 @@ pub async fn outbound_save(app: AppHandle, input: OutboundSaveInput) -> Result<O
     } else {
         "开出库单"
     };
-    write_tx(&app, move |conn, actor| save(conn, actor, input), OUTBOUND_ROLES, what).await
+    write_tx(&app, move |conn, actor| save(conn, actor, input), "outbound.create", what).await
 }
 
 #[tauri::command]
 pub async fn outbound_complete(app: AppHandle, input: OutboundCompleteInput) -> Result<OutboundOrder, String> {
-    write_tx(&app, move |conn, actor| complete(conn, actor, input), OUTBOUND_ROLES, "完成出库").await
+    write_tx(&app, move |conn, actor| complete(conn, actor, input), "outbound.create", "完成出库").await
 }
 
 #[tauri::command]
 pub async fn outbound_void(app: AppHandle, input: OutboundCloseInput) -> Result<Option<OutboundOrder>, String> {
-    write_tx(&app, move |conn, actor| void(conn, actor, input), CLOSE_ROLES, "作废出库单").await
+    write_tx(&app, move |conn, actor| void(conn, actor, input), "outbound.void", "作废出库单").await
 }
 
 #[tauri::command]
 pub async fn outbound_reverse(app: AppHandle, input: OutboundCloseInput) -> Result<Option<OutboundOrder>, String> {
-    write_tx(&app, move |conn, actor| reverse(conn, actor, input), CLOSE_ROLES, "红冲出库单").await
+    write_tx(&app, move |conn, actor| reverse(conn, actor, input), "outbound.reverse", "红冲出库单").await
 }
 
-/// 删除草稿用 [`OUTBOUND_ROLES`] 而不是 [`CLOSE_ROLES`]：清的是**自己刚开错的那张空单**，
+/// 删除草稿用 `outbound.create` 而不是 `outbound.void`/`outbound.reverse`：清的是**自己刚开错的那张空单**，
 /// 上一秒还在磅房台上的人自己就能收掉，不必为一张什么都没发生的纸去够站长的账号。
 /// 真正兜住风险的不是岗位而是 [`delete`] 里那两条判据（非草稿不许删、上过磅不许删）。
 #[tauri::command]
 pub async fn outbound_delete(app: AppHandle, input: OutboundCloseInput) -> Result<Option<String>, String> {
-    write_tx(&app, move |conn, actor| delete(conn, actor, input), OUTBOUND_ROLES, "删除出库草稿").await
+    write_tx(&app, move |conn, actor| delete(conn, actor, input), "outbound.create", "删除出库草稿").await
 }
 
-/// 出库单过地磅。岗位用 [`OUTBOUND_ROLES`]（含磅员）而不是 [`CLOSE_ROLES`]：
-/// 上一磅是**做这张单**的一部分动作，不是更正别人的账——磅员本来就是 0020 就写进
-/// `OUTBOUND_ROLES` 的现场代做岗，接秤这件事正是给他留的（02 §M11 F11.1）。
+/// 出库单过地磅。用 `outbound.create`（含磅员）而不是 `outbound.void`/`outbound.reverse`：
+/// 上一磅是**做这张单**的一部分动作，不是更正别人的账——磅员本来就是现场代做岗，
+/// 接秤这件事正是给他留的（02 §M11 F11.1）。
 #[tauri::command]
 pub async fn outbound_capture(app: AppHandle, mut input: OutboundCaptureInput) -> Result<OutboundOrder, String> {
     // 与磅单侧 order_capture 同一套口径：has_photo 是"摄像头在线"的自我声明，本机帧前端就地取。
@@ -1135,7 +1133,7 @@ pub async fn outbound_capture(app: AppHandle, mut input: OutboundCaptureInput) -
         .into_iter()
         .filter(|f| !f.b64.trim().is_empty())
         .collect();
-    let order = write_tx(&app, move |conn, actor| capture(conn, actor, input), OUTBOUND_ROLES, "出库称重").await?;
+    let order = write_tx(&app, move |conn, actor| capture(conn, actor, input), "outbound.create", "出库称重").await?;
     if want_photo || !frames.is_empty() {
         // capture() 已成功插入一条 adopted 轨迹（seq 最大），把它找出来挂图。
         let head = read_only(

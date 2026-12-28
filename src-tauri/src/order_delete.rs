@@ -55,7 +55,7 @@ pub async fn order_delete(app: AppHandle, input: OrderDeleteInput) -> Result<Opt
     write_tx(
         &app,
         move |conn, actor| delete_order(conn, app_dir.as_deref(), actor, input),
-        &["station_master"],
+        "order.delete",
         "物理删除磅单",
     )
     .await

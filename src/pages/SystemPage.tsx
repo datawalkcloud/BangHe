@@ -13,7 +13,7 @@
  *
  * 与仓房分区同样的处理：没有接口的动作一律标只读并写明原因，绝不做只弹 toast 的假按钮。
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, Navigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DownloadIcon, FolderOpenIcon, LockIcon, PlusIcon, PrinterIcon, ShieldAlertIcon } from "lucide-react";
@@ -31,7 +31,7 @@ import { RESTORE_CONFIRM_TEXT, systemApi, type AuditRow, type BackupFile, type H
 import { searchKeyword } from "@/lib/ticket-code";
 import { SETTLEMENT_SCAN_LIMIT } from "@/lib/reports-native";
 import { useHotkey } from "@/hooks/useHotkey";
-import { actorId, PERMISSIONS, useActor, useSession } from "@/store/session";
+import { actorId, useActor, useSession } from "@/store/session";
 import { useSetting, useStaff, useStation } from "@/hooks/useLookups";
 import { StatCard, StatCardGrid } from "@/components/business/StatCard";
 import { detailColumn, QuickDetailLink } from "@/components/business/quickDetail";
@@ -50,6 +50,7 @@ import { SoftKeyboardPanel } from "@/components/business/SoftKeyboardPanel";
 import { ReceiptTemplateEditor } from "@/components/print/receipt/TemplateEditor";
 import { OperatorPanel } from "@/components/business/OperatorSwitch";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
 import { Label } from "@/components/ui/label";
@@ -122,16 +123,10 @@ export function SystemPage({ section }: { section: SystemSection }) {
 
 /* ------------------------------------------------------------ 登录与权限 */
 
-/** 某个岗位能做的事，直接从 PERMISSIONS 反推，界面不再抄一份清单 */
-function permissionsOf(role: Role): string[] {
-  if (role === "station_master") return Object.keys(PERMISSIONS);
-  return Object.entries(PERMISSIONS)
-    .filter(([, roles]) => roles.includes(role))
-    .map(([k]) => k);
-}
-
 function UsersSection() {
   const actor = useActor();
+  // 当前岗位权限点以后端会话下发的 RBAC 矩阵为准（矩阵改了立即跟着变）
+  const actorPerms = useSession((s) => s.session?.permissions ?? []);
   // 空闲锁屏时长：桌面端以后端随会话下发的值为准（站点参数 idle_lock_minutes），
   // 浏览器演示没有真会话，直接读参数页的当前值。两条路都不在前端抄常量。
   const demo = useSession((s) => s.demo);
@@ -153,10 +148,10 @@ function UsersSection() {
           {actor && (
             <div className="flex flex-col gap-1 text-xs">
               <p className="text-muted-foreground">
-                岗位 <span className="text-foreground">{ROLE[actor.role]}</span>，可见 {permissionsOf(actor.role).length} 项写操作。
+                岗位 <span className="text-foreground">{ROLE[actor.role]}</span>，可见 {actorPerms.length} 项写操作。
               </p>
               <p className="flex flex-wrap gap-1">
-                {permissionsOf(actor.role).map((p) => (
+                {actorPerms.map((p) => (
                   <Badge key={p} variant="outline" className="h-4 font-mono text-[10px] font-normal text-muted-foreground">
                     {p}
                   </Badge>
@@ -191,6 +186,15 @@ function UsersSection() {
 
 const ROLE_LIST = Object.keys(ROLE) as Role[];
 
+/** 权限矩阵比较前归一：键排序 + 权限点去重排序，避免勾选顺序不同被误判为"有改动" */
+function normalizedGrants(grants: Record<string, string[]>): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.keys(grants)
+      .sort()
+      .map((role) => [role, [...new Set(grants[role])].sort()]),
+  );
+}
+
 /** 岗位权限矩阵的紧凑排版：shadcn Table 默认 h-12 表头 / p-3 单元格会把矩阵撑得过高，
  *  这里用后代选择器压回 px-3 / py-1.5，特异性高于组件内置类，能稳定覆盖。 */
 const PERM_TABLE =
@@ -218,6 +222,44 @@ function StaffSection() {
   // 重置密码只在桌面端摆出来：浏览器演示没有真密码，按"没有通道的动作不摆假按钮"处理
   const desktop = runningInTauri();
   const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
+
+  // RBAC 权限矩阵：读后端的 `role_permission` 现况；站长（setting.write）可勾选并保存
+  const { data: matrix } = useQuery({ queryKey: ["rbac-matrix"], queryFn: () => api.rbacMatrix() });
+  const [draft, setDraft] = useState<Record<string, string[]> | null>(null);
+  useEffect(() => {
+    if (!matrix) return;
+    setDraft(Object.fromEntries(Object.entries(matrix.grants).map(([role, perms]) => [role, [...perms]])));
+  }, [matrix]);
+  const draftGrants = draft ?? matrix?.grants ?? {};
+  const dirty =
+    !!matrix &&
+    !!draft &&
+    JSON.stringify(normalizedGrants(draft)) !== JSON.stringify(normalizedGrants(matrix.grants));
+  function toggleCell(role: string, permission: string, checked: boolean) {
+    setDraft((prev) => {
+      const base = prev ?? matrix?.grants ?? {};
+      const cur = new Set(base[role] ?? []);
+      if (checked) cur.add(permission);
+      else cur.delete(permission);
+      return { ...base, [role]: [...cur] };
+    });
+  }
+  const saveMatrix = useMutation({
+    mutationFn: (grants: Record<string, string[]>) => api.saveRbacMatrix(grants),
+    onSuccess: (next) => {
+      toast.success("岗位权限矩阵已保存，立即生效");
+      queryClient.setQueryData(["rbac-matrix"], next);
+      setDraft(Object.fromEntries(Object.entries(next.grants).map(([role, perms]) => [role, [...perms]])));
+      // 当前会话的权限点跟着后端刷新（否则按钮显隐要等重新登录）
+      const role = actor?.role;
+      if (role) {
+        const perms = next.grants[role] ?? [];
+        useSession.setState((s) => (s.session ? { ...s.session, permissions: perms } : s));
+      }
+      void queryClient.invalidateQueries({ queryKey: ["audits"] });
+    },
+    onError: (e: Error) => toast.error(`权限矩阵保存失败：${e.message}`),
+  });
 
   const save = useMutation({
     mutationFn: () =>
@@ -327,8 +369,6 @@ function StaffSection() {
     },
   ];
 
-  const perms = Object.entries(PERMISSIONS);
-
   return (
     <div className="flex flex-col gap-3">
       <SectionBar
@@ -356,13 +396,44 @@ function StaffSection() {
       />
 
       <Card size="sm" className="gap-0 p-0">
-        <CardHeader className="px-3 py-2">
+        <CardHeader className="flex flex-row items-center justify-between gap-2 px-3 py-2">
           <CardTitle className="text-sm font-semibold">
             岗位权限矩阵
-            <span className="ml-2 text-xs font-normal text-muted-foreground">✔ 表示该岗位可直接执行；留空的必须站长授权</span>
+            <span className="ml-2 text-xs font-normal text-muted-foreground">
+              {editable
+                ? "勾选即授予；保存后立即生效（界面显隐与后端校验共用这份矩阵）"
+                : "当前岗位没有系统设置权限，只能查看；修改需「系统设置与基础档案」权限（默认站长）"}
+            </span>
           </CardTitle>
+          {editable && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {dirty && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={saveMatrix.isPending}
+                  onClick={() => {
+                    if (!matrix) return;
+                    setDraft(Object.fromEntries(Object.entries(matrix.grants).map(([role, perms]) => [role, [...perms]])));
+                  }}
+                >
+                  撤销
+                </Button>
+              )}
+              <Button
+                size="xs"
+                disabled={!dirty || !draft || saveMatrix.isPending}
+                onClick={() => draft && saveMatrix.mutate(draft)}
+              >
+                {saveMatrix.isPending ? "保存中…" : "保存矩阵"}
+              </Button>
+            </div>
+          )}
         </CardHeader>
         <CardContent className="p-0">
+        {!matrix ? (
+          <div className="p-3 text-xs text-muted-foreground">正在读取权限矩阵…</div>
+        ) : (
         <Table className={PERM_TABLE}>
           <TableHeader>
             <TableRow className="border-b text-xs text-muted-foreground hover:bg-transparent">
@@ -375,26 +446,36 @@ function StaffSection() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {perms.map(([perm, roles]) => (
-              <TableRow key={perm} className="border-b hover:bg-transparent">
-                <TableCell className="font-mono text-xs">{perm}</TableCell>
-                {ROLE_LIST.map((r) => (
-                  <TableCell key={r} className="text-center">
-                    {roles.includes(r) ? (
-                      <span className="text-success" aria-label="允许">
-                        ✔
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground" aria-label="不允许">
-                        ·
-                      </span>
-                    )}
-                  </TableCell>
-                ))}
+            {matrix.permissions.map((p) => (
+              <TableRow key={p.key} className="border-b hover:bg-transparent">
+                <TableCell>
+                  <div className="text-xs">{p.label}</div>
+                  <div className="font-mono text-[10px] text-muted-foreground">{p.key}</div>
+                </TableCell>
+                {ROLE_LIST.map((r) => {
+                  const checked = (draftGrants[r] ?? []).includes(p.key);
+                  const lockedCell = r === "station_master" && p.key === "setting.write";
+                  return (
+                    <TableCell key={r} className="text-center">
+                      <Checkbox
+                        checked={checked}
+                        disabled={!editable || lockedCell || !draft}
+                        onCheckedChange={(v) => toggleCell(r, p.key, v === true)}
+                        aria-label={`${ROLE[r]} ${p.label}`}
+                        title={
+                          lockedCell
+                            ? "站长必须保留「系统设置与基础档案」权限，否则无人能再调整权限矩阵"
+                            : undefined
+                        }
+                      />
+                    </TableCell>
+                  );
+                })}
               </TableRow>
             ))}
           </TableBody>
         </Table>
+        )}
         </CardContent>
       </Card>
 
@@ -537,6 +618,7 @@ const AUDIT_ACTION: Record<string, string> = {
   // 同族的 `outbound.create` / `update` / `capture` / `complete` / `void` / `reverse` 仍在写、
   // 暂未进表（落到下面那行机器码兜底），要一起补话术时按同一口径加。
   "outbound.delete": "删除出库草稿",
+  "rbac.update": "修改岗位权限矩阵",
 };
 
 const AUDIT_RESULT: Record<AuditLog["result"], { label: string; tone: "success" | "warning" | "danger" }> = {
@@ -557,6 +639,7 @@ const AUDIT_ENTITY: Record<string, string> = {
   app_setting: "站点参数",
   device_config: "设备配置",
   user_account: "员工",
+  role_permission: "岗位权限",
 };
 
 /** 只有两侧都能解析成对象时才谈"变化"；一行脏数据不该把整张表带崩 */
