@@ -78,7 +78,9 @@ def send(method: str, url: str, data: bytes | None = None, headers: dict | None 
         # Gitee 的错误也是 JSON（形如 {"message": "..."}），状态码非 2xx 不等于没响应
         return e.code, e.read()
     except Exception as e:
-        fail(f"请求 {method} {url} 传输层失败：{e}")
+        # 传输层失败不再 immediately fail：上传大附件从 GitHub runner 跨海到 Gitee
+        # 偶发 write timeout，交给调用方按状态码 0 重试；只读路径在 get_json 里照样 fail。
+        return 0, f"传输层失败：{e}".encode("utf-8")
 
 
 def brief(body: bytes) -> str:
@@ -197,8 +199,20 @@ def upload_assets(owner: str, repo: str, rid: int, assets: list[str], tag: str,
             continue
         blob = open(path, "rb").read()
         payload, ctype = multipart({"access_token": token, "release_id": str(rid)}, name, blob)
-        status, resp = send("POST", f"{API_BASE}/{base}", data=payload,
-                            headers={"Content-Type": ctype})
+        # 9 MB 安装包从 GitHub runner 跨海上传可能非常慢：给足 15 分钟，传输层失败/5xx 重试 3 次
+        status, resp = 0, b""
+        for attempt in range(3):
+            status, resp = send("POST", f"{API_BASE}/{base}", data=payload,
+                                headers={"Content-Type": ctype}, timeout=900)
+            if status in (200, 201):
+                break
+            # 409/422 等业务错（附件已存在/参数不对）不重试，只在传输失败(0)或 5xx 时重试
+            if status != 0 and status < 500:
+                break
+            if attempt < 2:
+                print(f"上传附件 {name} 第 {attempt + 1} 次失败（回 {status}：{brief(resp)}），等 15s 重试",
+                      flush=True)
+                time.sleep(15)
         if status not in (200, 201):
             fail(f"上传附件 {name} 失败，回 {status}：{brief(resp)}")
         info = {}
