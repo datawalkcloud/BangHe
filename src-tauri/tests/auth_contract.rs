@@ -183,6 +183,39 @@ fn lockout_kicks_in_at_threshold_and_blocks_the_right_password() {
     assert_eq!(number_of(&conn, "superadmin", "failed_count"), MAX_FAILED, "锁定期内不累加");
 }
 
+/// 锁定过期后必须把连错计数真正清零：否则现场"等了半小时再试一次"会因为
+/// 上一次留下的 `failed_count` 仍在阈值，第一次失手就 5+1≥上限、瞬间再锁 15 分钟，
+/// 表现即用户反馈的"过了 30 分钟还提示锁定"。
+#[test]
+fn expired_lock_resets_the_counter_instead_of_relocking_on_first_miss() {
+    let conn = db();
+    // 先撞出一次真实锁定
+    for _ in 1..=MAX_FAILED {
+        assert!(!login(&conn, "superadmin", "nope").ok);
+    }
+    assert_eq!(number_of(&conn, "superadmin", "failed_count"), MAX_FAILED);
+    assert!(text_of(&conn, "superadmin", "locked_until").is_some());
+
+    // 把解除时间拨回过去，模拟"15 分钟已过"
+    conn.execute(
+        "UPDATE user_account SET locked_until = ?1 WHERE username = 'superadmin'",
+        rusqlite::params![iso_of(Local::now() - Duration::minutes(30))],
+    )
+    .unwrap();
+
+    // 过期后第一次输错：不该再被锁，且计数从 1 开始（剩余次数回到阈值内）
+    let miss = login(&conn, "superadmin", "still-wrong");
+    assert!(!miss.ok);
+    assert!(miss.locked_until.is_none(), "过期后第一次失手不得重新锁定：{:?}", miss.locked_until);
+    assert_eq!(miss.attempts_left, Some(MAX_FAILED - 1), "计数应从头开始");
+    assert_eq!(number_of(&conn, "superadmin", "failed_count"), 1);
+
+    // 过期后用正确密码可直接登入
+    let good = login(&conn, "superadmin", auth::bootstrap_password());
+    assert!(good.ok, "锁过期后正确密码应放行：{:?}", good.error);
+    assert_eq!(number_of(&conn, "superadmin", "failed_count"), 0);
+}
+
 #[test]
 fn disabled_account_is_refused_by_name_not_by_password() {
     let conn = db();

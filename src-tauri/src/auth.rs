@@ -395,7 +395,7 @@ enum Pending {
 
 /// 第一段：锁内取数与前置判定
 fn precheck(conn: &Connection, username: &str, kind: Kind, session_id: Option<&str>, now: DateTime<Local>) -> Pending {
-    let account = match load_account(conn, username) {
+    let mut account = match load_account(conn, username) {
         Ok(Some(a)) => a,
         Ok(None) => {
             audit(conn, None, username, kind.action(), None, Some("账号不存在或已删除"), false, session_id);
@@ -421,7 +421,17 @@ fn precheck(conn: &Connection, username: &str, kind: Kind, session_id: Option<&s
                     Some(raw.clone()),
                 ));
             }
-            // 锁已过期（或时间串解析失败，按未锁定处理）：计数从头开始
+            // 锁已过期（或时间串解析失败，按未锁定处理）：计数从头开始。
+            // 这里必须**真正清零**，否则过期后第一次输错就是 5+1≥阈值，`conclude` 立刻再锁 15 分钟，
+            // 现场表现即"等了半小时还是锁着、一试又锁"。DB 与内存里的 account 一起归零，
+            // 保证本次 `conclude` 拿到的 `failed_count` 也是新值。
+            conn.execute(
+                "UPDATE user_account SET failed_count = 0, locked_until = NULL, updated_at = ?1 WHERE id = ?2",
+                params![now_iso(), account.id],
+            )
+            .ok();
+            account.failed_count = 0;
+            account.locked_until = None;
         }
     }
 
