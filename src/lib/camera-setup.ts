@@ -133,13 +133,71 @@ export const ONVIF_SETUP_STEPS: { brand: string; steps: string[] }[] = [
 export const PASSWORD_HINT =
   "这里填摄像机自己的登录密码（安装时自己设的那个，通常用户名是 admin）。不需要知道什么是 ONVIF、也不用填端口和路径——点「加好这台」软件会自己问出来并实测一次出图。";
 
-/** 扫描列表里那一行的名字建议：先厂商再型号，都没有就用地址，界面不会出现空行。 */
+/**
+ * Scopes 里常见的占位值：厂商固件没填真实名称/型号时，会把这些字面量原样上报
+ * （TP-LINK：`name/TP-IPC`、`hardware/MODEL`；公模：`name/NVT`、`hardware/IPC-model`）。
+ * 它们**不是设备名称也不是型号**，现场看到一列相同的 "MODEL" 根本认不出是哪台，
+ * 所以只在设备名和型号两处都当空值处理，界面退回厂商 / IP，不拿占位词充数。
+ */
+const PLACEHOLDER_SCOPES = new Set([
+  "model",
+  "ipc-model",
+  "ipc_model",
+  "ipcmodel",
+  "ipc model",
+  "ipc",
+  "tp-ipc",
+  "tpipc",
+  "tp_ipc",
+  "nvt",
+  "camera",
+  "network camera",
+  "ip camera",
+  "unknown",
+  "未命名",
+  "未命名设备",
+  "未知",
+]);
+
+/** 去掉首尾空白；占位词（不区分大小写）按「没有」返回空串。 */
+export function meaningfulScopeValue(raw?: string): string {
+  const s = (raw ?? "").trim();
+  if (!s) return "";
+  return PLACEHOLDER_SCOPES.has(s.toLowerCase()) ? "" : s;
+}
+
+/**
+ * 扫描列表里那一行显示的**监控设备名称**：优先用摄像机自报的 `name`（设备名称），
+ * 没有（或只有占位词）才退到 `hardware`（型号）。为什么要改这个顺序：
+ * 旧逻辑写成 `hardware || name`，TP-LINK 这类 `hardware=MODEL`、`name=设备名` 的机器
+ * 全被显示成一排 "MODEL"，现场分不出哪台是哪台——用户设的设备名称反而被型号盖住了。
+ */
+export function cameraDeviceName(d: { name?: string; hardware?: string }): string {
+  const name = meaningfulScopeValue(d.name);
+  if (name) return name;
+  return meaningfulScopeValue(d.hardware);
+}
+
+/** 与 deviceName 配对的型号（只在它真实、且和名称不是同一个词时才有展示意义）。 */
+export function cameraModelLabel(d: { name?: string; hardware?: string }): string {
+  const model = meaningfulScopeValue(d.hardware);
+  if (!model) return "";
+  const name = meaningfulScopeValue(d.name);
+  return model.toLowerCase() === name.toLowerCase() ? "" : model;
+}
+
+/** 扫描列表里那一行的名字建议：先设备名称，再型号，再厂商，都没有就用地址，界面不会出现空行。 */
 export function suggestCameraName(d: { ip: string; port: number; name?: string; hardware?: string; vendor?: string }): string {
   const brand = d.vendor?.trim();
-  const model = (d.hardware || d.name || "").trim();
-  if (brand && model) return `${brand} ${model}`;
+  const device = cameraDeviceName(d);
+  const lower = device.toLowerCase();
+  // 名称里已经带了品牌（海康机型常把 Hikvision 写进 name）就不再叠一遍
+  const withBrand =
+    device && brand && !(lower.includes(brand.toLowerCase()) || lower.includes(brand.replace(/威视|视$/u, "").toLowerCase()))
+      ? `${brand} ${device}`
+      : device;
+  if (withBrand) return withBrand;
   if (brand) return brand;
-  if (model) return model;
   return `摄像机 ${d.ip}`;
 }
 

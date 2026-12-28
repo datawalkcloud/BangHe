@@ -24,7 +24,9 @@ import {
   NO_NEED_TO_KNOW,
   ONVIF_SETUP_STEPS,
   PASSWORD_HINT,
+  cameraDeviceName,
   cameraFailTitle,
+  cameraModelLabel,
   cameraNextSteps,
   classifyCameraFailure,
   suggestCameraName,
@@ -122,8 +124,32 @@ ok("折叠区说明了参数不用填", NO_NEED_TO_KNOW.includes("不用你填")
 /* ------------------------------------------------ 4. 名称建议的退化顺序 */
 
 ok("名称建议：厂商+型号优先", suggestCameraName({ ip: "10.0.0.5", port: 80, vendor: "海康威视", hardware: "DS-2CD3T46" }) === "海康威视 DS-2CD3T46");
+// 本轮要求：扫描列表显示**设备名称**而不是型号——TP-LINK 这类 hardware=MODEL、name=设备名 的机器
+// 以前全显示成一排 MODEL，现场分不出哪台是哪台。
+ok(
+  "名称建议：设备名称优先于型号（TP-LINK hardware=MODEL 不再盖住 name）",
+  suggestCameraName({ ip: "10.0.0.5", port: 80, vendor: "", name: "大门", hardware: "MODEL" }) === "大门",
+  suggestCameraName({ ip: "10.0.0.5", port: 80, vendor: "", name: "大门", hardware: "MODEL" }),
+);
+ok(
+  "名称建议：设备名称 + 厂商",
+  suggestCameraName({ ip: "10.0.0.5", port: 80, vendor: "TP-LINK", name: "地磅", hardware: "MODEL" }) === "TP-LINK 地磅",
+  suggestCameraName({ ip: "10.0.0.5", port: 80, vendor: "TP-LINK", name: "地磅", hardware: "MODEL" }),
+);
+ok(
+  "名称建议：占位词 MODEL / IPC-model / TP-IPC 不当设备名也不当型号",
+  suggestCameraName({ ip: "10.0.0.7", port: 80, vendor: "TP-LINK", name: "TP-IPC", hardware: "MODEL" }) === "TP-LINK",
+  suggestCameraName({ ip: "10.0.0.7", port: 80, vendor: "TP-LINK", name: "TP-IPC", hardware: "MODEL" }),
+);
+ok(
+  "名称建议：全是占位词时退回地址",
+  suggestCameraName({ ip: "10.0.0.8", port: 80, name: "IPC-model", hardware: "MODEL" }) === "摄像机 10.0.0.8",
+  suggestCameraName({ ip: "10.0.0.8", port: 80, name: "IPC-model", hardware: "MODEL" }),
+);
 ok("名称建议：只有厂商也要能认", suggestCameraName({ ip: "10.0.0.5", port: 80, vendor: "大华" }) === "大华");
 ok("名称建议：什么都认不出时退回地址", suggestCameraName({ ip: "10.0.0.5", port: 80 }) === "摄像机 10.0.0.5");
+ok("设备名与型号可分别取出", cameraDeviceName({ name: "大门", hardware: "MODEL" }) === "大门" && cameraModelLabel({ name: "大门", hardware: "MODEL" }) === "");
+ok("型号与设备名相同时不重复展示", cameraModelLabel({ name: "TL-IPC652P-A4", hardware: "TL-IPC652P-A4" }) === "");
 
 /* ------------------------------------------------ 5. 接线：命令注册、前端封装、驱动名回值 */
 
@@ -161,7 +187,7 @@ const patchDriverBody = (() => {
 })();
 ok(
   "换驱动时清掉上一档的端点键",
-  /for \(const k of \["snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "auth", "onvifPath"\]\) delete cfg\[k\];/.test(patchDriverBody),
+  /for \(const k of \["snapshotUrl", "previewUrl", "rtspUrl", "rtspPort", "rtspMainUrl", "rtspMainPort", "rtspSubUrl", "rtspSubPort", "rtspChannel", "auth", "onvifPath"\]\) delete cfg\[k\];/.test(patchDriverBody),
   patchDriverBody.slice(0, 160),
 );
 ok("ONVIF 一档不预填任何厂商路径", /onvif: \{\}/.test(page));

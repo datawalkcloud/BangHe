@@ -414,6 +414,9 @@ fn vendor_hint_only_names_what_it_recognises() {
     assert_eq!(onvif::vendor_hint("onvif://www.onvif.org/name/Hikvision CAM1"), "海康威视");
     assert_eq!(onvif::vendor_hint("onvif://www.onvif.org/hardware/dahua"), "大华");
     assert_eq!(onvif::vendor_hint("onvif://www.onvif.org/name/TP-LINK IPC"), "TP-LINK");
+    // TP-LINK 的 Scopes 常只报系列名：name=TP-IPC / TL-IPC652P，不带 tp-link 字样
+    assert_eq!(onvif::vendor_hint("onvif://www.onvif.org/name/TP-IPC"), "TP-LINK");
+    assert_eq!(onvif::vendor_hint("onvif://www.onvif.org/name/TL-IPC652P-A4"), "TP-LINK");
     assert_eq!(onvif::vendor_hint(""), "");
 }
 

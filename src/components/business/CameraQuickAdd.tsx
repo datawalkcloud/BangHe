@@ -27,9 +27,12 @@ import {
   NO_NEED_TO_KNOW,
   ONVIF_SETUP_STEPS,
   PASSWORD_HINT,
+  cameraDeviceName,
   cameraFailTitle,
+  cameraModelLabel,
   cameraNextSteps,
   classifyCameraFailure,
+  meaningfulScopeValue,
   suggestCameraName,
 } from "@/lib/camera-setup";
 import { Button } from "@/components/ui/button";
@@ -279,7 +282,8 @@ export function CameraQuickAdd({
             /* 选中内网机：只问密码这一件事。用户名给默认值但可改（现场常自建专用账号） */
             <div className="flex flex-col gap-2 rounded border bg-background p-2.5">
               <p className="text-xs font-medium">
-                {picked.device.vendor || "内网摄像机"} · {picked.device.hardware || picked.device.name || "未标型号"} ·{" "}
+                设备名称：{cameraDeviceName(picked.device) || "未上报"}
+                {cameraModelLabel(picked.device) ? ` · 型号 ${cameraModelLabel(picked.device)}` : ""} ·{" "}
                 <span className="tnum">{picked.device.ip}</span>
               </p>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -314,24 +318,41 @@ export function CameraQuickAdd({
               )}
               {net.length > 0 && (
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-semibold">局域网上的摄像机 · {net.length} 台（点一台，只需要填它的登录密码）</span>
-                  {net.map((d) => (
-                    <button
-                      key={`${d.ip}:${d.port}`}
-                      type="button"
-                      className="flex items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2.5 text-left text-sm shadow-xs transition-colors hover:border-primary hover:bg-primary/5"
-                      onClick={() => {
-                        setPicked({ kind: "net", device: d });
-                        setOutcome(null);
-                      }}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <CameraIcon className="size-4 shrink-0 text-primary" />
-                        <span className="truncate font-medium">{suggestCameraName(d)}</span>
-                      </span>
-                      <span className="tnum shrink-0 text-foreground/70">{d.ip}</span>
-                    </button>
-                  ))}
+                  <span className="text-xs font-semibold">
+                    局域网上的摄像机 · {net.length} 台（名称是摄像机自己报的设备名称，带着右边 IP 一起认）
+                  </span>
+                  {net.map((d) => {
+                    // 主标题走设备名称；右侧固定给 IP，底下补一行厂商 / 真实型号（占位词已滤掉）
+                    const title = suggestCameraName(d);
+                    const vendor = meaningfulScopeValue(d.vendor);
+                    const model = cameraModelLabel(d);
+                    const sub = [
+                      vendor && !title.includes(vendor) ? vendor : "",
+                      model && !title.includes(model) ? model : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    return (
+                      <button
+                        key={`${d.ip}:${d.port}`}
+                        type="button"
+                        className="flex items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2.5 text-left text-sm shadow-xs transition-colors hover:border-primary hover:bg-primary/5"
+                        onClick={() => {
+                          setPicked({ kind: "net", device: d });
+                          setOutcome(null);
+                        }}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <CameraIcon className="size-4 shrink-0 text-primary" />
+                          <span className="flex min-w-0 flex-col">
+                            <span className="truncate font-medium">{title}</span>
+                            {sub && <span className="truncate text-[11px] text-muted-foreground">{sub}</span>}
+                          </span>
+                        </span>
+                        <span className="tnum shrink-0 text-foreground/70">{d.ip}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               {usb.length > 0 && (

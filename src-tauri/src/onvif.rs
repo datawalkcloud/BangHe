@@ -869,6 +869,10 @@ pub fn vendor_hint(scopes: &str) -> String {
         ("uniview", "宇视"),
         ("tp-link", "TP-LINK"),
         ("tplink", "TP-LINK"),
+        // TP-LINK 的 ONVIF Scopes 常只写系列代号（TL-IPC… / TP-IPC），不带 tp-link 字样；
+        // 不认这两条的话扫描列表里它们既没厂商也看不出是同一家，只能显示成 MODEL / TP-IPC。
+        ("tp-ipc", "TP-LINK"),
+        ("tl-ipc", "TP-LINK"),
         ("axis", "Axis"),
         ("wisenet", "韩华"),
         ("hanwha", "韩华"),
