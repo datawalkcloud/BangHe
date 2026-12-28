@@ -1,0 +1,31 @@
+name: Publish Gitee（手工兜底）
+
+# Gitee Go 构建时长不足或 go-api 不可用时，直接在 GitHub runner 上跑
+# scripts/release-notes/gitee_publish.py（用仓库 Secret GITEE_TOKEN 调 Gitee v5），
+# 把指定 tag 的 GitHub Release 同步到 Gitee 发行版与 raw 更新清单。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布到 Gitee 的 tag（如 v1.5.8）"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish-gitee:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          sparse-checkout: scripts/release-notes
+
+      - name: 直接发布到 Gitee（建发行版 + 更新 raw 清单）
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
+          TARGET_TAG: ${{ inputs.tag }}
+        run: python3 scripts/release-notes/gitee_publish.py

@@ -378,3 +378,13 @@ jobs:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
         run: python3 scripts/release-notes/trigger_gitee_pipeline.py
+
+      # Gitee Go 构建时长余额不足（"构建时长余额不足，无法触发构建"）时，
+      # go-api 根本不会建构建；退一步直接在 GitHub runner 上用同一份脚本调 Gitee v5 发布。
+      - name: 兜底：Gitee Go 不可用时直接发布到 Gitee
+        if: failure()
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
+          TARGET_TAG: ${{ github.ref_name }}
+        run: python3 scripts/release-notes/gitee_publish.py
