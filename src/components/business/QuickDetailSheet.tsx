@@ -29,7 +29,7 @@ const SettlementDetailBody = lazy(() => import("@/pages/SettlementDetailPage").t
 
 const ARIA_LABEL: Record<QuickDetailType, string> = {
   order: "磅单详情",
-  outbound: "出库单详情",
+  outbound: "销售与出库详情",
   party: "售粮人档案详情",
   qc: "质检单详情",
   settlement: "结算单详情",

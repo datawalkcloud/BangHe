@@ -24,7 +24,7 @@ import { ORDER_STATUS, PARTY_TYPE, PAYMENT_STATUS, WEIGHT_SOURCE, OPEN_STATUSES 
 import { money, orDash, priceNumber, shiftDay, toKg, toYuanPerKg, todayISO, weight, varietyLabel } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { exportCsvFile, openSavedFile } from "@/lib/export-csv";
-import { useStaffNames, useVarieties, useCustomFields, useCustomFieldValueRows } from "@/hooks/useLookups";
+import { useStaffNames, useVarieties, useVarietyGrades, useAllVarietyGrades, useCustomFields, useCustomFieldValueRows } from "@/hooks/useLookups";
 import { formatCustomFieldValue } from "@/lib/custom-fields";
 import { useHotkey } from "@/hooks/useHotkey";
 import { actorId, useSession } from "@/store/session";
@@ -98,11 +98,34 @@ export function OrdersPage() {
     status: "all",
     varietyId: "all",
     category: "all",
+    grade: "all",
     paymentStatus: "all",
     weightSource: "all",
     keyword: "",
     pageSize: 2000,
   });
+
+  /**
+   * 「等级」下拉候选（质检字段，磅单中心新增）：等级字典按品种各定一套（§9.29），
+   * 所以候选跟着「品种」走——选了品种就列该品种的启用等级；没选品种就列全部品种
+   * 启用等级的名字去重（同名跨品种合并成一个选项，磅单 grade 存的就是名字文本）。
+   */
+  const selectedVarietyId = typeof filters.varietyId === "number" ? filters.varietyId : null;
+  const { data: gradesOfVariety } = useVarietyGrades(selectedVarietyId);
+  const { data: gradesAll = [] } = useAllVarietyGrades();
+  const gradeOptions = useMemo(() => {
+    const source = selectedVarietyId != null ? gradesOfVariety ?? [] : gradesAll;
+    const seen = new Set<string>();
+    const out: { value: string; label: string }[] = [];
+    for (const g of source) {
+      if (g.is_active === 1 && !seen.has(g.name)) {
+        seen.add(g.name);
+        out.push({ value: g.name, label: g.name });
+      }
+    }
+    return out;
+  }, [selectedVarietyId, gradesOfVariety, gradesAll]);
+
   const [kw, setKw] = useState("");
   const [show, setShow] = useState<Record<OptionalCol, boolean>>({
     party_type: false,
@@ -632,7 +655,8 @@ export function OrdersPage() {
                 aria-label="品种"
                 className={bareControl}
                 value={filters.varietyId === "all" || filters.varietyId == null ? ALL : String(filters.varietyId)}
-                onChange={(v) => patch({ varietyId: v === ALL ? "all" : Number(v) })}
+                // 换品种时把等级一起清掉：等级字典按品种各定一套，留着旧品种的等级只会筛出空表
+                onChange={(v) => patch({ varietyId: v === ALL ? "all" : Number(v), grade: "all" })}
                 options={[{ value: ALL, label: "全部" }, ...varieties.map((v) => ({ value: String(v.id), label: v.name }))]}
               />
             </InlineField>
@@ -643,6 +667,15 @@ export function OrdersPage() {
                 value={filters.category ?? "all"}
                 onChange={(v) => patch({ category: v as string })}
                 options={[{ value: "all", label: "全部" }, ...categories.map((c) => ({ value: c, label: c }))]}
+              />
+            </InlineField>
+            <InlineField label="等级" className="w-40">
+              <Choose
+                aria-label="等级"
+                className={bareControl}
+                value={filters.grade ?? "all"}
+                onChange={(v) => patch({ grade: v as string })}
+                options={[{ value: "all", label: "全部" }, ...gradeOptions]}
               />
             </InlineField>
             <InlineField label="付款" className="w-40">
@@ -683,7 +716,7 @@ export function OrdersPage() {
               variant="ghost"
               onClick={() => {
                 setKw("");
-                setFilters({ dateFrom: shiftDay(todayISO(), -6), dateTo: todayISO(), status: "all", varietyId: "all", category: "all", paymentStatus: "all", weightSource: "all", keyword: "", pageSize: 2000 });
+                setFilters({ dateFrom: shiftDay(todayISO(), -6), dateTo: todayISO(), status: "all", varietyId: "all", category: "all", grade: "all", paymentStatus: "all", weightSource: "all", keyword: "", pageSize: 2000 });
               }}
             >
               重置

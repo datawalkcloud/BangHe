@@ -46,6 +46,8 @@ const FIELD_CONTENTS: Partial<Record<ReceiptScenario, Record<string, string>>> =
     price_per_jin: "{{price_per_jin}} 元/斤",
     goods_amount: "¥{{goods_amount}}",
     deduction_fee: "¥{{deduction_fee}}",
+    unload_deduction: "¥{{unload_deduction}}",
+    other_deduction: "¥{{other_deduction}}",
     advance_fee: "¥{{advance_fee}}",
     payable_amount: "¥{{payable_amount}}",
     paid_amount: "¥{{paid_amount}}",
@@ -475,7 +477,7 @@ export function acquisitionVoucherTemplate(paper: "A4" | "dot241"): ReceiptTempl
           { cells: [head("身份证号"), val("id_card_masked", undefined, 2), head("银行名称"), val("bank_name", undefined, 2), head("银行卡号"), val("bank_account", undefined, 3)] },
           { cells: [head("容重(g/L)"), val("bulk_density"), head("水分(%)"), val("moisture_pct", "percent"), head("杂质(%)"), val("impurity_pct", "percent"), head("霉变(%)"), val("mold_pct", "percent"), head("不完善粒(%)"), val("unsound_pct", "percent")] },
           { cells: [head("现场扣量"), val("other_deduct", "weight", 3), head("水扣量"), val("moisture_deduct", "weight", 2), head("杂质扣量"), val("impurity_deduct", "weight", 2)] },
-          { cells: [head("毛重"), head("皮重"), head("净重"), head("总扣量"), head("计价净重"), head("公斤价"), head("市斤价"), head("金额", 2), head("卸车费")] },
+          { cells: [head("毛重"), head("皮重"), head("净重"), head("总扣量"), head("计价净重"), head("公斤价"), head("市斤价"), head("金额", 2), head("合计扣款")] },
           { cells: [val("gross_weight", "weight"), val("tare_weight", "weight"), val("net_weight", "weight"), val("deduct_total", "weight"), val("settlement_weight", "weight"), val("price_per_kg", "money"), val("price_per_jin", "money"), val("goods_amount", "money", 2), val("deduction_fee", "money")] },
           { cells: [head("实付大写"), val("payable_upper", undefined, 5), head("实付"), val("paid_amount", "money", 3)] },
           { cells: [head("毛检日期"), val("gross_at", "datetime", 3), head("皮检日期"), val("tare_at", "datetime", 3), head("入库仓号"), val("warehouse")] },
@@ -528,9 +530,9 @@ function val(key: string, kind?: FieldKind, colspan?: number): GridCell {
 export function outboundWeighTicketTemplate(paper: "A4" | "dot241"): ReceiptTemplate {
   return withLayout({
     scenario: "outbound_voucher",
-    name: "出库磅单（固定表格）",
+    name: "销售单（固定表格）",
     paper,
-    title: "出库磅单",
+    title: "销售单",
     copyNote: "第一联 存根（发货方留存）",
     showReprintBadge: true,
     // 日期与凭证号印在表格顶行（与票样同形），票头不再重复单号/日期/地址/电话那几行；
@@ -576,9 +578,9 @@ export function outboundWeighTicketTemplate(paper: "A4" | "dot241"): ReceiptTemp
 export function outboundSheetTemplate(paper: "A4" | "dot241"): ReceiptTemplate {
   return withLayout({
     scenario: "outbound_voucher",
-    name: "出库磅单（系统单据）",
+    name: "销售单（系统单据）",
     paper,
-    title: "出库磅单",
+    title: "销售单",
     copyNote: "第一联 存根（发货方留存）",
     showReprintBadge: true,
     updatedAt: BASELINE,

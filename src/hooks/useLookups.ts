@@ -216,6 +216,11 @@ export function useVarietyGrades(varietyId: number | null | undefined) {
   });
 }
 
+/** 全部品种的等级整表（含停用行）：磅单中心「等级」筛选在未选品种时列跨品种候选 */
+export function useAllVarietyGrades() {
+  return useQuery({ queryKey: ["variety-grades-all"], queryFn: () => api.varietyGradesAll(), staleTime: 300_000 });
+}
+
 /**
  * 某品种当前可选的下拉候选（启用、按 sort_order）。等级自 0039 起按品种各定一套，
  * 所有等级下拉都改吃这个，不再用从前写死的全局 `GRADES`。取不到（品种未选 / 首帧未

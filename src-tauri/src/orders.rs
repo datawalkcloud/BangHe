@@ -80,6 +80,13 @@ fn require_permission(conn: &Connection, actor: &AuthProfile, permission: &str, 
 // audit_log（§9.21）动作名与 mock 层逐字一致（order.create / order.destination /
 // tare.override / settle.create / pay.record / party.create|update），审计页换真库不用改筛选。
 
+fn client_info() -> String {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "未知机器".into());
+    format!("{host} / banghe {}", env!("CARGO_PKG_VERSION"))
+}
+
 pub(crate) fn audit(
     conn: &Connection,
     actor: &AuthProfile,
@@ -89,22 +96,41 @@ pub(crate) fn audit(
     reason: Option<&str>,
     authorized_by: Option<i64>,
 ) {
-    let client_info = {
-        let host = std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "未知机器".into());
-        format!("{host} / banghe {}", env!("CARGO_PKG_VERSION"))
-    };
     let result = conn.execute(
         "INSERT INTO audit_log (at, actor_id, actor_name, action, entity, entity_no, reason, result, client_info, authorized_by)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'ok', ?8, ?9)",
         params![
-            now_iso(), actor.id, actor.display_name, action, entity, entity_no, reason, client_info, authorized_by,
+            now_iso(), actor.id, actor.display_name, action, entity, entity_no, reason, client_info(), authorized_by,
         ],
     );
     if let Err(e) = result {
         eprintln!("[banghe] 业务审计写入失败（{action} {entity} {entity_no}）：{e}");
     }
+}
+
+/// 与 [`audit`] 同一句 INSERT，但写入失败**回传 Err** 而不是只往 stderr 喊一嗓子。
+///
+/// 供调拨（0061）这类「账与痕必须同事务」的场景用：审计落不上 = 整笔业务没发生，
+/// 调用方（`write_tx` 的闭包）返回 Err 即整笔回滚——库存动了却没有审计痕迹，
+/// 比这笔调拨根本没做成严重得多。其余模块沿用 [`audit`] 的宽容口径不动。
+pub(crate) fn audit_strict(
+    conn: &Connection,
+    actor: &AuthProfile,
+    action: &str,
+    entity: &str,
+    entity_no: &str,
+    reason: Option<&str>,
+    authorized_by: Option<i64>,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO audit_log (at, actor_id, actor_name, action, entity, entity_no, reason, result, client_info, authorized_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'ok', ?8, ?9)",
+        params![
+            now_iso(), actor.id, actor.display_name, action, entity, entity_no, reason, client_info(), authorized_by,
+        ],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("审计写入失败（{action} {entity} {entity_no}）：{e}"))
 }
 
 // --------------------------------------------------------------------------- 取号
@@ -347,6 +373,8 @@ pub struct WeighOrder {
     pub price_override_reason: Option<String>,
     pub goods_amount_fen: Option<i64>,
     pub deduction_fee_fen: i64,
+    /// 合计扣款中农户承担的卸货工费（0060；历史单为 0 表示未拆分）
+    pub fee_deduction_fen: i64,
     pub advance_fee_fen: i64,
     pub payable_amount_fen: Option<i64>,
     pub paid_amount_fen: i64,
@@ -647,7 +675,8 @@ pub(crate) const ORDER_SELECT: &str = "SELECT o.id, o.order_no, o.business_date,
                    WHERE m.code = p.default_agency_method_code AND m.kind = 'agency')
               )
             ELSE (SELECT s.payee_name FROM settlement_order so JOIN settlement s ON s.id = so.settlement_id
-                  WHERE so.order_id = o.id AND (s.agency_method_code IS NOT NULL OR s.payee_choice = 'org') AND s.status = 'normal') END
+                  WHERE so.order_id = o.id AND (s.agency_method_code IS NOT NULL OR s.payee_choice = 'org') AND s.status = 'normal') END,
+         o.fee_deduction_fen
   FROM weigh_order o
   JOIN party p ON p.id = o.party_id
   LEFT JOIN grain_variety v ON v.id = o.variety_id
@@ -720,6 +749,7 @@ pub(crate) fn map_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WeighOrde
         card_no: r.get(60)?,
         variety_category: r.get(61)?,
         agency_payee_name: r.get(62)?,
+        fee_deduction_fen: r.get(63)?,
         records: None,
         photos: None,
         prints: None,
@@ -2350,6 +2380,10 @@ pub struct CreateOrderInput {
     #[allow(dead_code)]
     pub registered_by: Option<i64>,
     pub weight_source: String,
+    /// 制单时对各「建单必填」费用项目做的选择（费用项目 id + 收款对象或免收）；
+    /// 随取号同事务写入费用记录并锁定当时单价。未启用任何费用项目时忽略。
+    #[serde(default)]
+    pub fees: Option<Vec<crate::fees::FeeCreateAssignment>>,
     /// 磅单自定义字段值（03 §9.32）。**`None`＝这次不碰值表**（与 `PartySaveInput::custom_values` 同口径，
     /// 免得只改车牌那类调用误清空整屏字段）；`Some(list)`＝按可见集写入，在场且空串＝清空那一格。
     /// 与制单同在 `order_create` 的 `write_tx` 事务里：必填缺失或形状不过，号与单一起回滚。
@@ -2459,6 +2493,8 @@ pub fn create_order(conn: &Connection, actor: &AuthProfile, input: CreateOrderIn
     if let Some(card) = card_no.as_deref() {
         crate::cards::check_card_for_create(conn, card)?;
     }
+    // 人工费用「建单必填」等闸门：同样放在取号之前，不过时不消耗流水号
+    crate::fees::check_create_assignments(conn, "inbound", input.fees.as_deref())?;
 
     let order_no = next_no(conn, "BD")?;
     let now = now_iso();
@@ -2497,6 +2533,10 @@ pub fn create_order(conn: &Connection, actor: &AuthProfile, input: CreateOrderIn
     .map_err(|e| format!("制单失败：{e}"))?;
     // 必须紧跟 INSERT：下面的 audit 自己插一行，last_insert_rowid() 就被改写走了
     let order_id = conn.last_insert_rowid();
+    // 人工费用：启用且适用的费用项目同事务建 pending 记录（建单已选的直接落记录并锁价）
+    crate::fees::on_inbound_created(
+        conn, actor, order_id, &business_date, Some(variety_id), input.fees.as_deref(),
+    )?;
     // 磅单自定义字段随制单同事务落库（§9.32）：`None`＝这次没带字段、不碰值表；`Some` 才写，
     // 必填缺失或形状不过 → 整笔回滚，不留"号取了、单建了、那格空着"。
     // scope 传空串＝磅单本轮无子集维度，全部启用字段可见（custom_field_applies 对空 scope_values 恒真）。
@@ -3097,6 +3137,13 @@ pub struct SettleInput {
     #[serde(default)]
     pub payer_account_id: Option<i64>,
     pub payee_account_id: Option<i64>,
+    /// 卸货管理联动：有关联卸货记录时必带，服务端按真实重量与已保存费率重算并逐项比对
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub unload: Option<serde_json::Value>,
+    /// 前端费用预览给出的「对方承担费用代扣合计」；服务端重算不一致即拒绝，防陈旧预览
+    #[serde(default)]
+    pub fee_deduction_fen: Option<i64>,
 }
 
 /// 付款方式值域校验：跟着注册表 `payment_method_def` 走（不再是硬编码枚举）。
@@ -3227,13 +3274,29 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
         return Err("扣量后结算重量必须大于 0".into());
     }
     let goods = amount_fen(settle_weight, input.price_fen_per_ton);
+    // 人工费用联动：确认该单全部费用记录（按最终净重/结算重重算），对方承担部分从粮款代扣。
+    let fee_deduction_total = crate::fees::confirm_doc_fees(
+        conn, actor, "inbound", order_id, (Some(net), Some(settle_weight)),
+    )?;
+    if let Some(exp) = input.fee_deduction_fen {
+        if exp != fee_deduction_total {
+            return Err("本单费用代扣已变化（费用项目或收款对象被调整），请刷新结算预览后重新确认".into());
+        }
+    }
+    let total_deduction_fen = input.deduction_fee_fen;
+    if total_deduction_fen < fee_deduction_total {
+        return Err(format!(
+            "合计扣款不得小于费用代扣（{:.2}元），请刷新结算预览后重新确认",
+            fee_deduction_total as f64 / 100.0
+        ));
+    }
     let payable = goods
-        .checked_sub(input.deduction_fee_fen)
+        .checked_sub(total_deduction_fen)
         .ok_or_else(|| "货款减去扣款溢出，请核对录入".to_string())?;
     if payable < 0 {
         return Err(format!(
             "扣款（{:.2}元）大于货款（{:.2}元），应付金额不得为负",
-            input.deduction_fee_fen as f64 / 100.0,
+            total_deduction_fen as f64 / 100.0,
             goods as f64 / 100.0,
         ));
     }
@@ -3367,7 +3430,7 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
             package_deduct_01kg = ?1, moisture_deduct_01kg = ?2, impurity_deduct_01kg = ?3, other_deduct_01kg = ?4,
             deduct_total_01kg = ?5, settlement_weight_01kg = ?6,
             price_fen_per_ton = ?7, price_list_id = ?8, price_override_reason = ?9,
-            goods_amount_fen = ?10, deduction_fee_fen = ?11, payable_amount_fen = ?12,
+            goods_amount_fen = ?10, deduction_fee_fen = ?11, fee_deduction_fen = ?21, payable_amount_fen = ?12,
             paid_amount_fen = ?13, payment_status = ?14, payment_method = ?15,
             grade = COALESCE(?20, grade),
             status = 'settled', settled_at = ?16, paid_at = ?17, updated_at = ?16, updated_by = ?18
@@ -3377,13 +3440,13 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
             deduct, settle_weight,
             input.price_fen_per_ton, list_id,
             override_reason,
-            goods, input.deduction_fee_fen, payable,
+            goods, total_deduction_fen, payable,
             paid,
             pay_status,
             if input.pay_now { Some(input.payment_method.as_str()) } else { None },
             now,
             if pay_status == "paid" { Some(now.as_str()) } else { None },
-            actor.id, order_id, grade,
+            actor.id, order_id, grade, fee_deduction_total,
         ],
     )
     .map_err(|e| format!("结算写单失败：{e}"))?;
@@ -3400,7 +3463,7 @@ pub fn settle(conn: &Connection, actor: &AuthProfile, input: SettleInput) -> Res
                 ?18, ?19, ?20)",
         params![
             settle_no, party_id, business_date,
-            net, deduct, settle_weight, goods, input.deduction_fee_fen,
+            net, deduct, settle_weight, goods, total_deduction_fen,
             payable, paid,
             pay_status,
             if input.pay_now { Some(input.payment_method.as_str()) } else { None },
@@ -3531,6 +3594,9 @@ pub struct OrderFilters {
     /// 按品种「类别」（`grain_variety.category` 文本）过滤；"all" / 空 = 不筛。
     /// 与 variety_id 各自独立：类别是父级、品种是叶子，两个都选则以类别为准收窄到该类的品种。
     #[serde(default)] pub category: Option<String>,
+    /// 按质检等级（`weigh_order.grade` 文本）过滤；"all" / 空 = 不筛。
+    /// 等级字典按品种各定一套（§9.29），这里比对的是磅单上落的那串等级文本本身。
+    #[serde(default)] pub grade: Option<String>,
     #[serde(default)] pub payment_status: Option<String>,
     #[serde(default)] pub weight_source: Option<String>,
     #[serde(default)] pub party_id: Option<serde_json::Value>,
@@ -3586,6 +3652,12 @@ pub fn list_orders(conn: &Connection, f: &OrderFilters) -> Result<PageResult, St
         n += 1;
         where_sql.push_str(&format!(" AND (SELECT vc.category FROM grain_variety vc WHERE vc.id = o.variety_id) = ?{n}"));
         args.push(Box::new(c));
+    }
+    // 等级过滤：grade 就挂在 o 上，直接等值比对，不用像类别那样绕子查询。
+    if let Some(g) = pick_str(&f.grade) {
+        n += 1;
+        where_sql.push_str(&format!(" AND o.grade = ?{n}"));
+        args.push(Box::new(g));
     }
     if let Some(v) = pick_str(&f.payment_status) {
         n += 1;
@@ -4037,6 +4109,8 @@ pub fn void_order(conn: &Connection, actor: &AuthProfile, input: VoidOrderInput)
         .optional()
         .map_err(|e| format!("读取磅单失败：{e}"))?;
     let Some(order) = order else { return Ok(None) };
+    // 卸货联动：无有效工费付款时联动作废卸货记录并保留快照；已有有效核销则拦截并列出付款单
+    crate::fees::on_doc_void(conn, actor, "inbound", order.id, &order.order_no)?;
     // 名下那张结算单先读出来：作废要把它一起撤，读晚了状态已经被改成 voided 就找不回口径了。
     let linked: Option<(i64, String, i64, i64, String)> = conn
         .query_row(
@@ -4357,6 +4431,8 @@ pub fn set_variety(conn: &Connection, actor: &AuthProfile, input: VarietyAdjustI
         params![order.id, input.variety_id, now, actor.id],
     )
     .map_err(|e| format!("调整品种失败：{e}"))?;
+    // 有 confirmed 工费时拦截；pending 则按新品种清除旧取价，结算前须重新确认
+    crate::fees::on_doc_variety_changed(conn, actor, "inbound", order.id, &order.order_no)?;
     // 已结算的单改品种：按新品种现行价目重算货款并平移结算单（与 `set_price` 的结算后重算同一套式）。
     // 结算重量与扣款不变，应付 = 新货款 − 扣款；未付款 ⇒ 已付恒 0。
     let mut reprice_note = String::new();

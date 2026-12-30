@@ -201,7 +201,7 @@ export function scanRejectNote(code: ScannedCode | null, raw?: string): { tone: 
   if (code.kind === "outbound") {
     return {
       tone: "info",
-      text: `递过来的是出库单（${code.docNo}）：这个窗口只结算收购码单。要称重 / 完成出库，请把工作台切到「出库」模式；只查这一笔到「库存与出库」。`,
+      text: `递过来的是销售或登记出库单（${code.docNo}）：这个窗口只结算收购码单。要称重或制单，请把工作台切到「销售」模式；只查这一笔到「销售单」。`,
     };
   }
   return { tone: "danger", text: `扫到的是本系统没有的单据（${code.docNo}）。窗口只认收购码单，扫它右下角那个码。` };

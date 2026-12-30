@@ -17,6 +17,7 @@ import type {
 import {
   DEVICE_STATUS,
   ORDER_STATUS,
+  COLLECTION_LABEL,
   PAYMENT_STATUS,
   QC_DECISION,
   TONE_BADGE,
@@ -45,12 +46,12 @@ export function OrderStatusText({ status }: { status: OrderStatus }) {
   return <span className="text-sm">{ORDER_STATUS[status].label}</span>;
 }
 
-export function PaymentStatusBadge({ status }: { status: PaymentStatus }) {
+export function PaymentStatusBadge({ status, collection = false }: { status: PaymentStatus; collection?: boolean }) {
   const s = PAYMENT_STATUS[status];
   return (
     <ToneBadge tone={s.tone}>
       <Dot tone={s.tone} />
-      {s.label}
+      {collection ? COLLECTION_LABEL[status] : s.label}
     </ToneBadge>
   );
 }

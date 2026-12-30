@@ -77,6 +77,33 @@ export function OutboundFormDialog({
     if (open) setD(outboundDraftOf(editing));
   }, [open, editing]);
 
+  // 人工费用「建单必填」：适用出库且勾了建单必填的费用项目，制单时必须选定收款对象或免收
+  const feeItemsQ = useQuery({ queryKey: ["fees", "items", "outbound"], queryFn: () => api.feeItemList({ doc_kind: "outbound", enabled: 1 }), enabled: open });
+  const requiredFeeItems = useMemo(() => (feeItemsQ.data ?? []).filter((i) => i.required_on_create === 1), [feeItemsQ.data]);
+  const feeProvidersQ = useQuery({ queryKey: ["fees", "providers", "active"], queryFn: () => api.feeProviderList({ enabled: 1 }), enabled: open && requiredFeeItems.length > 0 });
+  const feeProviders = feeProvidersQ.data ?? [];
+  const [feeChoices, setFeeChoices] = useState<Record<string, string>>({});
+  const editFeeDocQ = useQuery({
+    queryKey: ["fees", "doc", "outbound", editing?.id],
+    queryFn: () => api.feeDocGet({ doc_kind: "outbound", doc_id: editing!.id }),
+    enabled: open && editing != null && requiredFeeItems.length > 0,
+  });
+  useEffect(() => {
+    if (!open) { setFeeChoices({}); return; }
+    setFeeChoices({});
+  }, [open, editing]);
+  useEffect(() => {
+    if (!open || !editFeeDocQ.data) return;
+    const m: Record<string, string> = {};
+    for (const iv of editFeeDocQ.data.items) {
+      if (!requiredFeeItems.some((it) => it.id === iv.item.id)) continue;
+      const r = iv.record;
+      if (!r) continue;
+      m[String(iv.item.id)] = r.is_exempt === 1 ? "__exempt__" : r.provider_id != null ? String(r.provider_id) : "";
+    }
+    setFeeChoices(m);
+  }, [open, editFeeDocQ.data, requiredFeeItems]);
+
   const isSale = d.kind === "sale";
   const whId = Number(d.warehouse_id) || null;
   const varId = Number(d.variety_id) || null;
@@ -105,7 +132,7 @@ export function OutboundFormDialog({
   }, [balanceQ.data, whId, varId]);
 
   const save = useMutation({
-    mutationFn: () => api.saveOutbound(outboundSaveInput(d, editing?.order_no ?? null, actorId())),
+    mutationFn: () => api.saveOutbound(outboundSaveInput(d, editing?.order_no ?? null, actorId(), feeChoices)),
     onSuccess: (row) => {
       toast.success(`${editing ? "已修改" : "已制单"} ${row.order_no}`);
       qc.invalidateQueries({ queryKey: ["outbound"] });
@@ -121,25 +148,31 @@ export function OutboundFormDialog({
    * 顺带在标签上标「必填」，与「货位（选填）」那两格同一套写法。
    */
   const missing = missingOutboundFields(d);
-  const canSubmit = missing.length === 0 && !save.isPending;
+  const missingFee = requiredFeeItems.filter((it) => !feeChoices[String(it.id)]);
+  const allMissing = [...missing, ...missingFee.map((it) => `${it.name}收款对象`)];
+  const canSubmit = allMissing.length === 0 && !save.isPending;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{editing ? `修改出库单 ${editing.order_no}` : "新建出库单"}</DialogTitle>
+          <DialogTitle>{editing ? "修改" : "新建"}{OUTBOUND_KIND[d.kind].label}{editing && ` ${editing.order_no}`}</DialogTitle>
           <DialogDescription>
             {weighed
               ? "本单重量已过地磅，这一格改不了。"
-              : "净重可先手填，也可到详情页「地磅称重」现取；只有点「完成出库」才扣库存、算货款。"}
+              : "净重可手填或到详情页过磅。完成单据时才扣库存，销售单同时计算应收货款。"}
+            {/* §7.2：旧「登记出库」曾被人拿来补记作业损耗——把损耗引导到库存台账，防同笔重复扣减 */}
+            {d.kind === "record"
+              ? "烘干、筛选等作业损耗请走「库存台账 → 损耗管理」统一登记，不要用出库单重复扣库存。"
+              : null}
           </DialogDescription>
         </DialogHeader>
 
         <div className="grid grid-cols-2 gap-3">
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            出库性质
+            单据类型
             <Choose
-              aria-label="出库性质"
+              aria-label="单据类型"
               value={d.kind}
               onChange={(v) => {
                 const kind = v as OutboundKind;
@@ -160,10 +193,10 @@ export function OutboundFormDialog({
           {/* 领出方这格刻意不用 <Label> 包：框里要放「建档」那颗按钮，而 Label 会把落在自己
               身上的点击转给表单控件，按钮就成了第二颗"打开下拉"。写法与 QuickPartyDialog 的字段同形。 */}
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-            <span>{isSale ? "领出方（售粮人档案，必填）" : "领出方（可只填下方文字）"}</span>
+            <span>{isSale ? "客户（必填）" : "领出方（可只填下方文字）"}</span>
             <div className="flex items-center gap-1.5">
               <Choose
-                aria-label="领出方"
+                aria-label={d.kind === "sale" ? "客户" : "领出方"}
                 className="w-auto min-w-0 flex-1"
                 value={d.party_id}
                 onChange={(v) => patch({ party_id: v })}
@@ -186,15 +219,15 @@ export function OutboundFormDialog({
                 ]}
               />
               {/* 就地建档：新领出方不必先跑「农户单位」页建一张再回来搜（02 §F1.1 同一口径） */}
-              <NewPartyButton parties={parties} onPicked={(p) => patch({ party_id: String(p.id) })} />
+              <NewPartyButton subject={d.kind === "sale" ? "客户" : "领出方"} parties={parties} onPicked={(p) => patch({ party_id: String(p.id) })} />
             </div>
           </div>
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            领用方 / 用途对象
+            {isSale ? "收货方" : "领用方 / 用途对象"}
             <Input
               value={d.counterparty_label}
               onChange={(e) => patch({ counterparty_label: e.target.value })}
-              placeholder={isSale ? "可不填；销售以档案为准" : "如：饲养组、职工食堂"}
+              placeholder={isSale ? "选填，货款记在客户名下" : "如：饲养组、职工食堂"}
             />
           </Label>
 
@@ -219,6 +252,22 @@ export function OutboundFormDialog({
               options={[{ value: "", label: "未定级" }, ...gradeOptions]}
             />
           </Label>
+
+          {requiredFeeItems.map((item) => (
+            <Label key={item.id} className="flex flex-col gap-1 text-xs text-muted-foreground">
+              {item.name}·收款对象（必填）
+              <Choose
+                aria-label={`${item.name}收款对象`}
+                value={feeChoices[String(item.id)] ?? ""}
+                onChange={(v) => setFeeChoices((prev) => ({ ...prev, [String(item.id)]: v }))}
+                options={[
+                  { value: "", label: "请选择" },
+                  ...feeProviders.map((p) => ({ value: String(p.id), label: `${p.code} ${p.name}` })),
+                  ...(item.allow_exempt === 1 ? [{ value: "__exempt__", label: "免收（无费用）" }] : []),
+                ]}
+              />
+            </Label>
+          ))}
 
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
             出仓仓房（必填）
@@ -314,14 +363,14 @@ export function OutboundFormDialog({
 
           <Label className="col-span-2 flex flex-col gap-1 text-xs text-muted-foreground">
             备注
-            <Input value={d.remark} onChange={(e) => patch({ remark: e.target.value })} placeholder="出库依据、审批人、用途说明等" />
+            <Input value={d.remark} onChange={(e) => patch({ remark: e.target.value })} placeholder="合同、交货要求或用途说明等" />
           </Label>
         </div>
 
         <DialogFooter>
           {/* 灰按钮不解释自己，现场就只会反复点它：把还差哪几项直接写在按钮旁边 */}
-          {missing.length > 0 && (
-            <span className="mr-auto text-xs text-muted-foreground">还差：{missing.join("、")}</span>
+          {allMissing.length > 0 && (
+            <span className="mr-auto text-xs text-muted-foreground">还差：{allMissing.join("、")}</span>
           )}
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={save.isPending}>
             取消

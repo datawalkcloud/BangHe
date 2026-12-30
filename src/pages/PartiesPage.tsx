@@ -533,7 +533,7 @@ export function PartiesPage() {
             <DialogDescription className="text-xs">
               将从售粮人档案中移除
               {pendingDelete ? <span className="font-medium"> {pendingDelete.name} · {pendingDelete.code}</span> : null}
-              。已被磅单、出库单或结算单引用过的档案不可删除，只能「停用」；历史磅单永不因删档而改动。此操作不可撤销。
+              。已被磅单、销售单、登记出库单或结算单引用过的档案不可删除，只能「停用」；历史磅单永不因删档而改动。此操作不可撤销。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

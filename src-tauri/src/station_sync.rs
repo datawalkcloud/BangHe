@@ -6,7 +6,7 @@
 //! - 数值保真：`INTEGER` 亲和列原样存整数（大值转 `i64`，杜绝 f64 尾数丢位）；`REAL` 亲和列
 //!   用 `{"$":n}` 标记（serde_json 不序列化 float 尾零，标记后往返无损）；`BLOB` 用
 //!   `{"$b64":"…"}`；`NULL` 存 `null`。
-//! - **全 38 表都带走**：除 32 张业务/档案表外，`app_meta` / `app_setting` / `audit_log` /
+//! - **全 41 表都带走**：除 35 张业务/档案表外，`app_meta` / `app_setting` / `audit_log` /
 //!   `device_config` / `schema_migration` / `seq_counter` 也纳入快照。此前把它们排除，
 //!   闭环 A/B 在这些表上留下 2653 行差异（真实库审计日志 2535 行），是有损缺口。
 //!   `attachment` 仅带行（二进制图片文件随磅禾本地留存，跨系统无法供给），文件缺失属已知口径。
@@ -58,6 +58,9 @@ pub const SYNC_TABLES: &[&str] = &[
     "settlement",
     "settlement_order",
     "payment_record",
+    "stock_transfer",
+    "stock_count",
+    "stock_loss",
     "stock_movement",
     "print_log",
     "attachment",
@@ -65,7 +68,7 @@ pub const SYNC_TABLES: &[&str] = &[
     "user_preference",
 ];
 
-/// 全站快照表（38 张，外键拓扑序：先父后子）。
+/// 全站快照表（41 张，外键拓扑序：先父后子）。
 /// 在 `SYNC_TABLES`（32 张业务/档案表）基础上补上 6 张此前被排除的表：
 /// - `app_meta` / `schema_migration`：无外键，放最前；
 /// - `app_setting`（updated_by → user_account）、`audit_log`（actor_id/authorized_by → user_account）：放 user_account 之后；
@@ -104,6 +107,9 @@ pub const SNAPSHOT_TABLES: &[&str] = &[
     "settlement",
     "settlement_order",
     "payment_record",
+    "stock_transfer",
+    "stock_count",
+    "stock_loss",
     "stock_movement",
     "print_log",
     "attachment",

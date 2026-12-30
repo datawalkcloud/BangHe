@@ -302,6 +302,30 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0058_rbac_defaults.sql",
         sql: include_str!("migrations/0058_rbac_defaults.sql"),
     },
+    Migration {
+        name: "0059_bank_private_seed.sql",
+        sql: include_str!("migrations/0059_bank_private_seed.sql"),
+    },
+    Migration {
+        name: "0060_unload.sql",
+        sql: include_str!("migrations/0060_unload.sql"),
+    },
+    Migration {
+        name: "0061_stock_transfer.sql",
+        sql: include_str!("migrations/0061_stock_transfer.sql"),
+    },
+    Migration {
+        name: "0062_stock_count_loss.sql",
+        sql: include_str!("migrations/0062_stock_count_loss.sql"),
+    },
+    Migration {
+        name: "0063_unload_drop_type.sql",
+        sql: include_str!("migrations/0063_unload_drop_type.sql"),
+    },
+    Migration {
+        name: "0064_fee_unify.sql",
+        sql: include_str!("migrations/0064_fee_unify.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。
@@ -334,6 +358,8 @@ static FK_OFF_MIGRATIONS: &[&str] = &[
     "0047_agency_payment.sql",
     "0048_agency_party_account.sql",
     "0051_method_def_group_tree.sql",
+    // 卸货单价表去掉方式列重建；unload_record.rate_id 外键指向它
+    "0063_unload_drop_type.sql",
 ];
 
 /// 程序侧**前置清理**：某些脚本因历史脏行撞上收紧后的约束会整段回滚、把库永久卡在中途。
@@ -359,6 +385,8 @@ pub enum MigrateError {
     Io(#[from] std::io::Error),
     #[error("迁移脚本 {name} 执行失败并已回滚；注意本次运行中更早序号的脚本已经单独提交，数据库并非保持原样——\n请按 schema_migration 台账核对当前实际版本，必要时从 backup/ 下的 pre-migrate 快照恢复：\n{reason}")]
     Failed { name: String, reason: String },
+    #[error("升级前数据检查未通过（{script}）：{reason}\n已终止本次升级，脚本全部未执行、库未改动。请核对异常数据并处理后再启动；系统不会擅自改账。")]
+    Precheck { script: String, reason: String },
     #[error("已应用的迁移脚本 {name} 与程序内嵌的内容不一致（库内记录 {recorded}，当前 {current}）。\n历史脚本一律不允许修改；需要修正数据请新增一个脚本。")]
     ChecksumMismatch {
         name: String,
@@ -474,6 +502,10 @@ pub fn apply_with(
         .filter(|m| !seen.contains(m.name))
         .collect();
     pending.sort_by_key(|m| version_of(m.name));
+
+    // §5.6：升级前先检查历史数据是否会撞新约束；异常只报告并终止，不擅自改账。
+    // 放在任何写入（含备份、逐脚本执行）之前，失败时库保持升级前原样。
+    precheck_pending(conn, &pending)?;
 
     let from_version = applied.iter().map(|(n, _)| version_of(n)).max().unwrap_or(0);
     let report = Report {
@@ -620,6 +652,39 @@ fn applied_rows(conn: &Connection) -> Result<Vec<(String, String)>, rusqlite::Er
     let mut stmt = conn.prepare("SELECT name, checksum FROM schema_migration ORDER BY name")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     rows.collect()
+}
+
+/// 升级前数据体检：待跑脚本会引入更严的约束时，先扫旧库是否会撞上；
+/// 命中就报告条数并终止升级，不擅自修改历史账目。
+fn precheck_pending(conn: &Connection, pending: &[&Migration]) -> Result<(), MigrateError> {
+    // 0060_unload.sql 给 weigh_order 增加 fee_deduction_fen，约束 0 ≤ 卸货扣款 ≤ 合计扣款。
+    // 旧库若已有负的合计扣款，升级后该行一旦被写就会触发 CHECK，必须在升级前由业务核对。
+    if pending.iter().any(|m| m.name == "0060_unload.sql") {
+        let has_order: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'weigh_order'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_order == 0 {
+            return Ok(());
+        }
+        let bad: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM weigh_order WHERE deduction_fee_fen < 0",
+            [],
+            |r| r.get(0),
+        )?;
+        if bad > 0 {
+            return Err(MigrateError::Precheck {
+                script: "0060_unload.sql".into(),
+                reason: format!(
+                    "旧库有 {bad} 张磅单的合计扣款为负数（weigh_order.deduction_fee_fen < 0），\
+                     与新增的 fee_deduction_fen 约束（0 ≤ 卸货扣款 ≤ 合计扣款）冲突。\
+                     请先在业务上核对这些历史单据并更正，再运行升级"
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn has_user_tables(conn: &Connection) -> Result<bool, rusqlite::Error> {

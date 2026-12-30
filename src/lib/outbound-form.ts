@@ -74,7 +74,7 @@ export function missingOutboundFields(d: OutboundDraft): string[] {
   return [
     d.warehouse_id === "" && "出仓仓房",
     d.variety_id === "" && "品种",
-    d.kind === "sale" && d.party_id === "" && "领出方档案",
+    d.kind === "sale" && d.party_id === "" && "客户档案",
   ].filter(Boolean) as string[];
 }
 
@@ -110,7 +110,12 @@ export function outboundWeighed(o: OutboundOrder | null | undefined): boolean {
  * 表单态 → `api.saveOutbound` 入参。`orderNo` 传 null 即新建（后端取 CK 号）。
  * 登记出库那一支单价一律留空：填了会被后端打回，与其让人填完再拒，不如不送。
  */
-export function outboundSaveInput(d: OutboundDraft, orderNo: string | null, operatorId: number): OutboundSaveInput {
+export function outboundSaveInput(
+  d: OutboundDraft,
+  orderNo: string | null,
+  operatorId: number,
+  feeChoices: Record<string, string> = {},
+): OutboundSaveInput {
   const isSale = d.kind === "sale";
   const { net01, priceFen } = outboundNumbers(d);
   return {
@@ -128,6 +133,13 @@ export function outboundSaveInput(d: OutboundDraft, orderNo: string | null, oper
     net_weight_01kg: net01,
     price_fen_per_ton: isSale ? priceFen : null,
     remark: d.remark.trim() || null,
+    fees: Object.entries(feeChoices)
+      .filter(([, v]) => v)
+      .map(([id, v]) => ({
+        fee_item_id: Number(id),
+        exempt: v === "__exempt__",
+        provider_id: v && v !== "__exempt__" ? Number(v) : null,
+      })),
     operator_id: operatorId,
   };
 }

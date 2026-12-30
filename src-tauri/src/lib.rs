@@ -35,9 +35,13 @@ pub mod serial;
 pub mod payment_methods;
 pub mod settlements;
 pub mod stock;
+pub mod stock_count;
+pub mod stock_loss;
+pub mod stock_transfer;
 pub mod system;
 pub mod station_sync;
 pub mod titlebar;
+pub mod fees;
 pub mod window;
 
 use tauri::Manager;
@@ -208,6 +212,7 @@ pub fn run() {
             masters::master_save_quick_option,
             masters::master_delete_quick_option,
             masters::master_variety_grades,
+            masters::master_variety_grades_all,
             masters::master_save_variety_grade,
             masters::master_delete_variety_grade,
             masters::master_variety_categories,
@@ -298,6 +303,19 @@ pub fn run() {
             outbound::outbound_capture,
             stock::stock_balance,
             stock::stock_movements,
+            stock::stock_snapshot,
+            stock_transfer::stock_transfer_create,
+            stock_transfer::stock_transfer_list,
+            stock_transfer::stock_transfer_detail,
+            stock_transfer::stock_transfer_reverse,
+            stock_count::stock_count_create,
+            stock_count::stock_count_list,
+            stock_count::stock_count_detail,
+            stock_count::stock_count_reverse,
+            stock_loss::stock_loss_create,
+            stock_loss::stock_loss_list,
+            stock_loss::stock_loss_detail,
+            stock_loss::stock_loss_reverse,
             idcard::idcard_status,
             idcard::idcard_read,
             idcard::ic_read,
@@ -355,6 +373,22 @@ pub fn run() {
             disbursement::contract_reconcile_confirm,
             disbursement::settlement_designate,
             search::search_global,
+            fees::fee_item_list,
+            fees::fee_item_save,
+            fees::fee_provider_list,
+            fees::fee_provider_save,
+            fees::fee_rate_list,
+            fees::fee_rate_save,
+            fees::fee_doc_get,
+            fees::fee_assign,
+            fees::fee_preview,
+            fees::fee_record_list,
+            fees::fee_provider_summary,
+            fees::fee_pay_preview,
+            fees::fee_pay,
+            fees::fee_payment_list,
+            fees::fee_payment_get,
+            fees::fee_payment_revoke,
             scale::scale_start,
             scale::scale_stop,
             scale::scale_status,

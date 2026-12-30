@@ -21,7 +21,7 @@
  */
 import type { NativePrintLine } from "@/lib/native";
 import type { PaperKind } from "@/lib/constants";
-import { docMeta, kvClusters } from "./render";
+import { docMeta, kvClusters, receiptTitle } from "./render";
 import { getSpec } from "./scenarios";
 import { measureCode128 } from "./code128";
 import { measureQr } from "./QrGraphic";
@@ -73,7 +73,7 @@ export function receiptLines(
     out.push({ kind: "text", text: ctx.station.name, align: "center", bold: true, wide: 2, tall: 2 });
   }
   if (template.showTitle !== false) {
-    out.push({ kind: "text", text: template.title, align: "center", bold: true });
+    out.push({ kind: "text", text: receiptTitle(template, ctx), align: "center", bold: true });
   }
   if (template.showReprintBadge && ctx.reprint) {
     out.push({ kind: "text", text: "【补打，已经站长授权】", align: "center", bold: true });

@@ -135,7 +135,7 @@ fn settle_ticket(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
     let no = create_order(
         conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: farmer,
             variety_id: Some(variety),
             vehicle_no: Some("豫A12345".into()),
@@ -175,7 +175,7 @@ fn settle_ticket(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
     let r = settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no,
             price_fen_per_ton: price,
             package_deduct_01kg: 0,

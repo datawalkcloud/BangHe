@@ -14,7 +14,7 @@
  * 克隆进打印文档，因此屏幕与纸张是同一份排版，不存在"预览一套、打印一套"。
  */
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import type { PaperKind } from "@/lib/constants";
+import { OUTBOUND_KIND, type PaperKind } from "@/lib/constants";
 import { getSpec } from "./scenarios";
 import { colEdgeAtRight, dragColWidths, placeGridCells, type GridPosition } from "./grid-layout";
 import { dragMarginMm, PAPER_SPEC, MM_TO_PX, defaultLayout, isRollPaper, mmToPx, type MarginMm, type PaperSpec, type ReceiptLayout } from "./paper";
@@ -25,6 +25,15 @@ import { printableDots, scaleOf } from "./code-size";
 import { BLOCK_LABEL, fontStack, gridValueLines, isValueCell, type CodeStyle, type FieldKind, type ReceiptContext, type ReceiptScenario, type ReceiptSection, type ReceiptTemplate, type ScenarioSpec } from "./types";
 import { fillContent, hasContent, primaryBinding, renderContent } from "./content";
 import { isCustomFieldBinding, readCustomFieldBinding } from "@/lib/custom-fields";
+
+// 新旧出厂抬头随单据类型变化，保留站点自定义抬头。
+export function receiptTitle(template: ReceiptTemplate, ctx: ReceiptContext): string {
+  if (template.scenario === "outbound_voucher" && ctx.outbound &&
+      (template.title === "出库磅单" || template.title === "销售单")) {
+    return OUTBOUND_KIND[ctx.outbound.kind].label;
+  }
+  return template.title;
+}
 
 interface EditorSelection {
   sectionId?: string;
@@ -761,7 +770,7 @@ export function ReceiptDocument({
             {/* 站名倍宽倍高：与小票机 `wide:2 tall:2` 同档，热敏票的第一眼要认出是哪家的票。
                 模板可关（showStationName）；缺省视为展示，老模板没这个字段照旧印 */}
             {template.showStationName !== false && <h1 className="text-[24px] font-bold leading-[1.2]">{station.name}</h1>}
-            {template.showTitle !== false && <p className="mt-0.5 font-bold">{template.title}</p>}
+            {template.showTitle !== false && <p className="mt-0.5 font-bold">{receiptTitle(template, context)}</p>}
             {showReprint && <p className="font-bold">【补打，已经站长授权】</p>}
             {template.showCopyNote !== false && template.copyNote && <p>{template.copyNote}</p>}
           </header>
@@ -801,7 +810,7 @@ export function ReceiptDocument({
             style={template.headerLeading != null ? { lineHeight: String(template.headerLeading) } : undefined}
           >
             {template.showStationName !== false && <h1 className="text-[19px] font-bold tracking-[0.12em]">{station.name}</h1>}
-            {template.showTitle !== false && <p className="mt-0.5 text-[15px] font-bold tracking-[0.3em]">{template.title}</p>}
+            {template.showTitle !== false && <p className="mt-0.5 text-[15px] font-bold tracking-[0.3em]">{receiptTitle(template, context)}</p>}
             {hasMetaLine && (
               <p className="mt-1 flex flex-wrap items-center justify-center gap-x-4 gap-y-0.5 text-[11px]">
                 {template.showDocNo !== false && <span>单据号：{docNo}</span>}

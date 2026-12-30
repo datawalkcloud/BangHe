@@ -138,6 +138,29 @@ pub fn delete_order(
         ));
     }
 
+    // 费用记录（原卸货记录，0064 统一模型）：一单可挂多条，仅 pending 且无任何付款历史
+    // （含已撤销付款）可随原单在事务内先留审计再删；已确认/免收/作废与有付款历史的
+    // 记录一律禁止物理删除，保证费用账可追溯。
+    let fee_infos: Vec<(i64, String, i64)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.id, r.status,
+                        (SELECT COUNT(*) FROM fee_payment_detail d WHERE d.fee_record_id = r.id)
+                 FROM fee_record r WHERE r.doc_kind = 'inbound' AND r.doc_id = ?1",
+            )
+            .map_err(|e| format!("读取费用记录失败：{e}"))?;
+        stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .and_then(|m| m.collect::<Result<Vec<_>, _>>())
+            .map_err(|e| format!("读取费用记录失败：{e}"))?
+    };
+    for (_, status, pay_cnt) in &fee_infos {
+        if *status != "pending" || *pay_cnt > 0 {
+            return Err(format!(
+                "磅单 {order_no} 已关联不可物理删除的费用记录（状态 {status}，付款核销 {pay_cnt} 笔）；请保留该单或先由站长核对处理费用账"
+            ));
+        }
+    }
+
     // -------------------------------------------------------------- 审计快照
     // 整行 + 关联摘要先落审计，再动手删行：哪怕后面任何一步失败回滚，也不会留下"删了却没记"的空洞。
     let before_order: Value = {
@@ -167,6 +190,7 @@ pub fn delete_order(
         "weigh_records": before_related,
         "settlements": linked_settlements.iter().map(|(_, no)| no).collect::<Vec<_>>(),
         "payments": active_payments.iter().map(|(_, no, fen)| json!({ "pay_no": no, "amount_fen": fen })).collect::<Vec<_>>(),
+        "fee_records": fee_infos.iter().map(|(rid, st, _)| json!({ "id": rid, "status": st })).collect::<Vec<_>>(),
     });
     let audit_reason = format!(
         "{reason}｜状态 {status}，付款 {payment_status}，已付 {:.2} 元，含结算单 {}、付款流水 {} 笔",
@@ -325,7 +349,13 @@ pub fn delete_order(
         report.deleted_attachments += 1;
     }
 
-    // 9) 最后删磅单行
+    // 9) 仅 pending 且无付款历史的费用记录随原单同事务清理（审计快照已在上面落库）
+    for (rid, _, _) in &fee_infos {
+        conn.execute("DELETE FROM fee_record WHERE id = ?1", params![rid])
+            .map_err(|e| format!("清理费用记录失败：{e}"))?;
+    }
+
+    // 10) 最后删磅单行
     conn.execute("DELETE FROM weigh_order WHERE id = ?1", params![id])
         .map_err(|e| format!("删除磅单失败：{e}"))?;
     Ok(Some(report))

@@ -50,7 +50,7 @@ export function OutboundDraftsPanel({
   return (
     <Card size="sm" className="flex min-h-0 flex-col py-0">
       <CardHeader className="card-header-compact grid-cols-[1fr_auto] items-center px-2.5">
-        <CardTitle className="text-xs font-semibold">出库草稿（{drafts.length}）</CardTitle>
+        <CardTitle className="text-xs font-semibold">单据草稿（{drafts.length}）</CardTitle>
         <CardAction className="self-center">
           <Button size="xs" variant={isNew ? "secondary" : "ghost"} disabled={!canCreate} onClick={onNew}>
             <PlusIcon />
@@ -67,9 +67,9 @@ export function OutboundDraftsPanel({
           </div>
         ) : drafts.length === 0 ? (
           <p className="px-3 py-6 text-center text-xs text-muted-foreground">
-            暂无可称重的草稿出库单。
+            暂无可称重的草稿。
             <br />
-            点「新建」现开一张，或到「库存与出库」制单。
+            点「新建」现开一张，或到「销售单」制单。
           </p>
         ) : (
           <ul className="flex flex-col">

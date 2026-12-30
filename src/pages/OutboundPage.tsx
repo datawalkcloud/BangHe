@@ -96,12 +96,12 @@ export function OutboundPage() {
 
   const columns = useMemo<Column<OutboundOrder>[]>(
     () => [
-      { key: "order_no", header: "出库单号", cell: (r) => <span className="tnum font-medium">{r.order_no}</span>, sortValue: (r) => r.order_no },
+      { key: "order_no", header: "单号", cell: (r) => <span className="tnum font-medium">{r.order_no}</span>, sortValue: (r) => r.order_no },
       { key: "business_date", header: "业务日期", cell: (r) => <span className="tnum">{r.business_date}</span>, sortValue: (r) => r.business_date },
-      { key: "kind", header: "性质", cell: (r) => OUTBOUND_KIND[r.kind].label, sortValue: (r) => r.kind },
+      { key: "kind", header: "类型", cell: (r) => OUTBOUND_KIND[r.kind].label, sortValue: (r) => r.kind },
       {
         key: "party",
-        header: "领出方",
+        header: "客户 / 领用方",
         cell: (r) => <span className="font-medium">{orDash(r.party_name ?? r.counterparty_label)}</span>,
         sortValue: (r) => r.party_name ?? r.counterparty_label ?? "",
       },
@@ -131,7 +131,7 @@ export function OutboundPage() {
         footer: (rs) => <span className="tnum">{money(rs.reduce((s, r) => s + (r.goods_amount_fen ?? 0), 0))}</span>,
       },
       { key: "status", header: "状态", cell: (r) => <ToneBadge tone={OUTBOUND_STATUS[r.status].tone}>{OUTBOUND_STATUS[r.status].label}</ToneBadge>, sortValue: (r) => r.status },
-      { key: "payment", header: "付款", cell: (r) => <PaymentStatusBadge status={r.payment_status} /> },
+      { key: "payment", header: "收款", cell: (r) => r.kind === "sale" && r.status === "done" ? <PaymentStatusBadge collection status={r.payment_status} /> : "—" },
       {
         key: "actions",
         header: "操作",
@@ -155,7 +155,7 @@ export function OutboundPage() {
                   disabled={!can("outbound.create") || complete.isPending}
                   onClick={() => complete.mutate(r.order_no)}
                 >
-                  完成出库
+                  {r.kind === "sale" ? "完成销售" : "完成出库"}
                 </Button>
                 {/*
                   真删这张草稿（02 §F11.8）：与制单同岗，判据（上过磅不许删、非草稿不许删）在 Rust。
@@ -194,12 +194,12 @@ export function OutboundPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="出库单据"
-        description={`共 ${query.data?.total ?? 0} 张 · 出库 ${ton(summary?.net_01kg ?? 0)} · 货款 ${money(summary?.goods_fen ?? 0)}`}
+        title="销售单"
+        description={`共 ${query.data?.total ?? 0} 张 · 已出库 ${ton(summary?.net_01kg ?? 0)} · 销售额 ${money(summary?.goods_fen ?? 0)}`}
         actions={
           <Button size="sm" disabled={!can("outbound.create")} onClick={() => setForm({ open: true, editing: null })}>
             <PlusIcon />
-            新建出库单
+            新建销售单
           </Button>
         }
       />
@@ -214,9 +214,9 @@ export function OutboundPage() {
                 className={bareControl}
               />
             </InlineField>
-            <InlineField label="性质" className="w-40">
+            <InlineField label="类型" className="w-40">
               <Choose
-                aria-label="出库性质"
+                aria-label="单据类型"
                 className={bareControl}
                 value={filters.kind ?? "all"}
                 onChange={(v) => patch({ kind: v as OutboundKind | "all" })}
@@ -257,7 +257,7 @@ export function OutboundPage() {
                 onKeyDown={(e) => {
                   if (e.key === "Enter") applyKeyword();
                 }}
-                placeholder="单号 / 领出方 / 领用方 / 车牌，回车查询"
+                placeholder="单号 / 客户 / 领用方 / 车牌，回车查询"
                 className={bareControl}
               />
             </InlineField>
@@ -283,7 +283,7 @@ export function OutboundPage() {
             rowKey={(r) => r.id}
             loading={query.isLoading}
             rowHref={(r) => `/outbound/${r.order_no}`}
-            empty={<EmptyState title="这一段时间没有出库单" description={`开出库单需要「${can("outbound.create") ? "值仓 / 站长 / 磅员 / 登记员" : "值仓或站长"}」岗位；净重可手填，也可到详情页过地磅现取。`} />}
+            empty={<EmptyState title="当前条件下没有单据" description={`制单需要「${can("outbound.create") ? "值仓 / 站长 / 磅员 / 登记员" : "值仓或站长"}」岗位；净重可手填，也可到详情页过地磅现取。`} />}
             rowClassName={(r) => (r.stock_warning ? "bg-amber-50/70 dark:bg-amber-950/20" : undefined)}
           />
         </div>

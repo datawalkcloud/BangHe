@@ -74,7 +74,7 @@ fn order_no(conn: &Connection) -> String {
     create_order(
         conn,
         &actor(2, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: party,
             variety_id: Some(variety),
             vehicle_no: None,

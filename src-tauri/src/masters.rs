@@ -1756,6 +1756,20 @@ pub fn list_variety_grades(conn: &Connection, variety_id: i64) -> Result<Vec<Var
     Ok(rows)
 }
 
+/// 全部品种的等级整表（含停用行、含停用品种的行）：磅单中心「等级」筛选在未选品种时
+/// 要列出跨品种的候选名，一次读全表，不再按品种逐个发 N 次查询。
+pub fn list_all_variety_grades(conn: &Connection) -> Result<Vec<VarietyGrade>, String> {
+    let sql = format!("SELECT {VARIETY_GRADE_COLS} FROM variety_grade ORDER BY variety_id, sort_order, id");
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("读取品种等级失败：{e}"))?;
+    let rows = stmt
+        .query_map([], map_variety_grade)
+        .and_then(|m| m.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| format!("读取品种等级失败：{e}"))?;
+    Ok(rows)
+}
+
 /// 某品种**当前可选**（`is_active = 1`）的等级名集合，供各写路径按品种校验。
 ///
 /// - `variety_id` 为 `None`（未定品种）→ 返回 `None`：没有归属品种就没有字典可查，
@@ -1908,6 +1922,14 @@ pub fn delete_variety_grade(conn: &Connection, actor: &AuthProfile, id: i64) -> 
 pub async fn master_variety_grades(app: AppHandle, variety_id: i64) -> Result<Vec<VarietyGrade>, String> {
     let pool = pool_of(&app)?;
     tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_variety_grades(conn, variety_id)))
+        .await
+        .map_err(|e| format!("品种等级读取任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_variety_grades_all(app: AppHandle) -> Result<Vec<VarietyGrade>, String> {
+    let pool = pool_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_all_variety_grades(conn)))
         .await
         .map_err(|e| format!("品种等级读取任务失败：{e}"))?
 }

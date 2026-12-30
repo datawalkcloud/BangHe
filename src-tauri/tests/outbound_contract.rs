@@ -154,6 +154,7 @@ fn sale_input(warehouse: i64, variety: i64, party: i64, weight: i64, price: i64)
         net_weight_01kg: Some(weight),
         price_fen_per_ton: Some(price),
         remark: None,
+        fees: None,
         operator_id: None,
     }
 }
@@ -174,6 +175,7 @@ fn record_input(warehouse: i64, variety: i64) -> OutboundSaveInput {
         net_weight_01kg: Some(1000),
         price_fen_per_ton: None,
         remark: None,
+        fees: None,
         operator_id: None,
     }
 }
@@ -195,6 +197,7 @@ fn default_filters() -> OutboundFilters {
         kind: None,
         warehouse_id: None,
         variety_id: None,
+        net_weight_01kg: None,
         keyword: None,
         page: None,
         page_size: None,
@@ -487,7 +490,7 @@ fn pricing_rules_reject_record_price_require_party_and_round_half_up() {
         i
     })
     .unwrap_err();
-    assert!(e.contains("领出方"), "sale 必须有领出方档案：{e}");
+    assert!(e.contains("客户"), "sale 必须有客户档案：{e}");
 
     // sale 完成缺单价 → 拒（草稿允许先不填价，但过账必须有）。
     let d = outbound::save(&conn, &actor(), {
@@ -504,6 +507,52 @@ fn pricing_rules_reject_record_price_require_party_and_round_half_up() {
     assert_eq!(done.goods_amount_fen, Some(5003), "货款应在最终值处半进位，而非截断成 5002");
     let (_, _, _, _, amount, _) = out_movement_for(&conn, done.id).unwrap();
     assert_eq!(amount, 5003, "出库流水金额与单据货款一致");
+
+    // 同一筛选范围还包括上面的草稿，只有已完成销售计入销售额。
+    let summary = outbound::list(&conn, &default_filters()).unwrap().summary;
+    assert_eq!((summary.net_01kg, summary.goods_fen), (2001, 5003));
+    outbound::reverse(&conn, &actor(), close_input(&done.order_no, "重量录错需红冲")).unwrap();
+    let summary = outbound::list(&conn, &default_filters()).unwrap().summary;
+    assert_eq!((summary.net_01kg, summary.goods_fen), (0, 0));
+}
+
+// =========================================================== 复查 §6.1：净重精确过滤（损耗同日同量查重）
+
+/// 损耗弹窗的「登记出库同量」查重改服务端按净重过滤（不再前端取前 200 条自筛）：
+/// 精确命中返回、不同净重不返回、红冲单不在 done 集里。
+#[test]
+fn list_filters_by_exact_net_weight() {
+    let conn = db();
+    let wh = seed_warehouse(&conn, "CW-A");
+    let party = seed_party(&conn, "查重农户");
+    let xm = variety(&conn, "XM");
+    sale_done(&conn, wh, xm, party, 20_000, 2500);
+    sale_done(&conn, wh, xm, party, 30_000, 2500);
+
+    let hit = outbound::list(
+        &conn,
+        &OutboundFilters { warehouse_id: Some(wh), variety_id: Some(xm), status: Some("done".into()), net_weight_01kg: Some(20_000), ..default_filters() },
+    )
+    .unwrap();
+    assert_eq!(hit.total, 1, "只回同净重那一条");
+    assert_eq!(hit.rows[0].net_weight_01kg, Some(20_000));
+
+    let miss = outbound::list(
+        &conn,
+        &OutboundFilters { net_weight_01kg: Some(25_000), ..default_filters() },
+    )
+    .unwrap();
+    assert_eq!(miss.total, 0, "没有该净重就是 0 条，不许放行");
+
+    // 红冲后的原单净重仍相等，但 status 已不是 done——查重按 done 过滤不会误报
+    let target_no = hit.rows[0].order_no.clone();
+    outbound::reverse(&conn, &actor(), close_input(&target_no, "同量不同批要撤")).unwrap();
+    let after = outbound::list(
+        &conn,
+        &OutboundFilters { status: Some("done".into()), net_weight_01kg: Some(20_000), ..default_filters() },
+    )
+    .unwrap();
+    assert_eq!(after.total, 0, "红冲后同净重不再算重复项");
 }
 
 // =========================================================== 不变式 9：回填不重复

@@ -172,9 +172,13 @@ const SELECT_ACCOUNT: &str = "SELECT fa.id, fa.code, fa.name, fa.method_code, CO
        fa.bank_account_type, fa.bank_name, fa.account_name, fa.account_tail,
        fa.is_default, fa.enabled, fa.sort_order, fa.remark, fa.created_at, fa.updated_at,
        (SELECT COALESCE(SUM(pr.amount_fen), 0) FROM payment_record pr
-         WHERE pr.payer_account_id = fa.id AND pr.reversed = 0 AND substr(pr.paid_at, 1, 10) = ?1),
+         WHERE pr.payer_account_id = fa.id AND pr.reversed = 0 AND substr(pr.paid_at, 1, 10) = ?1)
+        + (SELECT COALESCE(SUM(up.amount_fen), 0) FROM fee_payment up
+          WHERE up.payer_account_id = fa.id AND up.status = 'normal' AND substr(up.paid_at, 1, 10) = ?1),
        (SELECT COALESCE(SUM(pr.amount_fen), 0) FROM payment_record pr
          WHERE pr.payer_account_id = fa.id AND pr.reversed = 0 AND substr(pr.paid_at, 1, 7) = ?2)
+        + (SELECT COALESCE(SUM(up.amount_fen), 0) FROM fee_payment up
+          WHERE up.payer_account_id = fa.id AND up.status = 'normal' AND substr(up.paid_at, 1, 7) = ?2)
 FROM fund_account fa LEFT JOIN payment_method_def pm ON pm.code = fa.method_code";
 
 fn get_one(c: &Connection, id: i64) -> Result<FundAccount, String> {
@@ -253,8 +257,10 @@ fn tail_of(s: &str) -> String {
 }
 
 fn referenced(c: &Connection, id: i64) -> Result<bool, String> {
+    // 粮款付款与费用付款（原卸货工费）都算「已发生付款」；付款即便已撤销，账户仍不可删或改关键账号信息
     c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM payment_record WHERE payer_account_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM payment_record WHERE payer_account_id = ?1)
+            OR EXISTS(SELECT 1 FROM fee_payment WHERE payer_account_id = ?1)",
         params![id],
         |r| r.get::<_, bool>(0),
     )

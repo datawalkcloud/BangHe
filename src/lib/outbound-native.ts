@@ -26,6 +26,22 @@ import type {
   OutboundPage,
   OutboundSaveInput,
   StockBalanceRow,
+  StockCountCreateInput,
+  StockCountDetail,
+  StockCountFilters,
+  StockCountPage,
+  StockCountReverseInput,
+  StockLossCreateInput,
+  StockLossDetail,
+  StockLossFilters,
+  StockLossPage,
+  StockLossReverseInput,
+  StockSnapshot,
+  StockTransferCreateInput,
+  StockTransferDetail,
+  StockTransferFilters,
+  StockTransferPage,
+  StockTransferReverseInput,
 } from "@/mock/types";
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -56,6 +72,15 @@ const ARGS_MAP: Record<string, string[]> = {
   outbound_list: ["input"],
   outbound_get: ["no"],
   stock_movements: ["input"],
+  stock_transfer_list: ["input"],
+  stock_transfer_detail: ["id"],
+  // Tauri 2 默认把 command 形参按 camelCase 收键（与 orders-native 的 partyType/partyId 同一先例）；
+  // 写 snake_case 会在桌面端报 missing required key warehouseId，浏览器 mock 反而看不出来
+  stock_snapshot: ["warehouseId", "varietyId"],
+  stock_count_list: ["input"],
+  stock_count_detail: ["id"],
+  stock_loss_list: ["input"],
+  stock_loss_detail: ["id"],
 };
 function a2args(cmd: string, a: unknown[]): Record<string, unknown> {
   const keys = ARGS_MAP[cmd] ?? [];
@@ -78,6 +103,22 @@ export type {
   OutboundPage,
   OutboundSaveInput,
   StockBalanceRow,
+  StockCountCreateInput,
+  StockCountDetail,
+  StockCountFilters,
+  StockCountPage,
+  StockCountReverseInput,
+  StockLossCreateInput,
+  StockLossDetail,
+  StockLossFilters,
+  StockLossPage,
+  StockLossReverseInput,
+  StockSnapshot,
+  StockTransferCreateInput,
+  StockTransferDetail,
+  StockTransferFilters,
+  StockTransferPage,
+  StockTransferReverseInput,
 };
 
 export const outboundApi = {
@@ -109,4 +150,28 @@ export const outboundApi = {
   // 名字叫错，桌面端这两查询会静默回到演示数据，而 tsc 与页面都不报错。
   stockBalance: route<StockBalanceRow[]>("stock_balance", () => mock.stockBalance()),
   stockMovements: route1<[f: MovementFilters], MovementPage>("stock_movements", (f) => mock.stockMovements(f)),
+
+  /* ------------------------------------------------------- 库存调拨（0061） */
+  /** 新建调拨：request_id 幂等，同号同内容取回原结果；超库存硬拦截 */
+  stockTransferCreate: routeSave<StockTransferDetail, StockTransferCreateInput>("stock_transfer_create", (i) => mock.stockTransferCreate(i)),
+  stockTransferList: route1<[f: StockTransferFilters], StockTransferPage>("stock_transfer_list", (f) => mock.stockTransferList(f)),
+  stockTransferGet: route1<[id: number], StockTransferDetail | null>("stock_transfer_detail", (id) => mock.stockTransferGet(id)),
+  /** 红冲：done→reversed 原子转换，可用量不足报缺口，禁止部分/重复红冲 */
+  stockTransferReverse: routeSave<StockTransferDetail, StockTransferReverseInput>("stock_transfer_reverse", (i) => mock.stockTransferReverse(i)),
+
+  /* -------------------------------------------------- 库存盘点与损耗（0062） */
+  /** 盘点/损耗弹窗取数：账面、待入账、库存版本与取数时间；加载失败禁止制单 */
+  stockSnapshot: route1<[warehouseId: number, varietyId: number], StockSnapshot>("stock_snapshot", (w, v) => mock.stockSnapshot(w, v)),
+  /** 确认盘点：revision 版本闸口 + request_id 幂等；只记差额，账平零流水 */
+  stockCountCreate: routeSave<StockCountDetail, StockCountCreateInput>("stock_count_create", (i) => mock.stockCountCreate(i)),
+  stockCountList: route1<[f: StockCountFilters], StockCountPage>("stock_count_list", (f) => mock.stockCountList(f)),
+  stockCountGet: route1<[id: number], StockCountDetail | null>("stock_count_detail", (id) => mock.stockCountGet(id)),
+  /** 盘点红冲：后续有效盘点先拦，盘盈冲回不足报缺口 */
+  stockCountReverse: routeSave<StockCountDetail, StockCountReverseInput>("stock_count_reverse", (i) => mock.stockCountReverse(i)),
+  /** 确认损耗：服务端重算差值并复核版本与可用量；全部损耗须 confirm_full */
+  stockLossCreate: routeSave<StockLossDetail, StockLossCreateInput>("stock_loss_create", (i) => mock.stockLossCreate(i)),
+  stockLossList: route1<[f: StockLossFilters], StockLossPage>("stock_loss_list", (f) => mock.stockLossList(f)),
+  stockLossGet: route1<[id: number], StockLossDetail | null>("stock_loss_detail", (id) => mock.stockLossGet(id)),
+  /** 损耗红冲：一条 in 回仓指回原行；后续有效盘点先拦 */
+  stockLossReverse: routeSave<StockLossDetail, StockLossReverseInput>("stock_loss_reverse", (i) => mock.stockLossReverse(i)),
 };

@@ -135,7 +135,7 @@ fn settle_ticket(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
     let no = create_order(
         conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: farmer,
             variety_id: Some(variety),
             vehicle_no: Some("豫A12345".into()),
@@ -175,7 +175,7 @@ fn settle_ticket(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
     let r = settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no,
             price_fen_per_ton: price,
             package_deduct_01kg: 0,
@@ -970,7 +970,7 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
     let no = create_order(
         conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: farmer,
             variety_id: Some(variety),
             vehicle_no: Some("豫A12345".into()),
@@ -1067,7 +1067,7 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
 #[test]fn check_partial_unset(){
  let(c,f,a,_,_,_)=setup_review("org");
  let no=prepare_order(&c,f,300_000,true,Some("unset"));
- let r=settle(&c,&actor(3,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:true,paid_amount_fen:Some(100000),payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("unset".into())}).expect("结算应成功").expect("单应存在");
+ let r=settle(&c,&actor(3,"cashier"),SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:true,paid_amount_fen:Some(100000),payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("unset".into())}).expect("结算应成功").expect("单应存在");
  let s=r.settlement;
  assert_eq!(s.payee_choice,"self","当场部分付款即锁定为本人");
  assert!(pay_org(&c,a,&[(&s.settle_no,100_000)],100_000,"bank","later").is_err(),"锁本人后不许再混付组织，实际：{:?}",pay_rows(&c,&s.settle_no));
@@ -1075,7 +1075,7 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
 #[test]fn check_weigher_org(){
   let(c,f,_,_,_,_)=setup_review("org");
   let no=prepare_order(&c,f,300_000,false,None);
-  let res=settle(&c,&actor(2,"weigher"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
+  let res=settle(&c,&actor(2,"weigher"),SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:Some("org".into())});
   assert!(res.is_err(),"磅员不得指定代发组织：{:?}",res.map(|r|r.map(|x|x.settlement.payee_choice)));
 }
 
@@ -1167,7 +1167,7 @@ fn prepare_order(conn: &Connection, farmer: i64, payable_fen: i64, pay_now: bool
 // —— 小工具：走结算但只关心「会不会报错 / 报什么」，不复用 settle_ticket 的 expect ——
 fn settle_ticket_checked(c:&Connection, farmer:i64, choice:Option<&str>)->String{
   let no=prepare_order(c,farmer,300_000,false,choice);
-  match settle(c,&actor(4,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:choice.map(str::to_string) }) {
+  match settle(c,&actor(4,"cashier"),SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:"cash".into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:choice.map(str::to_string) }) {
     Ok(Some(r))=>r.settlement.settle_no,
     Ok(None)=>"__none__".into(),
     Err(e)=>e,
@@ -1175,7 +1175,7 @@ fn settle_ticket_checked(c:&Connection, farmer:i64, choice:Option<&str>)->String
 }
 fn settle_via_method(c:&Connection, farmer:i64, method:&str)->Option<String>{
   let no=prepare_order(c,farmer,300_000,false,None);
-  match settle(c,&actor(4,"cashier"),SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:method.into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:None }) {
+  match settle(c,&actor(4,"cashier"),SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,order_no:no,price_fen_per_ton:30000,package_deduct_01kg:0,moisture_deduct_01kg:0,impurity_deduct_01kg:0,other_deduct_01kg:0,deduction_fee_fen:0,pay_now:false,paid_amount_fen:None,payment_method:method.into(),settler_id:None,price_list_id:None,price_override_reason:None,party_signed:Some(true),grade:None,payee_choice:None }) {
     Ok(_) => None,
     Err(e) => Some(e),
   }

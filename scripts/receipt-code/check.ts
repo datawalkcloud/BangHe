@@ -705,7 +705,7 @@ const acqExpect = [
   "日期", "检质证号", "品名", "车号", "卖方名称", "卖方电话", "身份证号", "银行名称", "银行卡号",
   "容重(g/L)", "水分(%)", "杂质(%)", "霉变(%)", "不完善粒(%)",
   "现场扣量", "水扣量", "杂质扣量",
-  "毛重", "皮重", "净重", "总扣量", "计价净重", "公斤价", "市斤价", "金额", "卸车费",
+  "毛重", "皮重", "净重", "总扣量", "计价净重", "公斤价", "市斤价", "金额", "合计扣款",
   "实付大写", "实付", "毛检日期", "皮检日期", "入库仓号", "地址及电话", "备注",
 ];
 ok(
@@ -722,6 +722,33 @@ ok(
   "O7 档案四格取值全部走 ctx.party（带上有值、摘掉全「—」）",
   acqWithParty.every((v) => v !== "—" && v !== "undefined") && acqNoParty.every((v) => v === "—"),
   { withParty: acqWithParty, noParty: acqNoParty },
+);
+// U18 卸货扣款拆分：默认票面只印合计（未启用卸货的站点不多印空行），新增的 unload_deduction /
+// other_deduction 两个字段按「农户实际扣款」拆分：粮站承担时卸货扣款为 0、合计只剩其他扣款；
+// 历史单无拆分值（unload_deduction_fen 为空）时按原合计展示，不推断曾收过多少卸货费。
+const dedCtx = (deduction: number, unload?: number) => ({
+  ...ctx,
+  order: { ...ctx.order!, deduction_fee_fen: deduction, unload_deduction_fen: unload },
+});
+const dedOf = (c: typeof ctx, k: string) => String(SCENARIOS.weigh_order.resolveField(k, c));
+const farmerDed = dedCtx(27000, 24000);
+const stationDed = dedCtx(3000, 0);
+const legacyDed = dedCtx(27000, undefined);
+const dedTriple = (c: typeof ctx) => ["deduction_fee", "unload_deduction", "other_deduction"].map((k) => dedOf(c, k));
+ok(
+  "O7b 农户票扣款拆分：卸货 240、其他 30、合计 270；粮站承担时卸货 0；历史单保留原合计",
+  dedTriple(farmerDed).join("|") === "270.00|240.00|30.00" &&
+    dedTriple(stationDed).join("|") === "30.00|0.00|30.00" &&
+    dedTriple(legacyDed).join("|") === "270.00|0.00|270.00",
+  { farmer: dedTriple(farmerDed), station: dedTriple(stationDed), legacy: dedTriple(legacyDed) },
+);
+// 默认磅单票面（三种纸）不内置卸货扣款/其他扣款字段：关开关的站点共用同一模板，不出现空卸货费行
+ok(
+  "O7c 默认磅单票面不内置卸货扣款行",
+  (["A4", "dot241", "thermal80"] as const).every((p) => {
+    const text = JSON.stringify(defaultTemplate("weigh_order", p).sections);
+    return !text.includes("unload_deduction") && !text.includes("other_deduction");
+  }),
 );
 // 编辑器「载入预设」下拉的候选（不传纸型 = 全给）：收购磅单四份、出库磅单三份，其余只有出厂默认。
 // 这里只钉总数：**同一张纸上不许出现两份同形预设**由 S6 管；跨纸并列时预设名可以重复——
@@ -752,6 +779,15 @@ ok(
 // 与 O 段同一条道理，但这份的格子是「表头格 ｜ 值格」左右两格：几何一错，整张纸的格线就歪，
 // 而值格的标签不在自己格子里，降级成行时最容易整列丢掉名字。
 const shipA4 = outboundWeighTicketTemplate("A4");
+const salesCtx = SCENARIOS.outbound_voucher.sampleContext();
+ok("销售单可指定与客户不同的收货方", SCENARIOS.outbound_voucher.resolveField("receiver", {
+  ...salesCtx, outbound: { ...salesCtx.outbound!, party_name: "客户甲", counterparty_label: "收货方乙" },
+}) === "收货方乙");
+const recordCtx = { ...salesCtx, outbound: { ...salesCtx.outbound!, kind: "record" as const } };
+ok("销售单打印抬头", receiptLines(shipA4, salesCtx).some(l => l.kind === "text" && l.text === "销售单"));
+ok("登记出库不打印成销售单", receiptLines(shipA4, recordCtx).some(l => l.kind === "text" && l.text === "登记出库单"));
+ok("旧版默认抬头随销售类型更新", receiptLines({ ...shipA4, title: "出库磅单" }, salesCtx).some(l => l.kind === "text" && l.text === "销售单"));
+ok("保留自定义抬头", receiptLines({ ...shipA4, title: "交货凭证" }, salesCtx).some(l => l.kind === "text" && l.text === "交货凭证"));
 const ship241 = outboundWeighTicketTemplate("dot241");
 const shipShape = (sections: ReceiptSection[]) => JSON.stringify(sections.map(({ id: _id, ...rest }) => rest));
 ok(

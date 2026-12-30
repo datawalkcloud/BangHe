@@ -96,7 +96,7 @@ fn new_order(conn: &Connection, party: i64, no_hint: &str) -> String {
     create_order(
         conn,
         &actor(2, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: party,
             variety_id: Some(1),
             vehicle_no: Some("豫A12345".into()),
@@ -516,7 +516,7 @@ fn queue_excludes_terminal_orders() {
     settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: settled.clone(),
             price_fen_per_ton: 240_000,
             package_deduct_01kg: 0,

@@ -131,6 +131,8 @@ export const mastersApi = {
     // Tauri v2 命令顶层入参按 camelCase 映射到 Rust 的 snake_case 参数（variety_id）；
     // 这里必须发 varietyId，写成 variety_id 后端取不到参数、invoke 直接失败 → 等级恒空。
     runningInTauri() ? call<VarietyGrade[]>("master_variety_grades", { varietyId }) : mock.varietyGrades(varietyId),
+  /** 全部品种的等级整表（磅单中心「等级」筛选在未选品种时列跨品种候选；含停用行，下拉按 is_active 过滤） */
+  varietyGradesAll: route<VarietyGrade[]>("master_variety_grades_all", () => mock.varietyGradesAll()),
   saveVarietyGrade: routeSave<VarietyGrade, VarietyGradeInput>("master_save_variety_grade", (i) =>
     mock.saveVarietyGrade(i),
   ),

@@ -62,6 +62,17 @@ export function ton(v01kg: number | null | undefined, withUnit = true): string {
   return `${group(t, 3)}${withUnit ? " t" : ""}`;
 }
 
+/**
+ * 0.1kg → 带精度的吨（库存调拨口径，0061）：常规 3 位小数，存在第 4 位有效数字时
+ * 显示 4 位——`ton()` 恒 3 位，0.0001 吨那一档会被它抹成 0.000，看流水就"看不出动过"。
+ * **判断能否调拨永远比 `_01kg` 整数**，不许拿本函数的返回值当依据。
+ */
+export function tonPrecise(v01kg: number | null | undefined, withUnit = true): string {
+  if (nil(v01kg)) return EMPTY;
+  const t = (v01kg as number) / 10000;
+  return `${group(t, (v01kg as number) % 10 === 0 ? 3 : 4)}${withUnit ? " t" : ""}`;
+}
+
 /** 仅取公斤数值，用于比较与输入回填 */
 export function toKg(v01kg: number): number {
   return v01kg / 10;

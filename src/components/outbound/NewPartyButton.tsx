@@ -21,12 +21,14 @@ import type { Party } from "@/mock/types";
 export function NewPartyButton({
   parties,
   onPicked,
+  subject,
   disabled,
 }: {
   /** 现有档案：弹窗里要拿它挡「证号已被别人占着」，也要靠它把刷到的熟客直接选上 */
   parties: Party[];
   /** 建完的新档案，或刷证命中的老档案——两条路都落到"选为本单领出方" */
   onPicked: (p: Party) => void;
+  subject: string;
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -37,7 +39,7 @@ export function NewPartyButton({
         variant="ghost"
         className="shrink-0 text-[11px] text-muted-foreground"
         disabled={disabled}
-        title="就地新建领出方档案：证件放在读卡器上刷一下自动带出姓名与证号，也可以手工录入；建完直接选为本单领出方"
+        title={`新建${subject}档案，支持刷身份证或手工录入，建档后自动选用`}
         onClick={() => setOpen(true)}
       >
         <UserPlusIcon />
@@ -48,7 +50,7 @@ export function NewPartyButton({
         onOpenChange={setOpen}
         card={null}
         scan
-        subject="领出方"
+        subject={subject}
         types={ALL_PARTY_TYPES}
         parties={parties}
         onEnrolled={onPicked}

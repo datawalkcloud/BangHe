@@ -179,6 +179,8 @@ export function DataTable<T extends RowData>({
   selected,
   onSelectedChange,
   isRowSelectable,
+  hidePager = false,
+  selectAllLabel = "全选筛选结果",
 }: {
   columns: Column<T>[]
   rows: T[]
@@ -196,6 +198,10 @@ export function DataTable<T extends RowData>({
   onSelectedChange?: (next: Set<string>) => void
   /** 可选：逐行决定可不可勾（不可勾的行复选框置灰，表头全选也会跳过它们） */
   isRowSelectable?: (row: T) => boolean
+  /** 服务端分页时隐藏内置分页条（调用方自管页码），表内只展示传入的这一页 */
+  hidePager?: boolean
+  /** 表头全选复选框的无障碍名称；服务端分页时改「全选本页」 */
+  selectAllLabel?: string
 }) {
   const selectable = selected != null && onSelectedChange != null
 
@@ -249,7 +255,7 @@ export function DataTable<T extends RowData>({
         enableSorting: false,
         header: ({ table }) => (
           <Checkbox
-            aria-label="全选筛选结果"
+            aria-label={selectAllLabel}
             checked={table.getIsAllRowsSelected()}
             onCheckedChange={(v) => table.toggleAllRowsSelected(v === true)}
           />
@@ -526,7 +532,8 @@ export function DataTable<T extends RowData>({
         </Table>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+      {!hidePager && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
         <div className="flex items-center gap-2">
           <span className="tnum">共 {total} 条</span>
           <Select
@@ -595,7 +602,8 @@ export function DataTable<T extends RowData>({
             </PaginationItem>
           </PaginationContent>
         </Pagination>
-      </div>
+        </div>
+      )}
     </div>
   )
 }

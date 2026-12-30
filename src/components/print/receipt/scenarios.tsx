@@ -11,7 +11,6 @@
 import type { ReactNode } from "react";
 import {
   ORDER_STATUS,
-  OUTBOUND_KIND,
   OUTBOUND_STATUS,
   PARTY_TYPE,
   PAYMENT_METHOD,
@@ -544,7 +543,9 @@ const WEIGH_FIELDS: FieldDef[] = [
   mk("price_per_kg", "单价(元/公斤)", "金额", "money"),
   mk("price_per_jin", "市斤价(元/斤)", "金额", "money"),
   mk("goods_amount", "粮款", "金额", "money"),
-  mk("deduction_fee", "扣款", "金额", "money"),
+  mk("deduction_fee", "合计扣款", "金额", "money"),
+  mk("unload_deduction", "卸货扣款（农户代扣）", "金额", "money"),
+  mk("other_deduction", "其他扣款", "金额", "money"),
   mk("advance_fee", "预付款", "金额", "money"),
   mk("payable_amount", "应付", "金额", "money"),
   mk("paid_amount", "已付", "金额", "money"),
@@ -868,6 +869,8 @@ const WEIGH_SPEC: ScenarioSpec = {
       case "price_per_jin": return pricePerJin(o.price_fen_per_ton);
       case "goods_amount": return settledOrPreview(o, qc, money(o.goods_amount_fen, false), (p) => money(p.goods_amount_fen, false));
       case "deduction_fee": return money(o.deduction_fee_fen, false);
+      case "unload_deduction": return money(o.fee_deduction_fen ?? 0, false);
+      case "other_deduction": return money(o.deduction_fee_fen - (o.fee_deduction_fen ?? 0), false);
       case "advance_fee": return money(o.advance_fee_fen, false);
       case "payable_amount": return settledOrPreview(o, qc, money(o.payable_amount_fen, false), (p) => money(p.payable_amount_fen, false));
       case "paid_amount": return money(o.paid_amount_fen, false);
@@ -1060,7 +1063,7 @@ const OUTBOUND_SPEC: ScenarioSpec = {
    * 模板编辑器的标签排里（`TemplateEditor` 的 `SCENARIO_LIST` 点名摘掉）。注册表与 `doc_type`
    * 值域都留着：老纸的**历史留痕**要能按票种读回当时那套版式，删了它等于把旧单据的来路抹掉。
    */
-  entry: "已并入「出库磅单」：不出票，编辑器里也没有这一页",
+  entry: "已并入「销售单」：不出票，编辑器里也没有这一页",
   fields: OUTBOUND_FIELDS,
   groups: ["基本信息", "重量", "金额", "署名"],
   sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, outbound: SAMPLE_OUTBOUND }),
@@ -1070,7 +1073,8 @@ const OUTBOUND_SPEC: ScenarioSpec = {
     switch (key) {
       case "order_no": return o.order_no;
       case "business_date": return o.business_date;
-      case "kind_label": return OUTBOUND_KIND[o.kind].label;
+      // 已退役的码单按旧版票面留档。
+      case "kind_label": return o.kind === "sale" ? "销售出库" : "登记出库";
       case "status_label": return OUTBOUND_STATUS[o.status].label;
       case "party_name": return o.party_name ?? "—";
       case "counterparty_label": return o.counterparty_label ?? "—";
@@ -1125,8 +1129,8 @@ function voucherWeighTime(o: OutboundDetail, type: "gross" | "tare"): string {
 
 const VOUCHER_SPEC: ScenarioSpec = {
   id: "outbound_voucher",
-  label: "出库磅单",
-  entry: "出库单详情 / 出库板的打印按钮、工作台 F9（出库只打这一张）",
+  label: "销售单",
+  entry: "销售单详情或工作台 F9，登记出库单共用此版式",
   fields: VOUCHER_FIELDS,
   groups: ["基本信息", "重量", "金额", "车辆", "箱封", "备注"],
   sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, outbound: SAMPLE_VOUCHER_OUTBOUND }),
@@ -1141,7 +1145,7 @@ const VOUCHER_SPEC: ScenarioSpec = {
       // 出库单不化验水分、不记合同/司机电话/箱封/运费：这些栏留白给现场手填，不印「—」占位
       case "moisture_pct": return "";
       case "grade": return o.grade ?? "";
-      case "receiver": return o.party_name ?? o.counterparty_label ?? "";
+      case "receiver": return o.kind === "sale" ? o.counterparty_label || o.party_name || "" : o.party_name ?? o.counterparty_label ?? "";
       case "contract_no": return "";
       case "warehouse": return `${o.warehouse_name}${o.slot_label ? ` / ${o.slot_label}` : ""}`;
       case "gross_weight": return weight(o.gross_weight_01kg, false);

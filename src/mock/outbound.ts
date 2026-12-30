@@ -26,9 +26,29 @@ import type {
   MovementPage,
   StockBalanceRow,
   StockMovementRow,
+  StockTransferCreateInput,
+  StockTransferDetail,
+  StockTransferFilters,
+  StockTransferPage,
+  StockTransferReverseInput,
+  StockTransferRow,
+  StockCountCreateInput,
+  StockCountDetail,
+  StockCountFilters,
+  StockCountPage,
+  StockCountReverseInput,
+  StockCountRow,
+  StockLossCreateInput,
+  StockLossDetail,
+  StockLossFilters,
+  StockLossPage,
+  StockLossReverseInput,
+  StockLossRow,
+  StockSnapshot,
   WeighRecord,
   CapturePhoto,
 } from "./types";
+import type { StockLossCalcMode, StockLossType } from "@/lib/constants";
 import { amountFen } from "@/lib/calc";
 import type { Tone } from "@/lib/constants";
 import { parties, users, varieties, warehouses, TODAY, int, pick, gradesForVariety, DEMO_ALIGN } from "./masters";
@@ -136,6 +156,13 @@ function inMovements(): StockMovementRow[] {
     operator_name: "由磅单派生",
     reversal_of_id: null,
     remark: "入仓投影（去向已定，数量以结算重量为准）",
+    transfer_id: null,
+    transfer_no: null,
+    count_id: null,
+    count_no: null,
+    loss_id: null,
+    loss_no: null,
+    reversal_of_kind: null,
   }));
 }
 
@@ -169,6 +196,14 @@ function outLegRows(): StockMovementRow[] {
     operator_name: m.operator_name,
     reversal_of_id: m.reversal_of_id,
     remark: m.remark,
+    transfer_id: null,
+    transfer_no: null,
+    count_id: null,
+    count_no: null,
+    loss_id: null,
+    loss_no: null,
+    // 出库红冲的对称 in 行指回的原始行恒为 out（本模块 outLeg 只有这一种红冲关系）
+    reversal_of_kind: m.reversal_of_id != null ? "out" : null,
   }));
 }
 
@@ -208,10 +243,17 @@ function openingMoves(): StockMovementRow[] {
       operator_name: "由仓房档案派生",
       reversal_of_id: null,
       remark: "期初建账（仓房档案录入，不来自磅单/出库单）",
+      transfer_id: null,
+      transfer_no: null,
+      count_id: null,
+      count_no: null,
+      loss_id: null,
+      loss_no: null,
+      reversal_of_kind: null,
     }));
 }
 
-const allMoves = () => [...inMovements(), ...openingMoves(), ...outLegRows()];
+const allMoves = () => [...inMovements(), ...openingMoves(), ...outLegRows(), ...transferMoves(), ...countMoves(), ...lossMoves()];
 
 /* --------------------------------------------------------------------- 结存与流水 */
 
@@ -315,9 +357,1001 @@ export function stockMovements(f: MovementFilters = {}): MovementPage {
     .filter((m) => (f.date_from ? m.business_date >= f.date_from! : true))
     .filter((m) => (f.date_to ? m.business_date <= f.date_to! : true))
     .sort((a, b) => (a.operated_at < b.operated_at ? 1 : a.operated_at > b.operated_at ? -1 : b.id - a.id));
+  // 带符号净变动是**全筛选范围**口径，与真库 MovementPage.net_01kg 同式（复查 §6：首页求和冒充全部是错的）
+  const net_01kg = rows.reduce((s, m) => s + m.signed_01kg, 0);
+  const page = f.page ?? 1;
+  const size = f.page_size ?? 50;
+  return { rows: rows.slice((page - 1) * size, page * size), total: rows.length, net_01kg };
+}
+
+/* --------------------------------------------------------------------- 库存调拨（0061）
+ *
+ * 与 `stock_transfer.rs` 同语义：一张单调一个品种、两仓等量转移，确认即生效。
+ * 结存参与与真库同口径——调拨流水每次现算进 `allMoves()`，`stockBalance()` 与
+ * `available01kg()` 自动吃进去，浏览器里那本账与桌面端给出同一个数。
+ * 流水 id 取负号段（4M/5M 起）：派生行没有自己的库 id，避开磅单/期初/出库已占的号位。
+ */
+
+interface TransferRow extends StockTransferRow {
+  /** 幂等键（真库存库不外发，演示层自己留着做重试对账） */
+  request_id: string;
+  reverse_request_id: string | null;
+}
+
+let transferSeq = 1;
+const transfers: TransferRow[] = [];
+
+function nextTransferNo(businessDate: string): string {
+  const ym = businessDate.slice(0, 7).replace("-", "");
+  return `01${ym}${pad(transferSeq++, 6)}`;
+}
+
+/** 吨位话术：常规 3 位小数，存在第 4 位有效数字时显示 4 位（与 `stock_transfer.rs::ton_text` 同式）。 */
+function tonText(w: number): string {
+  return w % 10 === 0 ? (w / 10000).toFixed(3) : (w / 10000).toFixed(4);
+}
+
+/** 一张调拨单在库存账上的流水：确认两条，红冲再补两条反向行（派生，不落存储）。 */
+function transferMoves(): StockMovementRow[] {
+  const whName = (id: number | null) => warehouses.find((w) => w.id === id)?.name ?? null;
+  const vName = (id: number | null) => varieties.find((v) => v.id === id)?.name ?? null;
+  const rows: StockMovementRow[] = [];
+  for (const t of transfers) {
+    const base = {
+      party_id: null,
+      party_name: null,
+      variety_id: t.variety_id,
+      variety_name: vName(t.variety_id),
+      grade: null,
+      amount_fen: null,
+      business_date: t.business_date,
+      operated_at: t.operated_at,
+      operator_name: t.operator_name,
+      reversal_of_id: null,
+      transfer_id: t.id,
+      transfer_no: t.transfer_no,
+      count_id: null,
+      count_no: null,
+      loss_id: null,
+      loss_no: null,
+      reversal_of_kind: null,
+    };
+    rows.push({
+      ...base,
+      id: -(4_000_000 + t.id * 2),
+      kind: "out",
+      signed_01kg: -t.weight_01kg,
+      weight_01kg: t.weight_01kg,
+      order_id: null,
+      order_no: null,
+      outbound_id: null,
+      outbound_no: null,
+      warehouse_id: t.from_warehouse_id,
+      warehouse_name: whName(t.from_warehouse_id),
+      from_warehouse_id: t.from_warehouse_id,
+      from_warehouse_name: whName(t.from_warehouse_id),
+      to_warehouse_id: null,
+      to_warehouse_name: null,
+      remark: `库存调拨 ${t.transfer_no}：调出`,
+    });
+    rows.push({
+      ...base,
+      id: -(4_000_000 + t.id * 2 + 1),
+      kind: "in",
+      signed_01kg: t.weight_01kg,
+      weight_01kg: t.weight_01kg,
+      order_id: null,
+      order_no: null,
+      outbound_id: null,
+      outbound_no: null,
+      warehouse_id: t.to_warehouse_id,
+      warehouse_name: whName(t.to_warehouse_id),
+      from_warehouse_id: null,
+      from_warehouse_name: null,
+      to_warehouse_id: t.to_warehouse_id,
+      to_warehouse_name: whName(t.to_warehouse_id),
+      remark: `库存调拨 ${t.transfer_no}：调入`,
+    });
+    if (t.status !== "reversed") continue;
+    const revDate = t.reversed_at?.slice(0, 10) ?? t.business_date;
+    rows.push({
+      ...base,
+      id: -(5_000_000 + t.id * 2),
+      kind: "out",
+      signed_01kg: -t.weight_01kg,
+      weight_01kg: t.weight_01kg,
+      order_id: null,
+      order_no: null,
+      outbound_id: null,
+      outbound_no: null,
+      warehouse_id: t.to_warehouse_id,
+      warehouse_name: whName(t.to_warehouse_id),
+      from_warehouse_id: t.to_warehouse_id,
+      from_warehouse_name: whName(t.to_warehouse_id),
+      to_warehouse_id: null,
+      to_warehouse_name: null,
+      business_date: revDate,
+      operated_at: t.reversed_at ?? t.operated_at,
+      operator_name: t.reversed_by_name ?? t.operator_name,
+      reversal_of_id: -(4_000_000 + t.id * 2 + 1),
+      remark: `红冲调拨 ${t.transfer_no}：冲销调入`,
+      reversal_of_kind: "in",
+    });
+    rows.push({
+      ...base,
+      id: -(5_000_000 + t.id * 2 + 1),
+      kind: "in",
+      signed_01kg: t.weight_01kg,
+      weight_01kg: t.weight_01kg,
+      order_id: null,
+      order_no: null,
+      outbound_id: null,
+      outbound_no: null,
+      warehouse_id: t.from_warehouse_id,
+      warehouse_name: whName(t.from_warehouse_id),
+      from_warehouse_id: null,
+      from_warehouse_name: null,
+      to_warehouse_id: t.from_warehouse_id,
+      to_warehouse_name: whName(t.from_warehouse_id),
+      business_date: revDate,
+      operated_at: t.reversed_at ?? t.operated_at,
+      operator_name: t.reversed_by_name ?? t.operator_name,
+      reversal_of_id: -(4_000_000 + t.id * 2),
+      remark: `红冲调拨 ${t.transfer_no}：冲销调出`,
+      reversal_of_kind: "out",
+    });
+  }
+  return rows;
+}
+
+function transferSnapshot(t: TransferRow): StockTransferDetail {
+  return {
+    ...t,
+    movements: transferMoves().filter((m) => m.transfer_id === t.id).sort((a, b) => a.id - b.id),
+  };
+}
+
+function requireActiveWarehouse(id: number, side: string): string {
+  const wh = warehouses.find((w) => w.id === id);
+  if (!wh) throw new Error(`${side}仓房不存在，请重新选择`);
+  if (wh.is_active !== 1) throw new Error(`${side}仓房「${wh.name}」已停用，不能参与调拨`);
+  return wh.name;
+}
+
+/** 真实日历校验：2025-02-30 这类不存在的日期必须拒（与 `stock_transfer.rs` 的 chrono 解析同口径）。 */
+function isValidDate(s: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const dt = new Date(y, mo - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+}
+
+export function createStockTransfer(i: StockTransferCreateInput): StockTransferDetail {
+  const requestId = i.request_id.trim();
+  if (!requestId) throw new Error("请求标识缺失，请关闭弹窗重新打开后再试");
+  const businessDate = i.business_date.trim();
+  if (!isValidDate(businessDate)) throw new Error("调拨日期无效，格式应为 YYYY-MM-DD 且是真实存在的日期");
+  if (businessDate > dateKey(TODAY)) throw new Error(`调拨日期 ${businessDate} 晚于今天，不能往未来记账`);
+  if (i.from_warehouse_id === i.to_warehouse_id) throw new Error("调出仓房与调入仓房不能相同");
+  if (i.weight_01kg <= 0) throw new Error("调拨重量必须大于 0");
+  const fromName = requireActiveWarehouse(i.from_warehouse_id, "调出");
+  const toName = requireActiveWarehouse(i.to_warehouse_id, "调入");
+  const v = varieties.find((x) => x.id === i.variety_id);
+  if (!v) throw new Error("调拨品种不存在，请重新选择");
+  if (v.is_active !== 1) throw new Error(`品种「${v.name}」已停用，不能参与调拨`);
+
+  // 幂等：先按请求标识找已成功操作，与 `stock_transfer.rs::create` 同口径
+  const prior = transfers.find((t) => t.request_id === requestId);
+  if (prior) {
+    const same =
+      prior.business_date === businessDate &&
+      prior.from_warehouse_id === i.from_warehouse_id &&
+      prior.to_warehouse_id === i.to_warehouse_id &&
+      prior.variety_id === i.variety_id &&
+      prior.weight_01kg === i.weight_01kg &&
+      (prior.remark ?? "") === (i.remark?.trim() ?? "");
+    if (same) return transferSnapshot(prior);
+    throw new Error(
+      `请求标识已用于调拨单 ${prior.transfer_no}（${prior.from_warehouse_name} ${tonText(prior.weight_01kg)} 吨），不能用它提交另一张内容不同的单；请重新打开弹窗生成新请求`,
+    );
+  }
+
+  const available = available01kg(i.from_warehouse_id, i.variety_id);
+  if (available < i.weight_01kg) {
+    throw new Error(
+      `${fromName}${v.name}当前可用 ${tonText(Math.max(available, 0))} 吨，无法调出 ${tonText(i.weight_01kg)} 吨`,
+    );
+  }
+
+  const keeper = KEEPERS[0] ?? users[0];
+  const now = isoOf(new Date());
+  const row: TransferRow = {
+    id: transferSeq + 100000,
+    request_id: requestId,
+    transfer_no: nextTransferNo(businessDate),
+    business_date: businessDate,
+    from_warehouse_id: i.from_warehouse_id,
+    from_warehouse_name: fromName,
+    to_warehouse_id: i.to_warehouse_id,
+    to_warehouse_name: toName,
+    variety_id: i.variety_id,
+    variety_name: v.name,
+    weight_01kg: i.weight_01kg,
+    status: "done",
+    remark: i.remark?.trim() || null,
+    operator_id: keeper.id,
+    operator_name: keeper.display_name,
+    operated_at: now,
+    reverse_reason: null,
+    reversed_by: null,
+    reversed_by_name: null,
+    reversed_at: null,
+    reverse_request_id: null,
+  };
+  transfers.push(row);
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: now,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "stock.transfer.create",
+    entity: "stock_transfer",
+    entity_no: row.transfer_no,
+    reason: `从 ${fromName} 调出 ${v.name} ${tonText(i.weight_01kg)} 吨至 ${toName}（${businessDate}）`,
+    authorized_by: null,
+    result: "ok",
+  });
+  return transferSnapshot(row);
+}
+
+export function listStockTransfers(f: StockTransferFilters = {}): StockTransferPage {
+  const rows = transfers
+    .filter((t) => (f.warehouse_id ? t.from_warehouse_id === f.warehouse_id || t.to_warehouse_id === f.warehouse_id : true))
+    .filter((t) => (f.variety_id ? t.variety_id === f.variety_id : true))
+    .filter((t) => (f.date_from ? t.business_date >= f.date_from! : true))
+    .filter((t) => (f.date_to ? t.business_date <= f.date_to! : true))
+    .sort((a, b) => (a.operated_at < b.operated_at ? 1 : a.operated_at > b.operated_at ? -1 : b.id - a.id));
   const page = f.page ?? 1;
   const size = f.page_size ?? 50;
   return { rows: rows.slice((page - 1) * size, page * size), total: rows.length };
+}
+
+export function getStockTransfer(id: number): StockTransferDetail | null {
+  const t = transfers.find((x) => x.id === id);
+  return t ? transferSnapshot(t) : null;
+}
+
+export function reverseStockTransfer(i: StockTransferReverseInput): StockTransferDetail {
+  const requestId = i.request_id.trim();
+  if (!requestId) throw new Error("请求标识缺失，请关闭弹窗重新打开后再试");
+  const reason = i.reason.trim();
+  if (!reason) throw new Error("红冲原因必须填写，这张单为什么不算了，审计要看得懂");
+  const t = transfers.find((x) => x.id === i.transfer_id);
+  if (!t) throw new Error("调拨单不存在");
+
+  // 幂等先于状态闸门：同请求重试（单已 reversed）走这里取回结果，而不是被"已红冲"拦下。
+  // 跨单检索 reverse_request_id（与 `stock_transfer.rs::reverse` 的按标识回查同口径）：
+  // 原因一致才取回；换原因/别的单 → 拒。
+  const byReq = transfers.find((x) => x.reverse_request_id === requestId);
+  if (byReq) {
+    if (byReq.id !== t.id) {
+      throw new Error("请求标识已用于另一张调拨单的红冲，不能复用；请重新打开弹窗生成新请求");
+    }
+    if ((byReq.reverse_reason ?? "") !== reason) {
+      throw new Error("请求标识已用于本单红冲，但原因与已落账的不一致，不能复用；请重新打开弹窗生成新请求");
+    }
+    return transferSnapshot(byReq);
+  }
+  if (t.status === "reversed") throw new Error("本单已红冲，不能再次红冲");
+
+  const available = available01kg(t.to_warehouse_id, t.variety_id);
+  if (available < t.weight_01kg) {
+    const gap = t.weight_01kg - Math.max(available, 0);
+    throw new Error(
+      `${t.to_warehouse_name}${t.variety_name}当前可用 ${tonText(Math.max(available, 0))} 吨，无法红冲调出 ${tonText(t.weight_01kg)} 吨（缺口 ${tonText(gap)} 吨）`,
+    );
+  }
+
+  const keeper = KEEPERS[0] ?? users[0];
+  const now = isoOf(new Date());
+  Object.assign(t, {
+    status: "reversed" as const,
+    reverse_request_id: requestId,
+    reverse_reason: reason,
+    reversed_by: keeper.id,
+    reversed_by_name: keeper.display_name,
+    reversed_at: now,
+  });
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: now,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "stock.transfer.reverse",
+    entity: "stock_transfer",
+    entity_no: t.transfer_no,
+    reason: `红冲 ${t.transfer_no} ${t.variety_name}：从 ${t.to_warehouse_name} 冲回 ${tonText(t.weight_01kg)} 吨至 ${t.from_warehouse_name}；原因：${reason}`,
+    authorized_by: null,
+    result: "ok",
+  });
+  return transferSnapshot(t);
+}
+
+/* ------------------------------------------------------------------ 库存盘点与损耗（0062）
+ *
+ * 与 `stock_count.rs` / `stock_loss.rs` 同语义、同短句：
+ *  · 盘点只记差额（盘盈 in / 盘亏 out / 账平零条流水），确认日期恒为系统当天；
+ *  · 损耗一张单一条 out，`before_after` 的损耗量由「前重 − 后重」现算；
+ *  · 库存版本（revision）从 mock 自己的流水/待入账/单据状态派生，规则与真库指纹
+ *    一致：流水增改删、待入账变化、同格盘点/损耗单据都会掀动它，旧弹窗过不了闸。
+ * 派生流水 id 取负号段（6M/8M），避开磅单/期初/出库/调拨已占的号位。
+ */
+
+interface CountRow extends StockCountRow {
+  request_id: string;
+  reverse_request_id: string | null;
+  revision: string;
+}
+
+interface LossRow extends StockLossRow {
+  request_id: string;
+  reverse_request_id: string | null;
+  revision: string;
+}
+
+let countSeq = 1;
+const counts: CountRow[] = [];
+let lossSeq = 1;
+const losses: LossRow[] = [];
+
+/** 独立取号（与调拨同款号面：站码+年月+流水），盘点 PD、损耗 SH 各自计数。 */
+const nextCountNo = (d: string) => `01${d.slice(0, 7).replace("-", "")}${pad(3000 + countSeq++, 6)}`;
+const nextLossNo = (d: string) => `01${d.slice(0, 7).replace("-", "")}${pad(4000 + lossSeq++, 6)}`;
+
+const LOSS_TYPE_LABEL: Record<StockLossType, string> = {
+  drying: "烘干损耗",
+  sunning: "晾晒损耗",
+  screening: "筛选除杂",
+  natural: "自然损耗",
+  mold: "霉变报损",
+  transport: "运输损耗",
+  other: "其他损耗",
+};
+
+/** 与 `stock::inventory_revision` 同构的版本指纹（真库按库内聚合，这里按 mock 状态现算）。
+ *  rv2 起单据分量并入 MAX(reversed_at)：账平盘点红冲不动流水、不动制单时间，
+ *  少了这个分量，红冲前打开的旧盘点弹窗仍能按旧版本过账（复查 §6.3）。 */
+function mockRevision(wh: number, varId: number): string {
+  const cell = allMoves().filter((m) => m.warehouse_id === wh && m.variety_id === varId);
+  const sum = cell.reduce((s, m) => s + m.signed_01kg, 0);
+  const maxAt = cell.reduce((a, m) => (m.operated_at > a ? m.operated_at : a), "");
+  const pend = orders.filter(
+    (o) =>
+      o.warehouse_id === wh &&
+      o.variety_id === varId &&
+      o.reversed_order_id == null &&
+      o.net_weight_01kg != null &&
+      ["gross_weighed", "tare_weighed", "reweigh", "to_settle"].includes(o.status),
+  );
+  const pendSum = pend.reduce((s, o) => s + (o.net_weight_01kg ?? 0), 0);
+  const cs = counts.filter((c) => c.warehouse_id === wh && c.variety_id === varId);
+  const ls = losses.filter((l) => l.warehouse_id === wh && l.variety_id === varId);
+  const maxId = (rows: { id: number }[]) => rows.reduce((a, r) => Math.max(a, r.id), 0);
+  const maxStr = (xs: (string | null | undefined)[]) => xs.reduce<string>((a, x) => (x != null && x > a ? x : a), "");
+  // 第四分量用 |id| 之和（mock 派生行是负 id）：删除再补回也能掀动指纹，与真库 MAX(id) 同效
+  const idMix = cell.reduce((s, m) => s + Math.abs(m.id), 0);
+  return (
+    `rv2:${cell.length}:${sum}:${idMix}:${maxAt}` +
+    `|p:${pend.length}:${pendSum}:${maxId(pend)}` +
+    `|c:${cs.length}:${maxId(cs)}:${maxStr(cs.map((c) => c.operated_at))}:${maxStr(cs.map((c) => c.reversed_at))}` +
+    `|l:${ls.length}:${maxId(ls)}:${maxStr(ls.map((l) => l.operated_at))}:${maxStr(ls.map((l) => l.reversed_at))}`
+  );
+}
+
+export function stockSnapshot(warehouseId: number, varietyId: number): StockSnapshot {
+  return {
+    warehouse_id: warehouseId,
+    variety_id: varietyId,
+    balance_01kg: available01kg(warehouseId, varietyId),
+    pending_in_01kg: pendingInByCell().get(`${warehouseId}|${varietyId}`) ?? 0,
+    revision: mockRevision(warehouseId, varietyId),
+    fetched_at: isoOf(new Date()),
+  };
+}
+
+/** 盘点派生流水：有差额一条原行，红冲再补一条反向行。 */
+function countMoves(): StockMovementRow[] {
+  const whName = (id: number) => warehouses.find((w) => w.id === id)?.name ?? null;
+  const rows: StockMovementRow[] = [];
+  for (const c of counts) {
+    if (c.diff_01kg === 0) continue;
+    const base = {
+      order_id: null,
+      order_no: null,
+      outbound_id: null,
+      outbound_no: null,
+      party_id: null,
+      party_name: null,
+      variety_id: c.variety_id,
+      variety_name: c.variety_name,
+      grade: null,
+      amount_fen: null,
+      warehouse_id: c.warehouse_id,
+      warehouse_name: whName(c.warehouse_id),
+      from_warehouse_id: null as number | null,
+      from_warehouse_name: null as string | null,
+      to_warehouse_id: null as number | null,
+      to_warehouse_name: null as string | null,
+      transfer_id: null,
+      transfer_no: null,
+      count_id: c.id,
+      count_no: c.count_no,
+      loss_id: null,
+      loss_no: null,
+      reversal_of_kind: null,
+    };
+    if (c.diff_01kg > 0) {
+      rows.push({
+        ...base,
+        id: -(6_000_000 + c.id),
+        kind: "in",
+        signed_01kg: c.diff_01kg,
+        weight_01kg: c.diff_01kg,
+        to_warehouse_id: c.warehouse_id,
+        to_warehouse_name: whName(c.warehouse_id),
+        business_date: c.business_date,
+        operated_at: c.operated_at,
+        operator_name: c.operator_name,
+        reversal_of_id: null,
+        remark: `库存盘点 ${c.count_no}：盘盈`,
+      });
+    } else {
+      rows.push({
+        ...base,
+        id: -(6_000_000 + c.id),
+        kind: "out",
+        signed_01kg: c.diff_01kg,
+        weight_01kg: -c.diff_01kg,
+        from_warehouse_id: c.warehouse_id,
+        from_warehouse_name: whName(c.warehouse_id),
+        business_date: c.business_date,
+        operated_at: c.operated_at,
+        operator_name: c.operator_name,
+        reversal_of_id: null,
+        remark: `库存盘点 ${c.count_no}：盘亏`,
+      });
+    }
+    if (c.status !== "reversed") continue;
+    const revDate = c.reversed_at?.slice(0, 10) ?? c.business_date;
+    if (c.diff_01kg > 0) {
+      rows.push({
+        ...base,
+        id: -(6_500_000 + c.id),
+        kind: "out",
+        signed_01kg: -c.diff_01kg,
+        weight_01kg: c.diff_01kg,
+        from_warehouse_id: c.warehouse_id,
+        from_warehouse_name: whName(c.warehouse_id),
+        business_date: revDate,
+        operated_at: c.reversed_at ?? c.operated_at,
+        operator_name: c.reversed_by_name ?? c.operator_name,
+        reversal_of_id: -(6_000_000 + c.id),
+        remark: `红冲盘点 ${c.count_no}：冲销盘盈`,
+        reversal_of_kind: "in",
+      });
+    } else {
+      rows.push({
+        ...base,
+        id: -(6_500_000 + c.id),
+        kind: "in",
+        signed_01kg: -c.diff_01kg,
+        weight_01kg: -c.diff_01kg,
+        to_warehouse_id: c.warehouse_id,
+        to_warehouse_name: whName(c.warehouse_id),
+        business_date: revDate,
+        operated_at: c.reversed_at ?? c.operated_at,
+        operator_name: c.reversed_by_name ?? c.operator_name,
+        reversal_of_id: -(6_000_000 + c.id),
+        remark: `红冲盘点 ${c.count_no}：冲销盘亏`,
+        reversal_of_kind: "out",
+      });
+    }
+  }
+  return rows;
+}
+
+/** 损耗派生流水：确认一条 out，红冲一条 in。 */
+function lossMoves(): StockMovementRow[] {
+  const whName = (id: number) => warehouses.find((w) => w.id === id)?.name ?? null;
+  const rows: StockMovementRow[] = [];
+  for (const l of losses) {
+    const base = {
+      order_id: null,
+      order_no: null,
+      outbound_id: null,
+      outbound_no: null,
+      party_id: null,
+      party_name: null,
+      variety_id: l.variety_id,
+      variety_name: l.variety_name,
+      grade: null,
+      amount_fen: null,
+      warehouse_id: l.warehouse_id,
+      warehouse_name: whName(l.warehouse_id),
+      from_warehouse_id: null as number | null,
+      from_warehouse_name: null as string | null,
+      to_warehouse_id: null as number | null,
+      to_warehouse_name: null as string | null,
+      transfer_id: null,
+      transfer_no: null,
+      count_id: null,
+      count_no: null,
+      loss_id: l.id,
+      loss_no: l.loss_no,
+      reversal_of_kind: null,
+    };
+    rows.push({
+      ...base,
+      id: -(8_000_000 + l.id),
+      kind: "out",
+      signed_01kg: -l.loss_01kg,
+      weight_01kg: l.loss_01kg,
+      from_warehouse_id: l.warehouse_id,
+      from_warehouse_name: whName(l.warehouse_id),
+      business_date: l.business_date,
+      operated_at: l.operated_at,
+      operator_name: l.operator_name,
+      reversal_of_id: null,
+      remark: `库存损耗 ${l.loss_no}：${LOSS_TYPE_LABEL[l.loss_type]}`,
+    });
+    if (l.status !== "reversed") continue;
+    rows.push({
+      ...base,
+      id: -(8_500_000 + l.id),
+      kind: "in",
+      signed_01kg: l.loss_01kg,
+      weight_01kg: l.loss_01kg,
+      to_warehouse_id: l.warehouse_id,
+      to_warehouse_name: whName(l.warehouse_id),
+      business_date: l.reversed_at?.slice(0, 10) ?? l.business_date,
+      operated_at: l.reversed_at ?? l.operated_at,
+      operator_name: l.reversed_by_name ?? l.operator_name,
+      reversal_of_id: -(8_000_000 + l.id),
+      remark: `红冲损耗 ${l.loss_no}：损耗回仓`,
+      reversal_of_kind: "out",
+    });
+  }
+  return rows;
+}
+
+function countSnapshot(c: CountRow): StockCountDetail {
+  return { ...c, movements: countMoves().filter((m) => m.count_id === c.id).sort((a, b) => a.id - b.id) };
+}
+
+function lossSnapshot(l: LossRow): StockLossDetail {
+  return { ...l, movements: lossMoves().filter((m) => m.loss_id === l.id).sort((a, b) => a.id - b.id) };
+}
+
+function requireCountableWarehouse(id: number): string {
+  const wh = warehouses.find((w) => w.id === id);
+  if (!wh) throw new Error("仓房不存在，请重新选择");
+  if (wh.is_active !== 1) throw new Error(`仓房「${wh.name}」已停用，不能盘点；如需处理其历史库存请先让站长核查`);
+  return wh.name;
+}
+
+function requireCountableVariety(id: number): string {
+  const v = varieties.find((x) => x.id === id);
+  if (!v) throw new Error("品种不存在，请重新选择");
+  if (v.is_active !== 1) throw new Error(`品种「${v.name}」已停用，不能盘点`);
+  return v.name;
+}
+
+export function createStockCount(i: StockCountCreateInput): StockCountDetail {
+  const requestId = i.request_id.trim();
+  if (!requestId) throw new Error("请求标识缺失，请关闭弹窗重新打开后再试");
+  if (i.counted_01kg < 0) throw new Error("实盘重量不能为负数；这一仓这个品种什么都没盘到就填 0");
+  const whName = requireCountableWarehouse(i.warehouse_id);
+  const varName = requireCountableVariety(i.variety_id);
+
+  const prior = counts.find((c) => c.request_id === requestId);
+  if (prior) {
+    const same =
+      prior.warehouse_id === i.warehouse_id &&
+      prior.variety_id === i.variety_id &&
+      prior.counted_01kg === i.counted_01kg &&
+      prior.pending_excluded === (i.pending_excluded ? 1 : 0) &&
+      (prior.diff_reason ?? "") === (i.diff_reason?.trim() ?? "") &&
+      (prior.remark ?? "") === (i.remark?.trim() ?? "");
+    if (same) return countSnapshot(prior);
+    throw new Error(
+      `请求标识已用于盘点单 ${prior.count_no}（${prior.warehouse_name} ${prior.variety_name} 实盘 ${tonText(prior.counted_01kg)} 吨），不能用它提交另一张内容不同的单；请重新打开弹窗生成新请求`,
+    );
+  }
+
+  const snap = stockSnapshot(i.warehouse_id, i.variety_id);
+  if (!i.revision) throw new Error("缺少库存版本，弹窗取数可能失败；请关闭后重新打开");
+  if (i.revision !== snap.revision) {
+    throw new Error(`库存自取数后已变化，当前账面 ${tonText(snap.balance_01kg)} 吨，不能沿用旧实盘数过账；请重新核对库存并重新填写实盘重量`);
+  }
+  const book = snap.balance_01kg;
+  const pending = snap.pending_in_01kg;
+  if (pending > 0 && !i.pending_excluded) {
+    throw new Error(
+      `该仓该品种还有 ${tonText(pending)} 吨待入账：实盘重量请排除这部分，或勾选「实盘已排除待入账粮食」再确认；无法分开称量时先完成入账再盘点`,
+    );
+  }
+  const diff = i.counted_01kg - book;
+  const reason = i.diff_reason?.trim() || null;
+  if (diff !== 0 && !reason) {
+    throw new Error(diff > 0 ? "盘盈必须填写差异原因：多出来的粮从哪来的，审计要看得懂" : "盘亏必须填写差异原因：少掉的粮去哪了，审计要看得懂");
+  }
+  // 演示登录是站长（`station_master`），负账面只需核查说明；权限口径与真库同短句
+  if (book < 0 && !reason) {
+    throw new Error(`账面为负时必须填写核查说明：这格负数是怎么核实出来的`);
+  }
+
+  const biz = dateKey(TODAY); // 盘点日期恒为系统当天（§6.1）
+  const now = isoOf(new Date());
+  const keeper = KEEPERS[0] ?? users[0];
+  const row: CountRow = {
+    id: 100000 + countSeq,
+    request_id: requestId,
+    reverse_request_id: null,
+    revision: snap.revision,
+    count_no: nextCountNo(biz),
+    business_date: biz,
+    warehouse_id: i.warehouse_id,
+    warehouse_name: whName,
+    variety_id: i.variety_id,
+    variety_name: varName,
+    book_01kg: book,
+    pending_in_01kg: pending,
+    pending_excluded: i.pending_excluded ? 1 : 0,
+    counted_01kg: i.counted_01kg,
+    diff_01kg: diff,
+    diff_reason: reason,
+    status: "done",
+    remark: i.remark?.trim() || null,
+    operator_id: keeper.id,
+    operator_name: keeper.display_name,
+    operated_at: now,
+    reverse_reason: null,
+    reversed_by: null,
+    reversed_by_name: null,
+    reversed_at: null,
+  };
+  counts.push(row);
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: now,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "stock.count.create",
+    entity: "stock_count",
+    entity_no: row.count_no,
+    reason:
+      `盘点 ${whName} ${varName}：账面 ${tonText(book)} 吨，实盘 ${tonText(i.counted_01kg)} 吨，` +
+      (diff > 0 ? `盘盈 ${tonText(diff)} 吨` : diff < 0 ? `盘亏 ${tonText(-diff)} 吨` : "账实相符") +
+      `（${biz}）`,
+    authorized_by: null,
+    result: "ok",
+  });
+  return countSnapshot(row);
+}
+
+export function listStockCounts(f: StockCountFilters = {}): StockCountPage {
+  const rows = counts
+    .filter((c) => (f.warehouse_id ? c.warehouse_id === f.warehouse_id : true))
+    .filter((c) => (f.variety_id ? c.variety_id === f.variety_id : true))
+    .filter((c) => (f.date_from ? c.business_date >= f.date_from! : true))
+    .filter((c) => (f.date_to ? c.business_date <= f.date_to! : true))
+    .filter((c) => {
+      const r = f.result;
+      if (!r || r === "all") return true;
+      if (r === "gain") return c.diff_01kg > 0;
+      if (r === "loss") return c.diff_01kg < 0;
+      return c.diff_01kg === 0;
+    })
+    .filter((c) => (f.status && f.status !== "all" ? c.status === f.status : true))
+    .filter((c) => (f.diff_abs_01kg != null ? Math.abs(c.diff_01kg) === f.diff_abs_01kg : true))
+    .sort((a, b) => (a.operated_at < b.operated_at ? 1 : a.operated_at > b.operated_at ? -1 : b.id - a.id));
+  const active = rows.filter((c) => c.status === "done");
+  const page = f.page ?? 1;
+  const size = f.page_size ?? 50;
+  return {
+    rows: rows.slice((page - 1) * size, page * size),
+    total: rows.length,
+    gain_01kg: active.reduce((s, c) => s + Math.max(c.diff_01kg, 0), 0),
+    loss_01kg: active.reduce((s, c) => s + Math.max(-c.diff_01kg, 0), 0),
+  };
+}
+
+export function getStockCount(id: number): StockCountDetail | null {
+  const c = counts.find((x) => x.id === id);
+  return c ? countSnapshot(c) : null;
+}
+
+export function reverseStockCount(i: StockCountReverseInput): StockCountDetail {
+  const requestId = i.request_id.trim();
+  if (!requestId) throw new Error("请求标识缺失，请关闭弹窗重新打开后再试");
+  const reason = i.reason.trim();
+  if (!reason) throw new Error("红冲原因必须填写，这张盘点为什么不算了，审计要看得懂");
+  const c = counts.find((x) => x.id === i.count_id);
+  if (!c) throw new Error("盘点单不存在");
+  // 幂等先于状态闸门：同请求重试（单已 reversed）取回原结果；同标识换原因或挪给他单要拒。
+  // 顺序与 `stock_count.rs::reverse` 一致（复查 §6：先按 reverse_request_id 找回，再拦已红冲）
+  const byReq = counts.find((x) => x.reverse_request_id === requestId);
+  if (byReq) {
+    if (byReq.id !== c.id) {
+      throw new Error("请求标识已用于另一张盘点单的红冲，不能复用；请重新打开弹窗生成新请求");
+    }
+    if ((byReq.reverse_reason ?? "") !== reason) {
+      throw new Error("请求标识已用于本单红冲，但原因与已落账的不一致，不能复用；请重新打开弹窗生成新请求");
+    }
+    return countSnapshot(byReq);
+  }
+  if (c.status === "reversed") throw new Error("本单已红冲，不能再次红冲");
+  const later = counts
+    .filter((x) => x.id !== c.id && x.warehouse_id === c.warehouse_id && x.variety_id === c.variety_id && x.status === "done" && (x.operated_at > c.operated_at || (x.operated_at === c.operated_at && x.id > c.id)))
+    .sort((a, b) => (a.operated_at < b.operated_at ? 1 : -1))[0];
+  if (later) {
+    throw new Error(`${c.warehouse_name} ${c.variety_name}后面已有更新的盘点单 ${later.count_no}：先红冲最近的那张，不能拆掉它的基准`);
+  }
+  if (c.diff_01kg > 0) {
+    const available = available01kg(c.warehouse_id, c.variety_id);
+    if (available < c.diff_01kg) {
+      const gap = c.diff_01kg - Math.max(available, 0);
+      throw new Error(
+        `${c.warehouse_name}${c.variety_name}当前可用 ${tonText(Math.max(available, 0))} 吨，无法冲回盘盈 ${tonText(c.diff_01kg)} 吨（缺口 ${tonText(gap)} 吨）`,
+      );
+    }
+  }
+  const keeper = KEEPERS[0] ?? users[0];
+  const now = isoOf(new Date());
+  Object.assign(c, {
+    status: "reversed" as const,
+    reverse_request_id: requestId,
+    reverse_reason: reason,
+    reversed_by: keeper.id,
+    reversed_by_name: keeper.display_name,
+    reversed_at: now,
+  });
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: now,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "stock.count.reverse",
+    entity: "stock_count",
+    entity_no: c.count_no,
+    reason: `红冲盘点 ${c.count_no}：${c.warehouse_name} ${c.variety_name}（账面 ${tonText(c.book_01kg)} 吨，实盘 ${tonText(c.counted_01kg)} 吨）；原因：${reason}`,
+    authorized_by: null,
+    result: "ok",
+  });
+  return countSnapshot(c);
+}
+
+/* --------------------------------------------------------------------- 损耗单（0062） */
+
+function requireLossWarehouse(id: number): string {
+  const wh = warehouses.find((w) => w.id === id);
+  if (!wh) throw new Error("仓房不存在，请重新选择");
+  if (wh.is_active !== 1) throw new Error(`仓房「${wh.name}」已停用，不能登记损耗`);
+  return wh.name;
+}
+
+function requireLossVariety(id: number): string {
+  const v = varieties.find((x) => x.id === id);
+  if (!v) throw new Error("品种不存在，请重新选择");
+  if (v.is_active !== 1) throw new Error(`品种「${v.name}」已停用，不能登记损耗`);
+  return v.name;
+}
+
+const isLossType = (t: string): t is StockLossType => t in LOSS_TYPE_LABEL;
+const isLossMode = (m: string): m is StockLossCalcMode => m === "before_after" || m === "direct";
+
+export function createStockLoss(i: StockLossCreateInput): StockLossDetail {
+  const requestId = i.request_id.trim();
+  if (!requestId) throw new Error("请求标识缺失，请关闭弹窗重新打开后再试");
+  const biz = i.business_date.trim();
+  if (!isValidDate(biz)) throw new Error("业务日期无效，格式应为 YYYY-MM-DD 且是真实存在的日期");
+  if (biz > dateKey(TODAY)) throw new Error(`业务日期 ${biz} 晚于今天，不能往未来记账`);
+  const whName = requireLossWarehouse(i.warehouse_id);
+  const varName = requireLossVariety(i.variety_id);
+  if (!isLossType(i.loss_type)) throw new Error("损耗类型不在值域内，请重新选择");
+  if (!isLossMode(i.calc_mode)) throw new Error("计算方式不在值域内，请重新选择");
+
+  const prior = losses.find((l) => l.request_id === requestId);
+  if (prior) {
+    // direct 模式的载荷就是损耗量本身——漏比它，同号「2 吨改 3 吨」会被当成同内容取回原单（与真库 same_content 同式）
+    const same =
+      prior.business_date === biz &&
+      prior.warehouse_id === i.warehouse_id &&
+      prior.variety_id === i.variety_id &&
+      prior.loss_type === i.loss_type &&
+      prior.calc_mode === i.calc_mode &&
+      (prior.calc_mode !== "direct" || prior.loss_01kg === (i.loss_01kg ?? null)) &&
+      prior.before_weight_01kg === (i.before_weight_01kg ?? null) &&
+      prior.after_weight_01kg === (i.after_weight_01kg ?? null) &&
+      prior.moisture_before === (i.moisture_before ?? null) &&
+      prior.moisture_after === (i.moisture_after ?? null) &&
+      (prior.remark ?? "") === (i.remark?.trim() ?? "");
+    if (same) return lossSnapshot(prior);
+    throw new Error(
+      `请求标识已用于损耗单 ${prior.loss_no}（${prior.warehouse_name} ${prior.variety_name} 损耗 ${tonText(prior.loss_01kg)} 吨），不能用它提交另一张内容不同的单；请重新打开弹窗生成新请求`,
+    );
+  }
+
+  const remark = i.remark?.trim() || null;
+  if (i.loss_type === "other" && !remark) throw new Error("损耗类型选「其他」时必须填写说明：这次损耗到底是什么");
+
+  let before: number | null = null;
+  let after: number | null = null;
+  let loss: number;
+  if (i.calc_mode === "before_after") {
+    if (i.before_weight_01kg == null) throw new Error("前后重量计算必须填作业前重量");
+    if (i.after_weight_01kg == null) throw new Error("前后重量计算必须填作业后重量");
+    if (i.before_weight_01kg <= 0) throw new Error("作业前重量必须大于 0；什么都没作业就不要登记损耗");
+    if (i.after_weight_01kg < 0) throw new Error("作业后重量不能为负");
+    if (i.after_weight_01kg >= i.before_weight_01kg) throw new Error("作业后重量必须小于作业前重量；没有减少就没有损耗，请先核查是否填反");
+    before = i.before_weight_01kg;
+    after = i.after_weight_01kg;
+    loss = before - after;
+  } else {
+    if (i.loss_01kg == null) throw new Error("直接登记损耗量时必须填写损耗重量");
+    if (i.loss_01kg <= 0) throw new Error("损耗重量必须大于 0；没有损耗就不要登记");
+    loss = i.loss_01kg;
+  }
+  const moistureGate = (m: number | null | undefined, side: string): number | null => {
+    if (m == null) return null;
+    if (i.loss_type !== "drying" && i.loss_type !== "sunning") throw new Error(`只有烘干、晾晒可以记录${side}水分；其他类型请直接清空`);
+    if (m < 0 || m > 100 || !Number.isFinite(m)) throw new Error(`${side}水分必须在 0% 到 100% 之间`);
+    return m;
+  };
+  const moBefore = moistureGate(i.moisture_before, "作业前");
+  const moAfter = moistureGate(i.moisture_after, "作业后");
+
+  const snap = stockSnapshot(i.warehouse_id, i.variety_id);
+  if (!i.revision) throw new Error("缺少库存版本，弹窗取数可能失败；请关闭后重新打开");
+  if (i.revision !== snap.revision) {
+    throw new Error(`库存自取数后已变化，当前账面 ${tonText(snap.balance_01kg)} 吨，无法按旧数值扣减；请重新核对库存并重新确认`);
+  }
+  const available = snap.balance_01kg;
+  if (available <= 0) {
+    throw new Error(`${whName}${varName}当前可用 ${tonText(Math.max(available, 0))} 吨，没有已入账库存可以扣减；请先核实账面`);
+  }
+  if (before != null && before > available) {
+    throw new Error(`${whName}${varName}当前可用 ${tonText(available)} 吨，作业前重量 ${tonText(before)} 吨超过了它；38 吨这类数字是本次作业后的产出重量，不是整仓库存`);
+  }
+  if (loss > available) {
+    throw new Error(`${whName}${varName}当前可用 ${tonText(available)} 吨，无法扣减损耗 ${tonText(loss)} 吨`);
+  }
+  if (loss === available && !i.confirm_full) {
+    throw new Error(`本次将扣光 ${whName}${varName} 全部 ${tonText(available)} 吨库存，请核对无误后勾选「确认全部损耗」再提交`);
+  }
+
+  const now = isoOf(new Date());
+  const keeper = KEEPERS[0] ?? users[0];
+  const row: LossRow = {
+    id: 100000 + lossSeq,
+    request_id: requestId,
+    reverse_request_id: null,
+    revision: snap.revision,
+    loss_no: nextLossNo(biz),
+    business_date: biz,
+    warehouse_id: i.warehouse_id,
+    warehouse_name: whName,
+    variety_id: i.variety_id,
+    variety_name: varName,
+    loss_type: i.loss_type,
+    calc_mode: i.calc_mode,
+    before_weight_01kg: before,
+    after_weight_01kg: after,
+    loss_01kg: loss,
+    moisture_before: moBefore,
+    moisture_after: moAfter,
+    balance_before_01kg: available,
+    balance_after_01kg: available - loss,
+    status: "done",
+    remark,
+    operator_id: keeper.id,
+    operator_name: keeper.display_name,
+    operated_at: now,
+    reverse_reason: null,
+    reversed_by: null,
+    reversed_by_name: null,
+    reversed_at: null,
+  };
+  losses.push(row);
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: now,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "stock.loss.create",
+    entity: "stock_loss",
+    entity_no: row.loss_no,
+    reason: `登记${LOSS_TYPE_LABEL[i.loss_type]}：${whName} ${varName} 损耗 ${tonText(loss)} 吨（扣减后 ${tonText(available - loss)} 吨，${biz}）`,
+    authorized_by: null,
+    result: "ok",
+  });
+  return lossSnapshot(row);
+}
+
+export function listStockLosses(f: StockLossFilters = {}): StockLossPage {
+  const rows = losses
+    .filter((l) => (f.warehouse_id ? l.warehouse_id === f.warehouse_id : true))
+    .filter((l) => (f.variety_id ? l.variety_id === f.variety_id : true))
+    .filter((l) => (f.date_from ? l.business_date >= f.date_from! : true))
+    .filter((l) => (f.date_to ? l.business_date <= f.date_to! : true))
+    .filter((l) => (f.loss_type && f.loss_type !== "all" ? l.loss_type === f.loss_type : true))
+    .filter((l) => (f.status && f.status !== "all" ? l.status === f.status : true))
+    .filter((l) => (f.loss_01kg != null ? l.loss_01kg === f.loss_01kg : true))
+    .sort((a, b) => (a.operated_at < b.operated_at ? 1 : a.operated_at > b.operated_at ? -1 : b.id - a.id));
+  const page = f.page ?? 1;
+  const size = f.page_size ?? 50;
+  return {
+    rows: rows.slice((page - 1) * size, page * size),
+    total: rows.length,
+    loss_sum_01kg: rows.filter((l) => l.status === "done").reduce((s, l) => s + l.loss_01kg, 0),
+  };
+}
+
+export function getStockLoss(id: number): StockLossDetail | null {
+  const l = losses.find((x) => x.id === id);
+  return l ? lossSnapshot(l) : null;
+}
+
+export function reverseStockLoss(i: StockLossReverseInput): StockLossDetail {
+  const requestId = i.request_id.trim();
+  if (!requestId) throw new Error("请求标识缺失，请关闭弹窗重新打开后再试");
+  const reason = i.reason.trim();
+  if (!reason) throw new Error("红冲原因必须填写，这次损耗为什么不算了，审计要看得懂");
+  const l = losses.find((x) => x.id === i.loss_id);
+  if (!l) throw new Error("损耗单不存在");
+  // 幂等先于状态闸门，顺序与 `stock_loss.rs::reverse` 一致（复查 §6）
+  const byReq = losses.find((x) => x.reverse_request_id === requestId);
+  if (byReq) {
+    if (byReq.id !== l.id) {
+      throw new Error("请求标识已用于另一张损耗单的红冲，不能复用；请重新打开弹窗生成新请求");
+    }
+    if ((byReq.reverse_reason ?? "") !== reason) {
+      throw new Error("请求标识已用于本单红冲，但原因与已落账的不一致，不能复用；请重新打开弹窗生成新请求");
+    }
+    return lossSnapshot(byReq);
+  }
+  if (l.status === "reversed") throw new Error("本单已红冲，不能再次红冲");
+  // 盘点与损耗是两本独立账，自增 id 互相不可比：同毫秒保守拦截（与真库 `operated_at >=` 同口径）
+  const later = counts
+    .filter((c) => c.warehouse_id === l.warehouse_id && c.variety_id === l.variety_id && c.status === "done" && c.operated_at >= l.operated_at)
+    .sort((a, b) => (a.operated_at < b.operated_at ? 1 : a.operated_at > b.operated_at ? -1 : b.id - a.id))[0];
+  if (later) {
+    throw new Error(`${l.warehouse_name} ${l.variety_name}在这次损耗之后已有有效盘点单 ${later.count_no}：请先核实并红冲最近那张盘点，再冲这张损耗（按时间倒序处理）`);
+  }
+  const keeper = KEEPERS[0] ?? users[0];
+  const now = isoOf(new Date());
+  Object.assign(l, {
+    status: "reversed" as const,
+    reverse_request_id: requestId,
+    reverse_reason: reason,
+    reversed_by: keeper.id,
+    reversed_by_name: keeper.display_name,
+    reversed_at: now,
+  });
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: now,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "stock.loss.reverse",
+    entity: "stock_loss",
+    entity_no: l.loss_no,
+    reason: `红冲损耗 ${l.loss_no}：${l.warehouse_name} ${l.variety_name} 冲回 ${tonText(l.loss_01kg)} 吨；原因：${reason}`,
+    authorized_by: null,
+    result: "ok",
+  });
+  return lossSnapshot(l);
 }
 
 /* --------------------------------------------------------------------- 出库单据 */
@@ -349,7 +1383,7 @@ function snapshot(d: OutboundOrder): OutboundOrder {
 /** 制单/改单共同的校验，短句与 `outbound.rs::validate_save` 逐字一致。 */
 function validate(i: OutboundSaveInput): { slot_id: number | null; grade: string | null; goods: number | null } {
   if (!["sale", "record"].includes(i.kind)) {
-    throw new Error(`出库性质「${i.kind}」不在值域内（sale 销售出库 / record 登记出库）`);
+    throw new Error(`单据类型「${i.kind}」不在值域内（sale 销售单 / record 登记出库单）`);
   }
   const wh = warehouses.find((w) => w.id === i.warehouse_id && w.is_active === 1);
   if (!wh) throw new Error("入库仓房不存在或已停用");
@@ -371,22 +1405,22 @@ function validate(i: OutboundSaveInput): { slot_id: number | null; grade: string
     }
   }
   if (i.kind === "sale") {
-    if (i.party_id == null) throw new Error("销售出库必须选领出方档案：货款要挂在谁头上");
+    if (i.party_id == null) throw new Error("销售单必须选择客户档案，以便登记应收货款");
     const p = parties.find((x) => x.id === i.party_id);
-    if (!p) throw new Error("领出方档案不存在，请先在往来单位建档");
+    if (!p) throw new Error("客户档案不存在，请先新建客户档案");
     if (p.status !== "active") {
-      throw new Error(`领出方「${p.name}」档案已停用，不能开新出库单；确需出货请先启用该档案`);
+      throw new Error(`客户「${p.name}」档案已停用，不能开新销售单；确需出货请先启用该档案`);
     }
   } else {
     if (i.price_fen_per_ton != null) {
-      throw new Error("登记出库不计价，单价请留空；要收钱请把性质改成销售出库");
+      throw new Error("登记出库不计价，单价请留空；如需计价，请将单据类型改为销售单");
     }
   }
   if (i.net_weight_01kg != null && i.net_weight_01kg <= 0) {
     throw new Error("出库净重必须大于 0；这一车什么都没出就直接作废本单");
   }
   if (i.price_fen_per_ton != null && i.price_fen_per_ton <= 0) {
-    throw new Error("单价必须大于 0；不收钱的出库请把性质改成登记出库并清空单价");
+    throw new Error("单价必须大于 0；不收钱的出库请将单据类型改为登记出库单并清空单价");
   }
   const goods =
     i.kind === "sale" && i.net_weight_01kg != null && i.price_fen_per_ton != null
@@ -452,7 +1486,7 @@ export function saveOutbound(i: OutboundSaveInput): OutboundOrder {
     return doc;
   }
   const cur = docs.find((d) => d.order_no === editor);
-  if (!cur) throw new Error("出库单不存在，可能已被删除");
+  if (!cur) throw new Error("单据不存在，可能已被删除");
   if (cur.status !== "draft") {
     throw new Error(`本单已「${STATUS_LABEL[cur.status]}」，不能再改；要更正请走红冲后另开一张`);
   }
@@ -495,18 +1529,18 @@ const STATUS_LABEL: Record<OutboundOrder["status"], string> = {
 
 export function completeOutbound(i: OutboundCompleteInput): OutboundOrder {
   const cur = docs.find((d) => d.order_no === i.order_no);
-  if (!cur) throw new Error("出库单不存在，可能已被删除");
+  if (!cur) throw new Error("单据不存在，可能已被删除");
   if (cur.status === "done") throw new Error("本单已完成出库，库存已扣，无需重复操作");
   if (cur.status !== "draft") {
     throw new Error(`本单当前为「${STATUS_LABEL[cur.status]}」，不能完成出库`);
   }
   const weight = cur.net_weight_01kg;
-  if (weight == null || weight <= 0) throw new Error("先把出库净重填上再完成出库：库存要扣多少，全看这一格");
+  if (weight == null || weight <= 0) throw new Error("请先填写净重，再完成单据并扣减库存");
   if (cur.variety_id == null) throw new Error("本单还没有品种，无法按 仓房 × 品种 扣库存");
   if (cur.kind === "sale") {
-    if (cur.party_id == null) throw new Error("销售出库必须选定出方，请先修改本单");
+    if (cur.party_id == null) throw new Error("销售单必须选择客户，请先修改本单");
     if (!cur.price_fen_per_ton || cur.price_fen_per_ton <= 0) {
-      throw new Error("销售出库必须有单价，否则货款算不出来，请先修改本单");
+      throw new Error("销售单必须有单价，否则货款算不出来，请先修改本单");
     }
   }
   const goods = cur.kind === "sale" ? amountFen(weight, cur.price_fen_per_ton ?? 0) : null;
@@ -540,7 +1574,7 @@ export function completeOutbound(i: OutboundCompleteInput): OutboundOrder {
     operated_at: now,
     operator_id: keeper.id,
     operator_name: keeper.display_name,
-    remark: `出库单 ${cur.order_no} 完成出库`,
+    remark: `${cur.kind === "sale" ? "销售单" : "登记出库单"} ${cur.order_no} 完成出库`,
   });
   return snapshot(docs[docs.indexOf(cur)]);
 }
@@ -549,7 +1583,7 @@ export function voidOutbound(i: OutboundCloseInput): OutboundOrder {
   const reason = i.reason.trim();
   if ([...reason].length < 6) throw new Error("作废原因不得少于 6 个字（迎检要看得懂为什么废）");
   const cur = docs.find((d) => d.order_no === i.order_no);
-  if (!cur) throw new Error("出库单不存在，可能已被删除");
+  if (!cur) throw new Error("单据不存在，可能已被删除");
   if (cur.status === "voided") throw new Error("本单已作废，无需重复操作");
   if (cur.status !== "draft") {
     throw new Error(`本单已「${STATUS_LABEL[cur.status]}」，库存已扣，只能由站长或保管员走红冲更正`);
@@ -614,7 +1648,7 @@ export function reverseOutbound(i: OutboundCloseInput): OutboundOrder {
     throw new Error("红冲原因不得少于 6 个字（这张单为什么不算了，审计要看得懂）");
   }
   const cur = docs.find((d) => d.order_no === i.order_no);
-  if (!cur) throw new Error("出库单不存在，可能已被删除");
+  if (!cur) throw new Error("单据不存在，可能已被删除");
   if (cur.status === "reversed") throw new Error("本单已红冲，不能再次红冲");
   if (cur.status !== "done") {
     throw new Error(`本单当前为「${STATUS_LABEL[cur.status]}」，未过账的单直接作废即可，无需红冲`);
@@ -646,7 +1680,7 @@ export function reverseOutbound(i: OutboundCloseInput): OutboundOrder {
     operated_at: now,
     operator_id: keeper.id,
     operator_name: keeper.display_name,
-    remark: `红冲出库单 ${cur.order_no}：${reason}`,
+    remark: `红冲${cur.kind === "sale" ? "销售单" : "登记出库单"} ${cur.order_no}：${reason}`,
   });
   return snapshot(cur);
 }
@@ -660,6 +1694,7 @@ export function listOutbound(f: OutboundFilters = {}): OutboundPage {
     .filter((d) => (f.kind && f.kind !== "all" ? d.kind === f.kind : true))
     .filter((d) => (f.warehouse_id ? d.warehouse_id === f.warehouse_id : true))
     .filter((d) => (f.variety_id ? d.variety_id === f.variety_id : true))
+    .filter((d) => (f.net_weight_01kg != null ? d.net_weight_01kg === f.net_weight_01kg : true))
     .filter((d) =>
       kw
         ? [d.order_no, d.party_name, d.counterparty_label, d.vehicle_no, d.driver_name].some((s) =>
@@ -672,8 +1707,8 @@ export function listOutbound(f: OutboundFilters = {}): OutboundPage {
   const summary = rows.reduce(
     (s, d) => ({
       count: s.count + 1,
-      net_01kg: s.net_01kg + (d.net_weight_01kg ?? 0),
-      goods_fen: s.goods_fen + (d.goods_amount_fen ?? 0),
+      net_01kg: s.net_01kg + (d.status === "done" ? d.net_weight_01kg ?? 0 : 0),
+      goods_fen: s.goods_fen + (d.status === "done" && d.kind === "sale" ? d.goods_amount_fen ?? 0 : 0),
     }),
     { count: 0, net_01kg: 0, goods_fen: 0 },
   );
@@ -702,7 +1737,7 @@ export function captureOutbound(i: OutboundCaptureInput): OutboundOrder {
   }
   if (i.weight_01kg <= 0) throw new Error("重量必须大于 0；空车没上磅就先别记这一笔");
   const cur = docs.find((d) => d.order_no === i.order_no);
-  if (!cur) throw new Error("出库单不存在，可能已被删除");
+  if (!cur) throw new Error("单据不存在，可能已被删除");
   if (cur.status !== "draft") {
     throw new Error(`本单已「${STATUS_LABEL[cur.status]}」，不能再称重；过账后的重量要改只能走红冲后另开一张`);
   }

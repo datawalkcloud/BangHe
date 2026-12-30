@@ -131,7 +131,7 @@ fn create(conn: &Connection, party: i64, variety: i64) -> String {
     create_order(
         conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: party,
             variety_id: Some(variety),
             vehicle_no: Some("豫A12345".into()),
@@ -237,7 +237,7 @@ fn settle_now(conn: &Connection, no: &str, price: i64, pay_now: bool) -> banghe_
     settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no.into(),
             price_fen_per_ton: price,
             package_deduct_01kg: 0,
@@ -262,7 +262,7 @@ fn settle_now(conn: &Connection, no: &str, price: i64, pay_now: bool) -> banghe_
 
 fn filters() -> OrderFilters {
     OrderFilters {
-        date_from: None, date_to: None, status: None, variety_id: None, category: None, payment_status: None,
+        date_from: None, date_to: None, status: None, variety_id: None, category: None, grade: None, payment_status: None,
         weight_source: None, party_id: None, keyword: None, page: None, page_size: None, sort: None, order: None,
     }
 }
@@ -283,7 +283,7 @@ fn create_order_binds_a_free_card_or_refuses_the_number() {
         create_order(
             &conn,
             &actor(1, "weigher"),
-            CreateOrderInput {
+            CreateOrderInput { fees: None,
                 party_id: party,
                 variety_id: Some(xm),
                 vehicle_no: None,
@@ -509,7 +509,7 @@ fn a_tare_capture_needs_a_price_on_the_order() {
     let no = create_order(
         &conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: p,
             variety_id: Some(xm),
             vehicle_no: None,
@@ -800,7 +800,7 @@ fn settle_math_and_money_trail() {
     let r = settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no.clone(),
             price_fen_per_ton: 240000,
             package_deduct_01kg: 4000,
@@ -837,7 +837,7 @@ fn settle_math_and_money_trail() {
     let e = settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no.clone(), price_fen_per_ton: 240000, package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0,
             other_deduct_01kg: 0, deduction_fee_fen: 0, pay_now: true, payment_method: "cash".into(), paid_amount_fen: None, settler_id: None,
             price_list_id: Some(latest_price(&conn)), price_override_reason: None, party_signed: None,
@@ -853,7 +853,7 @@ fn settle_math_and_money_trail() {
     let no2 = create(&conn, party, xm);
     capture_gross(&conn, &no2, 200000);
     capture_tare(&conn, &no2, 100000, None);
-    let settle_no2 = |reason: Option<&str>| SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+    let settle_no2 = |reason: Option<&str>| SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
         order_no: no2.clone(), price_fen_per_ton: 250000, package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0,
         other_deduct_01kg: 0, deduction_fee_fen: 0, pay_now: true, payment_method: "cash".into(), paid_amount_fen: None, settler_id: None,
         price_list_id: None, price_override_reason: reason.map(str::to_string), party_signed: None,
@@ -872,7 +872,7 @@ fn settle_math_and_money_trail() {
     let r2 = settle(
         &conn,
         &actor(4, "cashier"),
-        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no3.clone(), price_fen_per_ton: 250000, package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0,
             other_deduct_01kg: 0, deduction_fee_fen: 0, pay_now: true, payment_method: "wechat".into(), paid_amount_fen: None, settler_id: None,
             price_list_id: None, price_override_reason: Some("当日市场价上浮，站长口头确认".into()), party_signed: Some(true),
@@ -1355,6 +1355,20 @@ fn list_orders_summary_excludes_unsettled_and_filters() {
     let none = list_orders(&conn, &f_cat_miss).unwrap();
     assert_eq!(none.total, 0, "没有杂粮品种的单，类别过滤必须真的收窄（不是恒等放行）");
     assert_eq!(none.summary.count, 0, "空筛选的汇总也得是空");
+    // 等级过滤（磅单中心新增，质检字段）：等值比对 weigh_order.grade 文本，同样与汇总同源
+    conn.execute("UPDATE weigh_order SET grade='一等' WHERE order_no=?1", params![n1]).unwrap();
+    conn.execute("UPDATE weigh_order SET grade='二等' WHERE order_no=?1", params![n2]).unwrap();
+    let mut f_grade_hit = filters();
+    f_grade_hit.grade = Some("一等".into());
+    let by_grade = list_orders(&conn, &f_grade_hit).unwrap();
+    assert_eq!(by_grade.total, 1, "只留一等的那张");
+    assert_eq!(by_grade.rows[0].order_no, n1);
+    assert_eq!(by_grade.summary.count, 1, "汇总随等级筛选一起缩");
+    let mut f_grade_miss = filters();
+    f_grade_miss.grade = Some("等外".into());
+    let no_grade = list_orders(&conn, &f_grade_miss).unwrap();
+    assert_eq!(no_grade.total, 0, "没有该等级的单必须真的收窄；grade 为 NULL 的单不参与");
+    assert_eq!(no_grade.summary.count, 0);
     let mut f_pg = filters();
     f_pg.page = Some(1);
     f_pg.page_size = Some(2);
@@ -1590,7 +1604,7 @@ fn settle_full(
     no: &str,
     f: impl FnOnce(&mut SettleInput),
 ) -> Result<Option<banghe_lib::orders::SettleResult>, String> {
-    let mut input = SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+    let mut input = SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
         order_no: no.into(),
         price_fen_per_ton: 240000,
         package_deduct_01kg: 0,
@@ -2519,7 +2533,7 @@ fn a_new_order_must_carry_its_variety() {
     let e = create_order(
         &conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: party,
             variety_id: None,
             vehicle_no: None,
@@ -2868,7 +2882,7 @@ fn creating_with_an_inactive_variety_is_still_refused() {
     let e = create_order(
         &conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: new_party(&conn, "选了停用品种", "341204199301272115"),
             variety_id: Some(dead),
             vehicle_no: None,
@@ -3139,7 +3153,7 @@ fn weigh_order_field_values_round_trip_through_create_and_update() {
     let no = create_order(
         &conn,
         &a,
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: party, variety_id: Some(variety), vehicle_no: None, warehouse_id: None, slot_id: None,
             remark: None, card_no: Some(free_card(&conn)), allow_no_card: false, registered_by: None,
             weight_source: "scale".into(),
@@ -3160,7 +3174,7 @@ fn weigh_order_field_values_round_trip_through_create_and_update() {
         let e = create_order(
             &tx,
             &actor(1, "weigher"),
-            CreateOrderInput {
+            CreateOrderInput { fees: None,
                 party_id: party, variety_id: Some(variety), vehicle_no: None, warehouse_id: None, slot_id: None,
                 remark: None, card_no: Some(card), allow_no_card: false, registered_by: None,
                 weight_source: "scale".into(),

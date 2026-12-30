@@ -157,7 +157,7 @@ export function OutboundWeighPanel({
       qc.invalidateQueries({ queryKey: ["outbound"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       if (o && o.gross_weight_01kg != null && o.tare_weight_01kg != null) {
-        toast.info(`净重 ${weight(o.gross_weight_01kg - o.tare_weight_01kg)}，核对无误后点「完成出库」扣减库存`);
+        toast.info(`净重 ${weight(o.gross_weight_01kg - o.tare_weight_01kg)}，核对无误后点「${o.kind === "sale" ? "完成销售" : "完成出库"}」扣减库存`);
       }
     },
     // Rust 回的是人话（"毛重不高于皮重…"），原样透传，不吞原因
@@ -166,7 +166,7 @@ export function OutboundWeighPanel({
 
   function submit(type: WeighType, value01kg: number, source: "scale" | "manual") {
     if (!order) {
-      toast.warning("还没选出库单：左边点一张草稿，或按「新建出库单」现开一张，取到号才能捕获。");
+      toast.warning("还没选单据：左边点一张草稿，或按「新建销售单」现开一张，取到号才能捕获。");
       return;
     }
     if (!editable) {
@@ -376,7 +376,7 @@ export function OutboundWeighPanel({
         {!editable ? (
           <p className="text-xs text-muted-foreground">
             {!order
-              ? "还没选出库单：左边点一张草稿，或按上方「新建出库单」现开一张。取到号之后这里才落重量，实时读数与切磅现在就能看。"
+              ? "还没选单据：左边点一张草稿，或按上方「新建销售单」现开一张。取到号之后这里才落重量，实时读数与切磅现在就能看。"
               : order.status === "draft"
                 ? "当前岗位不能称重，需要值仓 / 站长 / 磅员 / 登记员。"
                 : `本单${OUTBOUND_STATUS[order.status].label}，重量已进库存账，不能再称重；要更正只能红冲后另开一张。`}

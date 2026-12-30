@@ -113,7 +113,7 @@ fn open_order(conn: &Connection, party: i64, variety: i64) -> String {
     let no = create_order(
         conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: party,
             variety_id: Some(variety),
             vehicle_no: Some("豫A12345".into()),
@@ -160,7 +160,7 @@ fn settle_order(conn: &Connection, order_no: &str, pay_now: bool) -> (i64, Strin
     let r = settle(
         conn,
         &admin(),
-        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: order_no.into(),
             price_fen_per_ton: 240000,
             package_deduct_01kg: 0,

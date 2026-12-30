@@ -18,11 +18,24 @@ import type {
   PartyType,
   PaymentMethod,
   PaymentStatus,
+  UnloadBearer,
+  UnloadPaymentStatus,
+  UnloadRateSource,
+  UnloadStatus,
+  UnloadType,
+  UnloadWeightBasis,
+  UnloadWorkerType,
   PrintChannel,
   PaperKind,
   QcDecision,
   QuickOptionKind,
   Role,
+  StockCountResult,
+  StockCountStatus,
+  StockLossCalcMode,
+  StockLossStatus,
+  StockLossType,
+  StockTransferStatus,
   TestMethod,
   Tone,
   WeightSource,
@@ -373,6 +386,8 @@ export interface WeighOrder {
   price_override_reason: string | null;
   goods_amount_fen: number | null;
   deduction_fee_fen: number;
+  /** 合计扣款中农户承担的卸货工费（0060；历史单为 0 表示未拆分） */
+  fee_deduction_fen?: number;
   advance_fee_fen: number;
   payable_amount_fen: number | null;
   paid_amount_fen: number;
@@ -893,6 +908,8 @@ export interface OrderFilters {
   varietyId?: ID | "all";
   /** 按品种的「类别」（品种多级分类的父级文本）过滤；"all" / 缺省 = 不筛。与 varietyId 各自独立 */
   category?: string | "all";
+  /** 按质检等级（磅单 `grade` 文本）过滤；"all" / 缺省 = 不筛。等级字典按品种各定一套，跨品种时比的是等级名本身 */
+  grade?: string | "all";
   paymentStatus?: PaymentStatus | "all";
   weightSource?: WeightSource | "all";
   partyId?: ID | "all";
@@ -1169,6 +1186,17 @@ export interface StockMovementRow {
   /** 红冲的对称入库行指回被它冲掉的那条出库行 */
   reversal_of_id: number | null;
   remark: string | null;
+  /** 库存调拨单（0061）：调拨原行与红冲行都挂它，普通入出库行为空 */
+  transfer_id: number | null;
+  transfer_no: string | null;
+  /** 库存盘点单（0062）：盘盈/盘亏及其红冲挂它；账平盘点不产流水 */
+  count_id: number | null;
+  count_no: string | null;
+  /** 损耗单（0062）：损耗出仓及其红冲回仓挂它 */
+  loss_id: number | null;
+  loss_no: string | null;
+  /** 红冲行指回的原流水方向：业务定名按原业务算（盘亏的红冲行 kind=in，仍叫「盘亏红冲」） */
+  reversal_of_kind: string | null;
 }
 
 /** 出库单详情：单据本身 + 它在库存账上留下的流水 + 它的称重轨迹。 */
@@ -1227,6 +1255,8 @@ export interface OutboundSaveInput {
   net_weight_01kg?: number | null;
   price_fen_per_ton?: number | null;
   remark?: string | null;
+  /** 建单必填费用项目的选择（收款对象或免收）；仅新建/改草稿时生效 */
+  fees?: { fee_item_id: number; exempt?: boolean; provider_id?: number | null }[];
   operator_id: number;
 }
 
@@ -1272,6 +1302,8 @@ export interface OutboundFilters {
   kind?: OutboundKind | "all";
   warehouse_id?: number | null;
   variety_id?: number | null;
+  /** 净重精确匹配（损耗弹窗「同日同量」查重服务端过滤，复查 §6） */
+  net_weight_01kg?: number | null;
   keyword?: string;
   page?: number;
   page_size?: number;
@@ -1296,4 +1328,617 @@ export interface MovementFilters {
 export interface MovementPage {
   rows: StockMovementRow[];
   total: number;
+  /** 筛选范围内全部流水的带符号净变动（0.1kg），与 total 同口径，不分页（复查 §6） */
+  net_01kg: number;
+}
+
+/* ------------------------------------------------------------------ 库存调拨
+ * 与 src-tauri/src/stock_transfer.rs 的 DTO 逐字同源（0061）。
+ */
+
+export interface StockTransferRow {
+  id: number;
+  transfer_no: string;
+  business_date: string;
+  from_warehouse_id: number;
+  from_warehouse_name: string;
+  to_warehouse_id: number;
+  to_warehouse_name: string;
+  variety_id: number;
+  variety_name: string;
+  /** 调拨重量（0.1kg，恒正数；方向由仓房端别决定） */
+  weight_01kg: number;
+  status: StockTransferStatus;
+  remark: string | null;
+  operator_id: number;
+  operator_name: string;
+  operated_at: string;
+  reverse_reason: string | null;
+  reversed_by: number | null;
+  reversed_by_name: string | null;
+  reversed_at: string | null;
+}
+
+/** 单据 + 关联流水：确认两条（out→in），红冲后四条。 */
+export interface StockTransferDetail extends StockTransferRow {
+  movements: StockMovementRow[];
+}
+
+export interface StockTransferFilters {
+  date_from?: string;
+  date_to?: string;
+  warehouse_id?: number | null;
+  variety_id?: number | null;
+  page?: number;
+  page_size?: number;
+}
+
+export interface StockTransferPage {
+  rows: StockTransferRow[];
+  total: number;
+}
+
+export interface StockTransferCreateInput {
+  request_id: string;
+  business_date: string;
+  from_warehouse_id: number;
+  to_warehouse_id: number;
+  variety_id: number;
+  weight_01kg: number;
+  remark?: string | null;
+}
+
+export interface StockTransferReverseInput {
+  transfer_id: number;
+  request_id: string;
+  reason: string;
+}
+
+/* ---------------------------------------------------------- 库存盘点与损耗（0062）
+ * 与 src-tauri/src/stock_count.rs / stock_loss.rs / stock.rs 的 DTO 逐字同源。
+ */
+
+/** `stock_snapshot` 返回：弹窗取数快照。加载失败禁止制单（§6.1/§7.1）。 */
+export interface StockSnapshot {
+  warehouse_id: number;
+  variety_id: number;
+  /** 账面结存（0.1kg），与结存矩阵同一判据 */
+  balance_01kg: number;
+  /** 待入账量（0.1kg）：实盘口径要排除的部分 */
+  pending_in_01kg: number;
+  /** 库存版本指纹：确认时原样带回，服务端重算比对（§8.2） */
+  revision: string;
+  fetched_at: string;
+}
+
+export interface StockCountRow {
+  id: number;
+  count_no: string;
+  business_date: string;
+  warehouse_id: number;
+  warehouse_name: string;
+  variety_id: number;
+  variety_name: string;
+  /** 确认那一刻的账面快照（0.1kg） */
+  book_01kg: number;
+  /** 确认那一刻的待入账量（0.1kg） */
+  pending_in_01kg: number;
+  /** 「实盘已排除待入账粮食」勾选留痕（0/1） */
+  pending_excluded: number;
+  counted_01kg: number;
+  /** 有符号差异 = 实盘 − 账面：正盘盈、负盘亏、零账平 */
+  diff_01kg: number;
+  diff_reason: string | null;
+  status: StockCountStatus;
+  remark: string | null;
+  operator_id: number;
+  operator_name: string;
+  operated_at: string;
+  reverse_reason: string | null;
+  reversed_by: number | null;
+  reversed_by_name: string | null;
+  reversed_at: string | null;
+}
+
+/** 单据 + 关联流水：账平零条；有差异一条；红冲再补一条反向行。 */
+export interface StockCountDetail extends StockCountRow {
+  movements: StockMovementRow[];
+}
+
+export interface StockCountFilters {
+  date_from?: string;
+  date_to?: string;
+  warehouse_id?: number | null;
+  variety_id?: number | null;
+  /** gain 盘盈 / loss 盘亏 / flat 账平 */
+  result?: StockCountResult | "all";
+  status?: StockCountStatus | "all";
+  /** |差异| 精确匹配（损耗弹窗同日同量查重的服务端过滤） */
+  diff_abs_01kg?: number | null;
+  page?: number;
+  page_size?: number;
+}
+
+export interface StockCountPage {
+  rows: StockCountRow[];
+  total: number;
+  /** 有效盘盈合计（全筛选范围，排除已红冲） */
+  gain_01kg: number;
+  /** 有效盘亏合计（正数） */
+  loss_01kg: number;
+}
+
+export interface StockCountCreateInput {
+  request_id: string;
+  warehouse_id: number;
+  variety_id: number;
+  revision: string;
+  counted_01kg: number;
+  diff_reason?: string | null;
+  remark?: string | null;
+  pending_excluded: boolean;
+}
+
+export interface StockCountReverseInput {
+  count_id: number;
+  request_id: string;
+  reason: string;
+}
+
+export interface StockLossRow {
+  id: number;
+  loss_no: string;
+  business_date: string;
+  warehouse_id: number;
+  warehouse_name: string;
+  variety_id: number;
+  variety_name: string;
+  loss_type: StockLossType;
+  calc_mode: StockLossCalcMode;
+  /** 作业前重量（direct 录入为空） */
+  before_weight_01kg: number | null;
+  /** 作业后重量——本次作业产出，不是整仓实盘数 */
+  after_weight_01kg: number | null;
+  loss_01kg: number;
+  moisture_before: number | null;
+  moisture_after: number | null;
+  /** 确认前后的整仓结存快照 */
+  balance_before_01kg: number;
+  balance_after_01kg: number;
+  status: StockLossStatus;
+  remark: string | null;
+  operator_id: number;
+  operator_name: string;
+  operated_at: string;
+  reverse_reason: string | null;
+  reversed_by: number | null;
+  reversed_by_name: string | null;
+  reversed_at: string | null;
+}
+
+/** 单据 + 关联流水：确认一条 out；红冲再补一条 in。 */
+export interface StockLossDetail extends StockLossRow {
+  movements: StockMovementRow[];
+}
+
+export interface StockLossFilters {
+  date_from?: string;
+  date_to?: string;
+  warehouse_id?: number | null;
+  variety_id?: number | null;
+  loss_type?: StockLossType | "all";
+  status?: StockLossStatus | "all";
+  /** 损耗量精确匹配（同日同量查重的服务端过滤） */
+  loss_01kg?: number | null;
+  page?: number;
+  page_size?: number;
+}
+
+export interface StockLossPage {
+  rows: StockLossRow[];
+  total: number;
+  /** 有效损耗合计（全筛选范围，排除已红冲） */
+  loss_sum_01kg: number;
+}
+
+export interface StockLossCreateInput {
+  request_id: string;
+  business_date: string;
+  warehouse_id: number;
+  variety_id: number;
+  revision: string;
+  loss_type: StockLossType;
+  calc_mode: StockLossCalcMode;
+  before_weight_01kg?: number | null;
+  after_weight_01kg?: number | null;
+  loss_01kg?: number | null;
+  moisture_before?: number | null;
+  moisture_after?: number | null;
+  remark?: string | null;
+  /** 全部损耗（= 当前可用量）的二次确认标记 */
+  confirm_full: boolean;
+}
+
+export interface StockLossReverseInput {
+  loss_id: number;
+  request_id: string;
+  reason: string;
+}
+
+/* ------------------------------------------------------------------ 卸货管理
+ * 与 src-tauri/src/unload.rs 的 DTO 逐字同源（0060 迁移）。
+ */
+
+export interface UnloadConfig {
+  enabled: boolean;
+  default_bearer: UnloadBearer;
+  weight_basis: UnloadWeightBasis;
+  default_rate_fen_per_ton: number | null;
+  /** 建单时是否强制选择卸货人/班组（或农户自理） */
+  worker_required: boolean;
+  updated_at?: string | null;
+}
+
+export interface UnloadConfigSaveInput {
+  enabled: boolean;
+  default_bearer: UnloadBearer;
+  weight_basis: UnloadWeightBasis;
+  default_rate_fen_per_ton: number | null;
+  worker_required: boolean;
+  expected_updated_at?: string | null;
+}
+
+export interface UnloadWorker {
+  id: ID;
+  station_id: ID;
+  code: string;
+  name: string;
+  worker_type: UnloadWorkerType;
+  contact_name: string | null;
+  phone: string | null;
+  enabled: 0 | 1;
+  remark: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UnloadWorkerFilters {
+  keyword?: string | null;
+  enabled?: number | null;
+}
+
+export interface UnloadWorkerSaveInput {
+  id?: ID | null;
+  code: string;
+  name: string;
+  worker_type: UnloadWorkerType;
+  contact_name?: string | null;
+  phone?: string | null;
+  enabled: number;
+  remark?: string | null;
+  expected_updated_at?: string | null;
+}
+
+export interface UnloadRate {
+  id: ID;
+  station_id: ID;
+  variety_id: ID;
+  variety_name: string;
+  worker_id: ID | null;
+  worker_name: string | null;
+  rate_fen_per_ton: number;
+  weight_basis: UnloadWeightBasis;
+  enabled: 0 | 1;
+  remark: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UnloadRateFilters {
+  variety_id?: ID | null;
+  worker_id?: ID | null;
+  enabled?: number | null;
+}
+
+export interface UnloadRateSaveInput {
+  id?: ID | null;
+  variety_id: ID;
+  worker_id?: ID | null;
+  rate_fen_per_ton: number;
+  weight_basis: UnloadWeightBasis;
+  enabled: number;
+  remark?: string | null;
+  expected_updated_at?: string | null;
+}
+
+export interface RateDecision {
+  rate_fen_per_ton: number | null;
+  weight_basis: UnloadWeightBasis;
+  rate_source: UnloadRateSource | null;
+  rate_id: ID | null;
+  override_reason: string | null;
+  message: string | null;
+}
+
+export interface UnloadRecord {
+  id: ID;
+  station_id: ID;
+  order_id: ID;
+  order_no: string;
+  vehicle_no: string | null;
+  business_date: string;
+  status: UnloadStatus;
+  unload_type: UnloadType;
+  worker_id: ID | null;
+  worker_name: string | null;
+  variety_id: ID | null;
+  variety_name: string | null;
+  bearer: UnloadBearer | null;
+  weight_basis: UnloadWeightBasis | null;
+  weight_01kg: number | null;
+  rate_id: ID | null;
+  rate_source: UnloadRateSource | null;
+  rate_fen_per_ton: number | null;
+  override_reason: string | null;
+  amount_fen: number;
+  deduction_fen: number;
+  operator_id: ID;
+  confirmed_by: ID | null;
+  confirmed_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  remark: string | null;
+  paid_fen: number;
+  unpaid_fen: number;
+  payment_status: PaymentStatus;
+}
+
+export interface UnloadEstimate {
+  weight_01kg: number | null;
+  weight_state: "awaiting_weigh" | "awaiting_settlement" | "no_rate" | "ready" | "self";
+  amount_fen: number;
+  deduction_fen: number;
+  other_deduction_fen: number;
+  total_deduction_fen: number;
+  goods_amount_fen: number | null;
+  payable_amount_fen: number | null;
+  message: string | null;
+}
+
+export interface UnloadView {
+  order_id: ID;
+  order_no: string;
+  business_date: string;
+  order_status: OrderStatus;
+  vehicle_no: string | null;
+  variety_id: ID | null;
+  variety_name: string | null;
+  price_fen_per_ton: number | null;
+  net_weight_01kg: number | null;
+  settlement_weight_01kg: number | null;
+  package_deduct_01kg: number;
+  moisture_deduct_01kg: number;
+  impurity_deduct_01kg: number;
+  other_deduct_01kg: number;
+  deduction_fee_fen: number;
+  fee_deduction_fen: number;
+  record: UnloadRecord | null;
+  config: UnloadConfig;
+  rate: RateDecision;
+  estimate: UnloadEstimate;
+  paid_fen: number;
+  unpaid_fen: number;
+  payment_status: PaymentStatus;
+}
+
+export interface UnloadAssignInput {
+  order_id: ID;
+  expected_version: number;
+  unload_type: UnloadType;
+  worker_id?: ID | null;
+  bearer?: UnloadBearer | null;
+  override_rate_fen_per_ton?: number | null;
+  override_reason?: string | null;
+  remark?: string | null;
+}
+
+export interface UnloadPreviewInput {
+  order_id: ID;
+  expected_version: number;
+  package_deduct_01kg: number;
+  moisture_deduct_01kg: number;
+  impurity_deduct_01kg: number;
+  other_deduct_01kg: number;
+  other_deduction_fen: number;
+}
+
+export interface UnloadPreview {
+  expected_version: number;
+  status: UnloadStatus;
+  unload_type: UnloadType;
+  bearer: UnloadBearer | null;
+  worker_id: ID | null;
+  worker_name: string | null;
+  weight_basis: UnloadWeightBasis | null;
+  rate_id: ID | null;
+  rate_source: UnloadRateSource | null;
+  rate_fen_per_ton: number | null;
+  override_reason: string | null;
+  estimate: UnloadEstimate;
+  paid_fen: number;
+  unpaid_fen: number;
+  payment_status: PaymentStatus;
+}
+
+export interface UnloadSettleInput {
+  expected_version: number;
+  other_deduction_fen: number;
+  weight_01kg: number;
+  rate_fen_per_ton: number | null;
+  amount_fen: number;
+  deduction_fen: number;
+}
+
+export interface UnloadRecordFilters {
+  date_from?: string | null;
+  date_to?: string | null;
+  worker_id?: ID | null;
+  status?: UnloadStatus | null;
+  variety_id?: ID | null;
+  bearer?: UnloadBearer | null;
+  /** 仅已确认且当前仍有未付余额的作业（工费结算选车次用） */
+  unpaid_only?: boolean | null;
+  /** asc 按业务日、磅单升序；默认 desc */
+  sort?: "asc" | "desc" | null;
+  page?: number | null;
+  page_size?: number | null;
+}
+
+export interface UnloadRecordSummary {
+  car_count: number;
+  weight_01kg: number;
+  amount_fen: number;
+  deduction_fen: number;
+  station_cost_fen: number;
+  paid_fen: number;
+  unpaid_fen: number;
+  pending_count: number;
+  pending_weight_01kg: number;
+}
+
+export interface UnloadRecordPage {
+  rows: UnloadRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+  summary: UnloadRecordSummary;
+}
+
+export interface UnloadWorkerSummaryRow {
+  worker_id: ID;
+  worker_name: string;
+  worker_enabled: number;
+  car_count: number;
+  weight_01kg: number;
+  amount_fen: number;
+  paid_fen: number;
+  unpaid_fen: number;
+  pending_count: number;
+}
+
+export interface UnloadPayExpectedLine {
+  record_id: ID;
+  expected_unpaid_fen: number;
+  expected_pay_fen: number;
+}
+
+export interface UnloadPayPreviewInput {
+  worker_id: ID;
+  record_ids: ID[];
+  amount_fen: number;
+}
+
+export interface UnloadPayLine {
+  record_id: ID;
+  order_id: ID;
+  order_no: string;
+  business_date: string;
+  vehicle_no: string | null;
+  weight_01kg: number | null;
+  rate_fen_per_ton: number | null;
+  amount_fen: number;
+  paid_fen: number;
+  unpaid_fen: number;
+  pay_amount_fen: number;
+  balance_after_fen: number;
+}
+
+export interface UnloadPayPreview {
+  worker_id: ID;
+  worker_name: string;
+  amount_fen: number;
+  total_allocated_fen: number;
+  lines: UnloadPayLine[];
+}
+
+export interface UnloadPayInput extends UnloadPayPreviewInput {
+  request_id: string;
+  method: string;
+  payer_account_id?: ID | null;
+  trade_no?: string | null;
+  remark?: string | null;
+  expected_allocations?: UnloadPayExpectedLine[];
+}
+
+export interface UnloadPaymentRow {
+  id: ID;
+  station_id: ID;
+  pay_no: string;
+  request_id: string;
+  worker_id: ID;
+  worker_name: string;
+  amount_fen: number;
+  method: string;
+  method_name: string;
+  payer_account_id: ID | null;
+  payer_account_name: string | null;
+  payer_bank_name: string | null;
+  payer_holder_name: string | null;
+  payer_account_tail: string | null;
+  trade_no: string | null;
+  paid_at: string;
+  operator_id: ID;
+  operator_name: string;
+  remark: string | null;
+  status: UnloadPaymentStatus;
+  revoked_at: string | null;
+  revoked_by: ID | null;
+  revoke_reason: string | null;
+  created_at: string;
+  detail_count: number;
+}
+
+export interface UnloadPaymentDetailRow {
+  id: ID;
+  payment_id: ID;
+  unload_record_id: ID;
+  order_no: string;
+  business_date: string;
+  vehicle_no: string | null;
+  weight_01kg: number | null;
+  rate_fen_per_ton: number | null;
+  amount_fen: number;
+  paid_fen_before: number;
+  pay_amount_fen: number;
+  balance_after_fen: number;
+}
+
+export interface UnloadPaymentDetailView {
+  payment: UnloadPaymentRow;
+  details: UnloadPaymentDetailRow[];
+}
+
+export interface UnloadPaymentFilters {
+  date_from?: string | null;
+  date_to?: string | null;
+  worker_id?: ID | null;
+  status?: UnloadPaymentStatus | null;
+  page?: number | null;
+  page_size?: number | null;
+}
+
+export interface UnloadPaymentSummary {
+  paid_fen: number;
+  today_paid_fen: number;
+  month_paid_fen: number;
+  unpaid_all_fen: number;
+}
+
+export interface UnloadPaymentPage {
+  rows: UnloadPaymentRow[];
+  total: number;
+  page: number;
+  page_size: number;
+  summary: UnloadPaymentSummary;
 }

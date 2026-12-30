@@ -22,10 +22,12 @@ export type MastersSection =
   | "grades"
   | "banks"
   | "warehouses"
-  | "prices";
-/** 这两个分区已并入系统设置（05 §3）。名字留着只为把旧链接——收藏夹、聊天里贴过的地址、
- *  文档里的 `/masters/options`——跳到新位置，而不是落回品种页让人以为点错了。 */
-export type MastersLegacySection = "options" | "settings";
+  | "prices"
+  | "unloadRates";
+/** 这些分区已迁走（05 §3）：options/settings 并入系统设置；unloadWorkers 并入「卸货管理」页。
+ *  名字留着只为把旧链接——收藏夹、聊天里贴过的地址、文档里的 `/masters/unloadWorkers`——跳到新位置，
+ *  而不是落回品种页让人以为点错了。 */
+export type MastersLegacySection = "options" | "settings" | "unloadWorkers";
 export type MastersSectionInput = MastersSection | MastersLegacySection;
 
 /** 真正成 tab、可被检索的功能分区（不含上面两个旧链接兼容段） */
@@ -36,6 +38,7 @@ export const MASTERS_TABS: { key: MastersSection; label: string; desc?: string }
   { key: "banks", label: "开户银行", desc: "结算付款的银行名单" },
   { key: "warehouses", label: "仓房与货位", desc: "仓房、货位与核定容量" },
   { key: "prices", label: "收购价目表", desc: "分品种分等级的挂牌收购价" },
+  { key: "unloadRates", label: "卸货单价", desc: "按品种、工人维护卸货吨价" },
 ];
 
 /* ──────────────────────────────  台账报表 /reports  ────────────────────────────── */
@@ -60,6 +63,7 @@ export type SystemSection =
   | "shift"
   | "window"
   | "appearance"
+  | "nav"
   | "basics"
   | "options"
   | "settings"
@@ -73,6 +77,7 @@ export const SYSTEM_TABS: { key: SystemSection; label: string; desc?: string }[]
   { key: "shift", label: "日结交班", desc: "封账前的挂起清单" },
   { key: "window", label: "窗口", desc: "关闭主窗口是退出还是藏进托盘，只影响本机" },
   { key: "appearance", label: "外观与主题", desc: "显示模式与色板，只影响本机" },
+  { key: "nav", label: "导航设置", desc: "定制侧栏菜单显示哪些页面、排列顺序，只跟本账号走" },
   // 这一节不给 desc：页头那句「基础设置 · …」之前重复了节内已经在说的东西，去掉后只剩标题本身
   { key: "basics", label: "基础设置" },
   { key: "options", label: "常用语/快捷选项", desc: "作废事由、拒收原因等六类下拉话术，全站共用一份字典" },
@@ -149,7 +154,7 @@ const ANCHOR_GROUPS: {
       { heading: "化验区", hint: "水分、杂质等质检录入" },
       { heading: "过磅画面", hint: "抓拍摄像头取景" },
       { heading: "在途作业", hint: "已上磅未完成的单" },
-      { heading: "出库草稿", hint: "未提交的销售出库单" },
+      { heading: "单据草稿", hint: "未完成的销售单和登记出库单" },
     ],
   },
   {

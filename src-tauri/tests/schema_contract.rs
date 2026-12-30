@@ -520,7 +520,11 @@ fn every_migration_file_is_registered() {
 ///  第 33 张是 0046 的 `bank` 开户银行两级字典，02 §M6；
 ///  第 34、35 张是 0047 的 `payment_method_def` 与 0009 的 `card`（§9.26/§9.36）；
 /// 第 36、37 张是 0052 的 `disbursement_org` / `party_disbursement_contract`——代发资格与签约；
-///  第 38 张是 0056 的 `fund_account` 企业资金账户，见 §9.39；0057 新增农户单位收款账户，见 §9.40）
+///  第 38 张是 0056 的 `fund_account` 企业资金账户，见 §9.39；0057 新增农户单位收款账户，见 §9.40；
+/// 第 39–43 张是 0060 卸货管理五张表（0064 起退场）；
+/// 第 39–44 张现为 0064_fee_unify 的费用引擎六张表，见 §9.41–§9.45；
+///  第 45 张是 0061 的 `stock_transfer` 库存调拨单，见 §9.46；
+///  第 46、47 张是 0062 的 `stock_count` / `stock_loss` 盘点与损耗单，见 §9.47/§9.48）
 #[test]
 fn doc_section9_table_set_matches_database() {
     let doc = parse_doc();
@@ -532,7 +536,7 @@ fn doc_section9_table_set_matches_database() {
         declared, actual,
         "§9 声明的表与实际库不一致（左=文档 右=实际）。schema_migration 已由执行器建，不参与比对"
     );
-    assert_eq!(declared.len(), 38, "§9 应当是 38 张表");
+    assert_eq!(declared.len(), 47, "§9 应当是 47 张表（含 0064 费用六表、0061 调拨、0062 盘点/损耗）");
 }
 
 /// 剥掉部分索引写法带来的 `WHERE ...` 尾巴：`UNIQUE WHERE NOT NULL` 描述的是
@@ -2445,4 +2449,108 @@ fn migration_0057_preserves_existing_party_bank_details() {
     assert_eq!(accounts[0].holder,"甲");
     assert!(accounts[0].is_default);
     assert!(banghe_lib::party_banks::list(&conn,9552).unwrap().is_empty());
+}
+
+/// 0059 补种子：内置「民营银行」总行与其下网点「浙江网商银行股份有限公司」。
+/// 新库必须自带这对候选，且总行排在已启用的开户行下拉里（is_active=1）。
+#[test]
+fn migration_0059_seeds_private_bank_branch() {
+    let conn = in_memory_migrated("test", MIGRATIONS).unwrap();
+    let rows = banghe_lib::masters::list_banks(&conn).unwrap();
+    let head = rows
+        .iter()
+        .find(|b| b.parent_id.is_none() && b.name == "民营银行")
+        .expect("应内置「民营银行」总行");
+    assert_eq!(head.is_active, 1);
+    assert_eq!(head.sort_order, 230);
+    let child = rows
+        .iter()
+        .find(|b| b.parent_id == Some(head.id) && b.name == "浙江网商银行股份有限公司")
+        .expect("「民营银行」下应内置「浙江网商银行股份有限公司」");
+    assert_eq!(child.is_active, 1);
+    assert_eq!(
+        rows.iter().filter(|b| b.parent_id.is_none() && b.name == "民营银行").count(),
+        1,
+        "新库只应有一条「民营银行」总行"
+    );
+}
+
+/// 升级到 0059 时，站长此前已自建过「民营银行」/同名网点不能被覆盖或插重：
+/// 保留原行的 id、排序与启停状态，只把缺失的那一层补上。
+#[test]
+fn migration_0059_keeps_user_built_private_bank_rows() {
+    let idx = MIGRATIONS.iter().position(|m| m.name == "0059_bank_private_seed.sql").unwrap();
+    let mut conn = in_memory_migrated("test", &MIGRATIONS[..idx]).unwrap();
+    conn.execute(
+        "INSERT INTO bank (parent_id, name, sort_order, is_active, created_at)
+         VALUES (NULL, '民营银行', 999, 0, '2026-01-01T00:00:00.000+08:00')",
+        [],
+    )
+    .unwrap();
+    migrate::apply_with(&mut conn, "test", None, None, &MIGRATIONS[..=idx]).unwrap();
+
+    let rows = banghe_lib::masters::list_banks(&conn).unwrap();
+    let heads: Vec<_> = rows
+        .iter()
+        .filter(|b| b.parent_id.is_none() && b.name == "民营银行")
+        .collect();
+    assert_eq!(heads.len(), 1, "已有同名总行时不得再插一条");
+    assert_eq!((heads[0].sort_order, heads[0].is_active), (999, 0), "用户自建行的排序与停用状态应保留");
+    let children: Vec<_> = rows
+        .iter()
+        .filter(|b| b.parent_id == Some(heads[0].id) && b.name == "浙江网商银行股份有限公司")
+        .collect();
+    assert_eq!(children.len(), 1, "缺失的同名网点应补挂到用户自建的总行下");
+}
+
+/// §5.6：升级前必须先检查旧库负扣款。命中时报告并终止升级，不执行任何脚本、不改账；
+/// 修正数据后再升级应成功，新增列为 0，不补费用记录（0060 建表、0064 已统一为 fee_*）。
+#[test]
+fn migration_0060_precheck_aborts_on_negative_legacy_deduction() {
+    let idx = MIGRATIONS.iter().position(|m| m.name == "0060_unload.sql").unwrap();
+    let mut conn = in_memory_migrated("test", &MIGRATIONS[..idx]).unwrap();
+    // 旧表 weigh_order 没有扣款非负约束，历史脏数据可能出现负的合计扣款
+    conn.execute(
+        "INSERT INTO party (name, party_type, created_at, created_by)
+         VALUES ('旧库农户','farmer','2025-01-01T08:00:00.000+08:00',1)",
+        [],
+    )
+    .unwrap();
+    let party_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO weigh_order (order_no, station_id, business_date, status, party_id, variety_id,
+             deduct_total_01kg, deduction_fee_fen, weight_source, registered_by, registered_at, created_at, created_by)
+         VALUES ('OLD-NEG-1', 1, '2025-01-01', 'settled', ?1, 1, 0, -5000, 'scale', 1,
+                 '2025-01-01T08:00:00.000+08:00', '2025-01-01T08:00:00.000+08:00', 1)",
+        rusqlite::params![party_id],
+    )
+    .unwrap();
+
+    let err = migrate::apply_with(&mut conn, "test", None, None, MIGRATIONS).unwrap_err();
+    assert!(matches!(err, migrate::MigrateError::Precheck { .. }), "应报告负扣款并终止升级：{err}");
+    assert!(err.to_string().contains("负数"), "错误信息应指明负扣款：{err}");
+    let applied = migrate::applied_names(&conn).unwrap();
+    assert!(!applied.iter().any(|n| n == "0060_unload.sql"), "预检失败时不得执行 0060 及之后脚本");
+    let has_unload: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='unload_record'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(has_unload, 0, "预检失败时不应建卸货表");
+    let ded: i64 = conn
+        .query_row("SELECT deduction_fee_fen FROM weigh_order WHERE order_no='OLD-NEG-1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ded, -5000, "系统不得擅自修改异常历史数据");
+
+    // 业务核对修正后再升级：正常通过，新增列 0，不补费用作业（0064 后账在 fee_record）
+    conn.execute("UPDATE weigh_order SET deduction_fee_fen = 0 WHERE order_no='OLD-NEG-1'", []).unwrap();
+    migrate::apply_with(&mut conn, "test", None, None, MIGRATIONS).unwrap();
+    let (ded2, fee_ded, recs): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT o.deduction_fee_fen, o.fee_deduction_fen,
+                    (SELECT COUNT(*) FROM fee_record r WHERE r.doc_kind = 'inbound' AND r.doc_id = o.id)
+             FROM weigh_order o WHERE o.order_no='OLD-NEG-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((ded2, fee_ded, recs), (0, 0, 0), "历史单新增列为 0 且不补作业");
 }

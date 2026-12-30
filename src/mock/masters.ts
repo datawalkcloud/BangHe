@@ -186,6 +186,8 @@ export const banks: Bank[] = [
   { id: 10, parent_id: 3, name: "中国邮政储蓄银行周口市川汇区支行", sort_order: 10, is_active: 1 },
   { id: 11, parent_id: 4, name: "中国农业银行西华县支行", sort_order: 10, is_active: 1 },
   { id: 12, parent_id: 7, name: "周口市川汇区郑杭村镇银行", sort_order: 10, is_active: 1 },
+  { id: 13, parent_id: null, name: "民营银行", sort_order: 230, is_active: 1 },
+  { id: 14, parent_id: 13, name: "浙江网商银行股份有限公司", sort_order: 10, is_active: 1 },
 ];
 
 /** 演示档案的开户行候选：从字典里挑启用行（含网点），与下拉所见一致 */

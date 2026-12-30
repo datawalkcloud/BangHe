@@ -6,6 +6,107 @@
  *   export const api = { orders: (f) => invoke<PageResult<WeighOrder>>("order_list", { f }) , ... }
  * 页面与组件一行不改（05 §8）。
  */
+
+/* ------------------------------------------------------------------ 卸货（浏览器演示内部账）
+ * 卸货业务已统一为费用引擎（src-tauri/src/fees.rs，演示走 fee-mock.ts）；
+ * 这里只保留磅单登记/结算流程内部共用的取价与扣款演算，不再对外提供 unload* 接口。
+ */
+const unloadCfg: UnloadConfig = {
+  enabled: false,
+  default_bearer: "station",
+  weight_basis: "net",
+  default_rate_fen_per_ton: null,
+  worker_required: false,
+  updated_at: null,
+};
+const unloadWorkers: UnloadWorker[] = [];
+const unloadRates: UnloadRate[] = [];
+const unloadRecords: UnloadRecord[] = [];
+const unloadPayments: UnloadPaymentRow[] = [];
+const unloadDetails: UnloadPaymentDetailRow[] = [];
+let unloadSeq = 1;
+
+function uAmountFen(weight01kg: number, rateFenPerTon: number): number {
+  return Math.floor((weight01kg * rateFenPerTon + 5000) / 10000);
+}
+
+function uNow(): string {
+  return new Date().toISOString();
+}
+
+// 取价不再区分人工/机械：只按 工人专属价 → 品种通用价 → 站点默认价
+function uResolveRate(workerId: number | null, varietyId: number | null, overrideRate?: number | null, overrideReason?: string | null): RateDecision {
+  if (overrideRate != null) {
+    if (overrideRate <= 0 || !(overrideReason ?? "").trim()) throw new Error("授权改价必须大于 0 且填写改价原因");
+    return { rate_fen_per_ton: overrideRate, weight_basis: unloadCfg.weight_basis, rate_source: "override", rate_id: null, override_reason: overrideReason!.trim(), message: null };
+  }
+  const hit = (wid: number | null) => unloadRates.find((r) => r.enabled === 1 && r.variety_id === varietyId && r.worker_id === wid);
+  if (workerId != null && varietyId != null) {
+    const wr = hit(workerId);
+    if (wr) return { rate_fen_per_ton: wr.rate_fen_per_ton, weight_basis: wr.weight_basis, rate_source: "worker_rate", rate_id: wr.id, override_reason: null, message: null };
+  }
+  const gr = varietyId != null ? hit(null) : undefined;
+  if (gr) return { rate_fen_per_ton: gr.rate_fen_per_ton, weight_basis: gr.weight_basis, rate_source: "variety_rate", rate_id: gr.id, override_reason: null, message: null };
+  if (unloadCfg.default_rate_fen_per_ton) return { rate_fen_per_ton: unloadCfg.default_rate_fen_per_ton, weight_basis: unloadCfg.weight_basis, rate_source: "station_default", rate_id: null, override_reason: null, message: null };
+  return { rate_fen_per_ton: null, weight_basis: unloadCfg.weight_basis, rate_source: null, rate_id: null, override_reason: null, message: "未设置卸货单价，请联系站长" };
+}
+
+function uPaidOf(recordId: number): number {
+  return unloadDetails
+    .filter((d) => d.unload_record_id === recordId && unloadPayments.some((p) => p.id === d.payment_id && p.status === "normal"))
+    .reduce((s, d) => s + d.pay_amount_fen, 0);
+}
+
+/**
+ * 有效费率（与 unload.rs::effective_rate 同口径）：
+ * - 已确认/自理/作废读落库快照；
+ * - pending 若登记时已锁定吨价（rate_source 与 rate_fen_per_ton 均有值）沿用锁定值，
+ *   之后改价目、改站点默认价不改已登记单；复称只重算重量；
+ * - 尚未选卸货人（unset）或登记时未设价时按当前价目现算。
+ */
+function uRecordRate(r: UnloadRecord): RateDecision {
+  const snapshot = (message: string | null): RateDecision => ({
+    rate_fen_per_ton: r.rate_fen_per_ton, weight_basis: r.weight_basis ?? "net",
+    rate_source: r.rate_source, rate_id: r.rate_id, override_reason: r.override_reason, message,
+  });
+  if (r.status !== "pending") {
+    return snapshot(r.status === "self" ? null : r.rate_fen_per_ton == null ? "未设置卸货单价，请联系站长" : null);
+  }
+  if (r.rate_source != null && r.rate_fen_per_ton != null) return snapshot(null);
+  const d = uResolveRate(
+    r.worker_id, r.variety_id,
+    r.rate_source === "override" ? r.rate_fen_per_ton : null, r.override_reason,
+  );
+  if (r.unload_type === "self") {
+    d.rate_fen_per_ton = null; d.rate_source = null; d.rate_id = null; d.message = null;
+  }
+  return d;
+}
+
+function uToDto(r: UnloadRecord): UnloadRecord {
+  const paid = uPaidOf(r.id);
+  return { ...r, paid_fen: paid, unpaid_fen: Math.max(0, r.amount_fen - paid), payment_status: paid <= 0 ? "unpaid" : paid >= r.amount_fen ? "paid" : "partial" };
+}
+
+function uEstimate(o: WeighOrder, r: UnloadRecord | null, rate: RateDecision, deduct: [number, number, number, number], otherDeductionFen: number): UnloadEstimate {
+  const [pkg, moist, imp, otherKg] = deduct;
+  if (o.net_weight_01kg == null) return { weight_01kg: null, weight_state: "awaiting_weigh", amount_fen: 0, deduction_fen: 0, other_deduction_fen: otherDeductionFen, total_deduction_fen: otherDeductionFen, goods_amount_fen: null, payable_amount_fen: null, message: "待称重" };
+  const settleWeight = o.net_weight_01kg - pkg - moist - imp - otherKg;
+  if (settleWeight <= 0) return { weight_01kg: null, weight_state: "awaiting_settlement", amount_fen: 0, deduction_fen: 0, other_deduction_fen: otherDeductionFen, total_deduction_fen: otherDeductionFen, goods_amount_fen: null, payable_amount_fen: null, message: "待结算" };
+  const basisWeight = rate.weight_basis === "settlement" ? settleWeight : o.net_weight_01kg;
+  const goods = o.price_fen_per_ton != null ? uAmountFen(settleWeight, o.price_fen_per_ton) : null;
+  if (r?.status === "self" || r?.unload_type === "self") return { weight_01kg: basisWeight, weight_state: "self", amount_fen: 0, deduction_fen: 0, other_deduction_fen: otherDeductionFen, total_deduction_fen: otherDeductionFen, goods_amount_fen: goods, payable_amount_fen: goods == null ? null : goods - otherDeductionFen, message: null };
+  if (rate.rate_fen_per_ton == null) return { weight_01kg: basisWeight, weight_state: "no_rate", amount_fen: 0, deduction_fen: 0, other_deduction_fen: otherDeductionFen, total_deduction_fen: otherDeductionFen, goods_amount_fen: goods, payable_amount_fen: goods == null ? null : goods - otherDeductionFen, message: rate.message ?? "未设置卸货单价，请联系站长" };
+  const amount = uAmountFen(basisWeight, rate.rate_fen_per_ton);
+  const deduction = r?.bearer === "farmer" ? amount : 0;
+  const total = otherDeductionFen + deduction;
+  return { weight_01kg: basisWeight, weight_state: "ready", amount_fen: amount, deduction_fen: deduction, other_deduction_fen: otherDeductionFen, total_deduction_fen: total, goods_amount_fen: goods, payable_amount_fen: goods == null ? null : goods - total, message: null };
+}
+
+function uAudit(action: string, entityNo: string, reason: string): void {
+  auditLogs.unshift({ id: auditLogs.length + 1, at: uNow(), actor_id: users[0]?.id ?? 1, actor_name: users[0]?.display_name ?? "站长", action, entity: "unload", entity_no: entityNo, reason, authorized_by: null, result: "ok" });
+}
+
 import type { BankEdit } from "@/lib/party-bank-edit";
 import type {
   AppSetting,
@@ -47,6 +148,22 @@ import type {
   StaffLoadRow,
   Station,
   StockBalanceRow,
+  StockCountCreateInput,
+  StockCountDetail,
+  StockCountFilters,
+  StockCountPage,
+  StockCountReverseInput,
+  StockLossCreateInput,
+  StockLossDetail,
+  StockLossFilters,
+  StockLossPage,
+  StockLossReverseInput,
+  StockSnapshot,
+  StockTransferCreateInput,
+  StockTransferDetail,
+  StockTransferFilters,
+  StockTransferPage,
+  StockTransferReverseInput,
   PartyRankRow,
   Bank,
   UserAccount,
@@ -72,6 +189,15 @@ import type {
   ReconcileConfirmInput,
   ReconcileResult,
   ReconcileRow,
+  RateDecision,
+  UnloadConfig,
+  UnloadEstimate,
+  UnloadPaymentDetailRow,
+  UnloadPaymentRow,
+  UnloadRate,
+  UnloadRecord,
+  UnloadSettleInput,
+  UnloadWorker,
 } from "./types";
 import type { CardStatus, DeviceStatus, FundAccount, FundAccountSaveInput, OrderStatus, PaperKind, PaymentMethod, PaymentMethodDef, PrintChannel } from "@/lib/constants";
 import { DEFAULT_GRADE_TEMPLATE, PARTY_TYPE, VOID_REASON_MIN } from "@/lib/constants";
@@ -128,13 +254,26 @@ import {
 import {
   captureOutbound,
   completeOutbound,
+  createStockCount,
+  createStockLoss,
+  createStockTransfer,
   deleteOutbound,
   getOutbound,
+  getStockCount,
+  getStockLoss,
+  getStockTransfer,
   listOutbound,
+  listStockCounts,
+  listStockLosses,
+  listStockTransfers,
   reverseOutbound,
+  reverseStockCount,
+  reverseStockLoss,
+  reverseStockTransfer,
   saveOutbound,
   stockBalance,
   stockMovements,
+  stockSnapshot,
   voidOutbound,
   warehouseTotals,
 } from "./outbound";
@@ -649,6 +788,8 @@ export const api = {
       if (f.varietyId && f.varietyId !== "all" && o.variety_id !== f.varietyId) return false;
       // 类别过滤：比对品种的多级分类文本（seed 与改判时都写在 order.variety_category 上，与真库同源）
       if (f.category && f.category !== "all" && o.variety_category !== f.category) return false;
+      // 等级过滤：与真库 `list_orders` 同源，等值比对磅单上落的那串等级文本
+      if (f.grade && f.grade !== "all" && o.grade !== f.grade) return false;
       if (f.paymentStatus && f.paymentStatus !== "all" && o.payment_status !== f.paymentStatus) return false;
       if (f.weightSource && f.weightSource !== "all" && o.weight_source !== f.weightSource) return false;
       if (f.partyId && f.partyId !== "all" && o.party_id !== f.partyId) return false;
@@ -1225,6 +1366,12 @@ export const api = {
   async varietyGrades(varietyId: number): Promise<VarietyGrade[]> {
     await sleep(0);
     return varietyGrades.filter((g) => g.variety_id === varietyId).map((g) => ({ ...g }));
+  },
+
+  /** 全部品种的等级整表（与真库 `master_variety_grades_all` 同形）：磅单中心「等级」筛选的跨品种候选 */
+  async varietyGradesAll(): Promise<VarietyGrade[]> {
+    await sleep(0);
+    return varietyGrades.map((g) => ({ ...g }));
   },
 
   /**
@@ -2170,6 +2317,11 @@ export const api = {
     allow_no_card?: boolean;
     registered_by: number;
     weight_source: "scale" | "manual";
+    /** 制单时选定的卸货人/班组（开启「卸货人必填」时必传），与 unload_self 互斥 */
+    unload_worker_id?: number | null;
+    fees?: unknown[];
+    /** 制单时选定「农户自理（无工费）」 */
+    unload_self?: boolean;
     /** 磅单自定义字段值（03 §9.32，entity="weigh_order"）。缺省＝这次不碰值表。与 Rust `CreateOrderInput::custom_values` 同口径 */
     custom_values?: CustomFieldValue[];
   }): Promise<WeighOrder> {
@@ -2196,6 +2348,21 @@ export const api = {
       throw new Error(
         `卡 ${card_no} 还挂着没做完的单 ${held.order_no}（${held.party_name}），一张卡不能同时开两张单：请先给那张单退卡，或换一张空闲卡`,
       );
+    }
+    // 卸货管理「卸货人必填」：与 Rust unload::check_create_assignment 同口径
+    const unloadSelf = input.unload_self === true;
+    const unloadWorkerId = input.unload_worker_id ?? null;
+    let unloadWorker: UnloadWorker | null = null;
+    if (unloadCfg.enabled) {
+      if (unloadSelf && unloadWorkerId != null) throw new Error("卸货负责人只能选择卸货人/班组或农户自理之一");
+      if (!unloadSelf && unloadWorkerId == null && unloadCfg.worker_required) {
+        throw new Error("本站已开启「卸货人必填」：请先选择卸货人/班组（或农户自理）再取号制单");
+      }
+      if (!unloadSelf && unloadWorkerId != null) {
+        unloadWorker = unloadWorkers.find((x) => x.id === unloadWorkerId) ?? null;
+        if (!unloadWorker) throw new Error("所选卸货人/班组不存在或不属于本站");
+        if (unloadWorker.enabled !== 1) throw new Error(`卸货工人「${unloadWorker.name}」已停用，不能承接新单`);
+      }
     }
     const date = todayKey();
     const now = new Date();
@@ -2273,6 +2440,27 @@ export const api = {
       custom_fields: [],
     };
     orders.unshift(o);
+    // 卸货管理启用时同事务插入唯一 pending 记录；建单已选卸货人/自理则直接落到记录并锁定当时吨价
+    if (unloadCfg.enabled) {
+      const ts = uNow();
+      const rate = unloadWorker ? uResolveRate(unloadWorker.id, o.variety_id) : null;
+      unloadRecords.push({
+        id: unloadSeq++, station_id: station.id, order_id: o.id, order_no: o.order_no, vehicle_no: o.vehicle_no,
+        business_date: o.business_date, status: "pending",
+        unload_type: unloadSelf ? "self" : unloadWorker ? "manual" : "unset",
+        worker_id: unloadWorker?.id ?? null, worker_name: unloadWorker?.name ?? null,
+        variety_id: o.variety_id, variety_name: o.variety_name,
+        bearer: unloadSelf ? "self" : unloadWorker ? unloadCfg.default_bearer : null,
+        weight_basis: unloadWorker ? rate!.weight_basis : null,
+        weight_01kg: null,
+        rate_id: unloadWorker ? rate!.rate_id : null,
+        rate_source: unloadWorker ? rate!.rate_source : null,
+        rate_fen_per_ton: unloadWorker ? rate!.rate_fen_per_ton : null,
+        override_reason: null, amount_fen: 0, deduction_fen: 0, operator_id: input.registered_by,
+        confirmed_by: null, confirmed_at: null, version: 1, created_at: ts, updated_at: ts, remark: null,
+        paid_fen: 0, unpaid_fen: 0, payment_status: "unpaid",
+      });
+    }
     // 制单当场填的磅单自定义字段：号取成、单落下之后才挂值，再回读带出（与 Rust create_order 事务后 load_order_full 同形）
     if (pending) commitCustomFieldValues("weigh_order", o.id, null, pending);
     o.custom_fields = valuesOfEntity("weigh_order", o.id);
@@ -2514,6 +2702,9 @@ export const api = {
     payee_choice?: "self" | "org" | "unset" | null;
     /** 当场付款的我方资金账户 id（0056） */
     payee_account_id?: number | null; payer_account_id?: number | null;
+    /** 卸货联动预览（有关联卸货记录时必带，与 Rust orders::SettleInput.unload 同口径） */
+    unload?: UnloadSettleInput | null;
+    fee_deduction_fen?: number | null;
   }): Promise<{ order: WeighOrder; settlement: Settlement } | null> {
     await sleep(160);
     // 改价事由：**选填**，与 Rust `orders.rs::settle`、本文件 `setOrderPrice` 同一套判据。
@@ -2558,7 +2749,49 @@ export const api = {
     const settleWeight = o.net_weight_01kg - deduct;
     if (settleWeight <= 0) return null;
     const goods = amountFen(settleWeight, input.price_fen_per_ton);
-    const payable = goods - input.deduction_fee_fen;
+    let unloadDeductionFen = 0;
+    let totalDeductionFen = input.deduction_fee_fen;
+    const unloadRec = unloadRecords.find((r) => r.order_id === o.id) ?? null;
+    if (unloadRec) {
+      if (unloadRec.status !== "pending") throw new Error("卸货记录已确认或已作废，不能再次结算");
+      if (unloadRec.unload_type === "unset") throw new Error("请先在卸货区选择卸货人/班组（或农户自理）再结算");
+      const u = input.unload;
+      if (!u) throw new Error(`磅单 ${o.order_no} 已有卸货明细，结算时必须携带 unload 预览核对信息`);
+      if (u.expected_version !== unloadRec.version) throw new Error("本单卸货信息已变化，请刷新预览后重新确认");
+      const rate = uRecordRate(unloadRec);
+      const isSelf = unloadRec.unload_type === "self";
+      const est = uEstimate(o, uToDto(unloadRec), rate, [input.package_deduct_01kg, input.moisture_deduct_01kg, input.impurity_deduct_01kg, input.other_deduct_01kg], u.other_deduction_fen);
+      if (!isSelf && est.weight_state !== "ready") throw new Error(est.message ?? "卸货计费信息未齐备，请重新确认");
+      const expectedAmount = isSelf ? 0 : est.amount_fen;
+      const expectedDeduction = isSelf ? 0 : est.deduction_fen;
+      const expectedRate = isSelf ? null : rate.rate_fen_per_ton;
+      if (u.weight_01kg !== (est.weight_01kg ?? 0) || u.amount_fen !== expectedAmount
+        || u.deduction_fen !== expectedDeduction || u.rate_fen_per_ton !== expectedRate) {
+        throw new Error("卸货预览与当前单据不符（重量、吨价或工费已变化），请刷新后重新确认");
+      }
+      if (u.other_deduction_fen + u.deduction_fen !== input.deduction_fee_fen) {
+        throw new Error("合计扣款与其他扣款 + 卸货扣款不一致，请重新确认");
+      }
+      unloadDeductionFen = expectedDeduction;
+      totalDeductionFen = input.deduction_fee_fen;
+      const nowU = uNow();
+      unloadRec.status = isSelf ? "self" : "confirmed";
+      unloadRec.weight_01kg = isSelf ? null : est.weight_01kg;
+      unloadRec.rate_fen_per_ton = expectedRate;
+      unloadRec.rate_source = isSelf ? null : rate.rate_source;
+      unloadRec.rate_id = isSelf ? null : rate.rate_id;
+      unloadRec.weight_basis = isSelf ? null : rate.weight_basis;
+      unloadRec.amount_fen = expectedAmount;
+      unloadRec.deduction_fen = expectedDeduction;
+      unloadRec.confirmed_by = isSelf ? null : users[0]?.id ?? 1;
+      unloadRec.confirmed_at = isSelf ? null : nowU;
+      unloadRec.version += 1;
+      unloadRec.updated_at = nowU;
+      uAudit("unload.confirm", o.order_no, `工费 ${(expectedAmount / 100).toFixed(2)} 元，农户扣款 ${(expectedDeduction / 100).toFixed(2)} 元`);
+    } else if (input.unload && (input.unload.amount_fen > 0 || input.unload.deduction_fen > 0)) {
+      throw new Error("该磅单没有卸货明细，不能确认卸货工费");
+    }
+    const payable = goods - totalDeductionFen;
     // 结算时改判的等级随单落下；化验报告上的判定本身永不改写（复检另立新单，不变式 7）
     if (targetGrade) o.grade = targetGrade as WeighOrder["grade"];
     // 以下三段与 Rust `orders.rs::settle` 逐字同口径：不带 paid_amount_fen ＝全额付清，
@@ -2594,7 +2827,8 @@ export const api = {
       price_list_id: listId,
       price_override_reason: overrideReason,
       goods_amount_fen: goods,
-      deduction_fee_fen: input.deduction_fee_fen,
+      deduction_fee_fen: totalDeductionFen,
+      fee_deduction_fen: unloadDeductionFen,
       payable_amount_fen: payable,
       status: "settled" as OrderStatus,
       settled_at: now,
@@ -2671,7 +2905,7 @@ export const api = {
       total_deduct_01kg: deduct,
       total_settle_01kg: settleWeight,
       total_goods_fen: goods,
-      total_deduction_fen: input.deduction_fee_fen,
+      total_deduction_fen: totalDeductionFen,
       total_advance_fen: 0,
       payable_fen: payable,
       paid_fen: o.paid_amount_fen,
@@ -3589,6 +3823,62 @@ export const api = {
   async stockMovements(f: MovementFilters): Promise<MovementPage> {
     await sleep(0);
     return stockMovements(f);
+  },
+
+  /* ------------------------------------------------------------ 库存调拨（0061） */
+  async stockTransferCreate(i: StockTransferCreateInput): Promise<StockTransferDetail> {
+    await sleep(0);
+    return createStockTransfer(i);
+  },
+  async stockTransferList(f: StockTransferFilters): Promise<StockTransferPage> {
+    await sleep(0);
+    return listStockTransfers(f);
+  },
+  async stockTransferGet(id: number): Promise<StockTransferDetail | null> {
+    await sleep(0);
+    return getStockTransfer(id);
+  },
+  async stockTransferReverse(i: StockTransferReverseInput): Promise<StockTransferDetail> {
+    await sleep(0);
+    return reverseStockTransfer(i);
+  },
+
+  /* ------------------------------------------------ 库存盘点与损耗（0062） */
+  async stockSnapshot(warehouseId: number, varietyId: number): Promise<StockSnapshot> {
+    await sleep(0);
+    return stockSnapshot(warehouseId, varietyId);
+  },
+  async stockCountCreate(i: StockCountCreateInput): Promise<StockCountDetail> {
+    await sleep(0);
+    return createStockCount(i);
+  },
+  async stockCountList(f: StockCountFilters): Promise<StockCountPage> {
+    await sleep(0);
+    return listStockCounts(f);
+  },
+  async stockCountGet(id: number): Promise<StockCountDetail | null> {
+    await sleep(0);
+    return getStockCount(id);
+  },
+  async stockCountReverse(i: StockCountReverseInput): Promise<StockCountDetail> {
+    await sleep(0);
+    return reverseStockCount(i);
+  },
+  async stockLossCreate(i: StockLossCreateInput): Promise<StockLossDetail> {
+    await sleep(0);
+    return createStockLoss(i);
+  },
+  async stockLossList(f: StockLossFilters): Promise<StockLossPage> {
+    await sleep(0);
+    return listStockLosses(f);
+  },
+  async stockLossGet(id: number): Promise<StockLossDetail | null> {
+    await sleep(0);
+    return getStockLoss(id);
+  },
+  async stockLossReverse(i: StockLossReverseInput): Promise<StockLossDetail> {
+    await sleep(0);
+    return reverseStockLoss(i);
   },
 
   /* ---------------------------------------------------- 农户签约与粮款代发（03 §9.37/§9.38） */

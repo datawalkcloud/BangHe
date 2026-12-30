@@ -183,6 +183,18 @@ pub struct MovementRow {
     pub operator_name: String,
     pub reversal_of_id: Option<i64>,
     pub remark: Option<String>,
+    /// 库存调拨单（0061）：调拨原行与红冲行都挂它，普通入出库行为空。
+    pub transfer_id: Option<i64>,
+    pub transfer_no: Option<String>,
+    /// 库存盘点单（0062）：盘盈/盘亏及其红冲挂它；账平盘点不产流水。
+    pub count_id: Option<i64>,
+    pub count_no: Option<String>,
+    /// 损耗单（0062）：损耗出仓及其红冲回仓挂它。
+    pub loss_id: Option<i64>,
+    pub loss_no: Option<String>,
+    /// 红冲行指回的那条**原流水**的方向（复查 §6：红冲行自身 kind 是反向，业务定名必须
+    /// 看原业务——盘亏的红冲行 kind=in，按本行显示就成了「盘盈」）。普通行为空。
+    pub reversal_of_kind: Option<String>,
 }
 
 /// 流水行的统一读法（本模块的流水页与 `crate::outbound` 的详情页共用一份，
@@ -198,16 +210,24 @@ pub(crate) const MOVE_SELECT: &str = "SELECT m.id, m.kind,
        m.from_warehouse_id, fw.name,
        m.to_warehouse_id, tw.name,
        m.amount_fen, m.business_date, m.operated_at,
-       COALESCE(u.display_name, '—'), m.reversal_of_id, m.remark
-  FROM stock_movement m
-  LEFT JOIN warehouse       wh ON wh.id = (CASE WHEN m.kind = 'in' THEN m.to_warehouse_id ELSE m.from_warehouse_id END)
-  LEFT JOIN weigh_order     o  ON o.id  = m.order_id
-  LEFT JOIN outbound_order  ob ON ob.id = m.outbound_id
-  LEFT JOIN party           p  ON p.id  = m.party_id
-  LEFT JOIN grain_variety   v  ON v.id  = m.variety_id
-  LEFT JOIN warehouse       fw ON fw.id = m.from_warehouse_id
-  LEFT JOIN warehouse       tw ON tw.id = m.to_warehouse_id
-  LEFT JOIN user_account    u  ON u.id  = m.operator_id";
+         COALESCE(u.display_name, '—'), m.reversal_of_id, m.remark,
+         m.transfer_id, st.transfer_no,
+         m.count_id, sc.count_no,
+         m.loss_id, sl.loss_no,
+         rovk.kind
+   FROM stock_movement m
+   LEFT JOIN warehouse       wh ON wh.id = (CASE WHEN m.kind = 'in' THEN m.to_warehouse_id ELSE m.from_warehouse_id END)
+   LEFT JOIN weigh_order     o  ON o.id  = m.order_id
+   LEFT JOIN outbound_order  ob ON ob.id = m.outbound_id
+   LEFT JOIN party           p  ON p.id  = m.party_id
+   LEFT JOIN grain_variety   v  ON v.id  = m.variety_id
+   LEFT JOIN warehouse       fw ON fw.id = m.from_warehouse_id
+   LEFT JOIN warehouse       tw ON tw.id = m.to_warehouse_id
+   LEFT JOIN user_account    u  ON u.id  = m.operator_id
+   LEFT JOIN stock_transfer  st ON st.id = m.transfer_id
+   LEFT JOIN stock_count     sc ON sc.id = m.count_id
+   LEFT JOIN stock_loss      sl ON sl.id = m.loss_id
+   LEFT JOIN stock_movement  rovk ON rovk.id = m.reversal_of_id";
 
 pub(crate) fn map_move_row(r: &rusqlite::Row) -> rusqlite::Result<MovementRow> {
     Ok(MovementRow {
@@ -236,6 +256,13 @@ pub(crate) fn map_move_row(r: &rusqlite::Row) -> rusqlite::Result<MovementRow> {
         operator_name: r.get(22)?,
         reversal_of_id: r.get(23)?,
         remark: r.get(24)?,
+        transfer_id: r.get(25)?,
+        transfer_no: r.get(26)?,
+        count_id: r.get(27)?,
+        count_no: r.get(28)?,
+        loss_id: r.get(29)?,
+        loss_no: r.get(30)?,
+        reversal_of_kind: r.get(31)?,
     })
 }
 
@@ -263,6 +290,9 @@ pub struct MovementFilters {
 pub struct MovementPage {
     pub rows: Vec<MovementRow>,
     pub total: i64,
+    /// **筛选范围内全部流水**的带符号净变动（0.1kg），与 total 同一条 WHERE。
+    /// 页头合计读它，不拿首页行自加——流水超过一页时「当前筛选净变动」必须仍是全量口径（复查 §6）。
+    pub net_01kg: i64,
 }
 
 /// 流水账：倒序分页。「谁在什么时候把多少粮挪进挪出了哪个仓」的原始凭据。
@@ -275,7 +305,9 @@ pub fn movements(conn: &Connection, f: &MovementFilters) -> Result<MovementPage,
     let mut n = 0usize;
     let mut push = |frag: &str, val: Box<dyn rusqlite::ToSql>| {
         n += 1;
-        where_sql.push_str(&frag.replace('$', &n.to_string()));
+        // `$` → `?N` 编号占位符（不是把数字内联进 SQL：那会让绑定参数数对不上，
+        // InvalidParameterCount——流水页带任何筛选都会报「统计库存流水失败」）
+        where_sql.push_str(&frag.replace('$', &format!("?{n}")));
         args.push(val);
     };
     if let Some(w) = f.warehouse_id {
@@ -302,6 +334,18 @@ pub fn movements(conn: &Connection, f: &MovementFilters) -> Result<MovementPage,
         )
         .map_err(|e| format!("统计库存流水失败：{e}"))?;
 
+    // 全量净变动与 total 同一条 WHERE、同一批参数：屏显合计＝筛选范围内所有行之和，不分页
+    let net_01kg: i64 = conn
+        .query_row(
+            &format!(
+                "SELECT COALESCE(SUM(CASE WHEN m.kind = 'in' THEN m.weight_01kg ELSE -m.weight_01kg END), 0)
+                   FROM stock_movement m{where_sql}"
+            ),
+            rusqlite::params_from_iter(args.iter()),
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("汇总库存流水净变动失败：{e}"))?;
+
     n += 1;
     let limit_at = n.to_string();
     n += 1;
@@ -314,7 +358,7 @@ pub fn movements(conn: &Connection, f: &MovementFilters) -> Result<MovementPage,
         .query_map(rusqlite::params_from_iter(args.iter()), map_move_row)
         .and_then(|m| m.collect::<Result<Vec<_>, _>>())
         .map_err(|e| format!("读取库存流水失败：{e}"))?;
-    Ok(MovementPage { rows, total })
+    Ok(MovementPage { rows, total, net_01kg })
 }
 
 fn offset((page, size): (i64, i64)) -> i64 {
@@ -595,6 +639,112 @@ pub fn opening_01kg(conn: &Connection, warehouse_id: i64) -> Result<Option<i64>,
     .map_err(|e| format!("读取期初建账失败：{e}"))
 }
 
+// ================================================================ 快照与库存版本（0062）
+
+/// 某 仓房 × 品种 的待入账量（0.1kg）：粮已卸磅、净重已知但未结算，**不计入结存**。
+/// 盘点弹窗拿它提醒「实盘请排除待入账」，确认闸口也按它拦（§6.1 核对范围）。
+/// 与 [`balance`] 的待入账列同一个 WHERE，不另写判据。
+pub fn pending_in_01kg(conn: &Connection, warehouse_id: i64, variety_id: i64) -> Result<i64, String> {
+    let sql = format!(
+        "SELECT COALESCE(SUM(o.net_weight_01kg), 0) FROM weigh_order o
+          WHERE {PENDING_IN_WHERE} AND o.warehouse_id = ?1 AND o.variety_id = ?2"
+    );
+    conn.query_row(&sql, params![warehouse_id, variety_id], |r| r.get::<_, i64>(0))
+        .map_err(|e| format!("查询待入账量失败：{e}"))
+}
+
+/// 某 仓房 × 品种 的库存版本指纹（§8.2 并发控制）。盘点/损耗确认时原样带回，
+/// 服务端在写事务内重算比对，不一致就拒绝过账——旧弹窗拿着旧账面提交不了账。
+///
+/// 刻意用**派生指纹**而不是触发器计数器：四个分量都是现算的聚合，任何改变
+/// 该格库存语义的操作都必然掀动其中至少一项——
+///  - 流水新增/删除：条数与 MAX(id) 变（id 单调，删一行再补一行也拦得住）；
+///  - 流水修改：全仓的改写路径（入仓投影、期初、红冲补行）都会把 `operated_at`
+///    推到当下，MAX(operated_at) 与数量/条数分量必动；
+///  - 待入账变化：磅单分量动（先调走再调回的等量互抵也靠 id 递增拦住，§9 用例 P06）；
+///  - 同格的盘点/损耗单据（含**账平**盘点）：单据分量动，堵住两张旧盘点单同时
+///    对一份账面过账（§8.2「账平也要更新版本」，P07）；
+///  - 盘点/损耗**红冲**：rv2 起单据分量并入 MAX(reversed_at)——账平盘点红冲不产生
+///    任何流水、也不动制单时间，旧 rv1 指纹原地不变，红冲前打开的盘点弹窗仍能按
+///    旧版本过账（复查 §6.3），红冲必须作废同格所有在途确认。
+/// 字符串本身只作等值比较，界面不解读。
+pub fn inventory_revision(conn: &Connection, warehouse_id: i64, variety_id: i64) -> Result<String, String> {
+    let moves: (i64, i64, i64, String) = {
+        let sql = format!(
+            "SELECT COUNT(1),
+                    COALESCE(SUM(CASE WHEN m.kind = 'in' THEN m.weight_01kg ELSE -m.weight_01kg END), 0),
+                    COALESCE(MAX(m.id), 0), COALESCE(MAX(m.operated_at), '')
+               FROM stock_movement m
+              WHERE ({MOVE_WH}) = ?1 AND m.variety_id = ?2"
+        );
+        conn.query_row(&sql, params![warehouse_id, variety_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .map_err(|e| format!("计算库存版本失败：{e}"))?
+    };
+    let pending: (i64, i64, i64) = {
+        let sql = format!(
+            "SELECT COUNT(1), COALESCE(SUM(o.net_weight_01kg), 0), COALESCE(MAX(o.id), 0)
+               FROM weigh_order o
+              WHERE {PENDING_IN_WHERE} AND o.warehouse_id = ?1 AND o.variety_id = ?2"
+        );
+        conn.query_row(&sql, params![warehouse_id, variety_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|e| format!("计算库存版本失败：{e}"))?
+    };
+    let counts: (i64, i64, String, String) = conn
+        .query_row(
+            "SELECT COUNT(1), COALESCE(MAX(id), 0), COALESCE(MAX(operated_at), ''), COALESCE(MAX(reversed_at), '')
+               FROM stock_count WHERE warehouse_id = ?1 AND variety_id = ?2",
+            params![warehouse_id, variety_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(|e| format!("计算库存版本失败：{e}"))?;
+    let losses: (i64, i64, String, String) = conn
+        .query_row(
+            "SELECT COUNT(1), COALESCE(MAX(id), 0), COALESCE(MAX(operated_at), ''), COALESCE(MAX(reversed_at), '')
+               FROM stock_loss WHERE warehouse_id = ?1 AND variety_id = ?2",
+            params![warehouse_id, variety_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(|e| format!("计算库存版本失败：{e}"))?;
+    Ok(format!(
+        "rv2:{mc}:{ms}:{mid}:{mat}|p:{pc}:{ps}:{pid}|c:{cc}:{cid}:{cat}:{crad}|l:{lc}:{lid}:{lat}:{lrad}",
+        mc = moves.0, ms = moves.1, mid = moves.2, mat = moves.3,
+        pc = pending.0, ps = pending.1, pid = pending.2,
+        cc = counts.0, cid = counts.1, cat = counts.2, crad = counts.3,
+        lc = losses.0, lid = losses.1, lat = losses.2, lrad = losses.3,
+    ))
+}
+
+/// 盘点/损耗弹窗打开时的取数快照：账面、待入账、库存版本与取数时间。
+/// 加载失败禁止制单——版本缺了就拦不住并发，账面缺了就是把「查不到」当零。
+#[derive(Debug, Clone, Serialize)]
+pub struct StockSnapshot {
+    pub warehouse_id: i64,
+    pub variety_id: i64,
+    pub balance_01kg: i64,
+    pub pending_in_01kg: i64,
+    pub revision: String,
+    pub fetched_at: String,
+}
+
+pub fn snapshot(conn: &Connection, warehouse_id: i64, variety_id: i64) -> Result<StockSnapshot, String> {
+    // 查询成功但一格流水都没有＝账面真零（§6.1 允许盘启用但无结存行的品种）
+    let balance_01kg = available_01kg(conn, warehouse_id, Some(variety_id))?;
+    let pending_in_01kg = pending_in_01kg(conn, warehouse_id, variety_id)?;
+    let revision = inventory_revision(conn, warehouse_id, variety_id)?;
+    Ok(StockSnapshot {
+        warehouse_id,
+        variety_id,
+        balance_01kg,
+        pending_in_01kg,
+        revision,
+        fetched_at: crate::db::migrate::now_iso(),
+    })
+}
+
 // ==================================================================== Tauri 命令
 
 #[tauri::command]
@@ -605,4 +755,9 @@ pub async fn stock_balance(app: AppHandle) -> Result<Vec<BalanceRow>, String> {
 #[tauri::command]
 pub async fn stock_movements(app: AppHandle, input: MovementFilters) -> Result<MovementPage, String> {
     read_only(&app, move |conn| movements(conn, &input), "库存流水读取").await
+}
+
+#[tauri::command]
+pub async fn stock_snapshot(app: AppHandle, warehouse_id: i64, variety_id: i64) -> Result<StockSnapshot, String> {
+    read_only(&app, move |conn| snapshot(conn, warehouse_id, variety_id), "库存快照读取").await
 }

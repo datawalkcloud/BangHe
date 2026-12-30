@@ -51,7 +51,7 @@ fn new_order(conn: &Connection, party_id: i64, no_hint: &str) -> (i64, String) {
     let o = create_order(
         conn,
         &actor(2, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id, variety_id: Some(first_variety_id(conn)), vehicle_no: Some(no_hint.into()),
             warehouse_id: None, slot_id: None, remark: None, card_no: None, allow_no_card: false, registered_by: None, weight_source: "scale".into(), custom_values: None,
         },

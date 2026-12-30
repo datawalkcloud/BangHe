@@ -33,7 +33,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { announce } from "@/lib/voice-prompt";
 import type { GrainVariety, PriceList, QcReport, Settlement, WeighOrder } from "@/mock/types";
-import type { PaymentMethod } from "@/lib/constants";
+import { type PaymentMethod } from "@/lib/constants";
 import { money, price as fmtPrice, rmbUpper, ton, weight } from "@/lib/format";
 import { previewSettlement } from "@/lib/calc";
 import { lookupPrice, packageDeduct01kg, settleDefaults } from "@/lib/settle-defaults";
@@ -81,7 +81,7 @@ export function SettleForm({
   /** 站点参数 settlement_allow_part_pay：关掉就只能当场付清，不允许挂账 */
   allowCredit: boolean;
   onSettled: (r: SettleOutcome) => void;
-  /** 提交按钮文案，调用场景不同（默认带 F10 提示） */
+  /** 提交按钮文案（当场已付时），调用场景不同（默认带 F10 提示）；挂账时自动换成「确认结算并挂账」 */
   submitLabel?: string;
   /** 提交快捷键，默认 F10；确实不想让人用键提交的场合传 null 关掉 */
   submitHotkey?: string | null;
@@ -125,6 +125,25 @@ export function SettleForm({
   const [impurity, setImpurity] = useState<number>(0);
   const [other, setOther] = useState<number>(0);
   const [feeFen, setFeeFen] = useState<number>(0);
+  /** 通用人工费用：按最终净重/结算重试算本单所有费用项目，对方承担部分从粮款代扣 */
+  const settleW = (order.net_weight_01kg ?? 0) - (pkg + moisture + impurity + other);
+  const { data: feeDoc } = useQuery({
+    queryKey: ["fees", "doc", "inbound", order.id],
+    queryFn: () => api.feeDocGet({ doc_kind: "inbound", doc_id: order.id }),
+    enabled: order.id != null && order.status !== "settled" && order.status !== "voided",
+  });
+  const hasFees = (feeDoc?.items.length ?? 0) > 0;
+  const { data: feePreview, error: feePreviewError } = useQuery({
+    queryKey: ["fees", "preview", order.id, pkg, moisture, impurity, other, settleW],
+    queryFn: () => api.feePreview({ doc_kind: "inbound", doc_id: order.id, weight_01kg: order.net_weight_01kg, settlement_weight_01kg: settleW }),
+    enabled: hasFees && settleW > 0,
+  });
+  const hasUnload = hasFees;
+  const feeDeductionFen = hasFees ? (feePreview?.items ?? []).reduce((sum, it) => sum + (it.record?.is_exempt === 1 ? 0 : it.estimate.deduction_fen), 0) : 0;
+  const totalDeductionFen = feeFen + feeDeductionFen;
+  const unloadItemsText = (feePreview?.items ?? []).filter((it) => it.record?.is_exempt !== 1).map((it) => `${it.item.name} ${it.record?.provider_name ?? "未选"} ${money(it.estimate.amount_fen)}`).join(" · ");
+  const unloadGateMsg = feePreviewError ? (feePreviewError as Error).message : !feePreview ? "正在试算人工费用，请稍候"
+    : (feePreview.items.find((it) => it.record?.is_exempt !== 1 && (!it.record || (it.record.status === "pending" && it.record.provider_id == null)))?.item.name);
   /**
    * 支付方式**刻意不预选**（空串＝还没选）。原来默认停在「现金」上，等于替出纳认了一笔
    * 付款渠道：十单里有九单照默认走，月底的付款方式分布就成了"现金"，那个统计再没人敢信。
@@ -208,7 +227,7 @@ export function SettleForm({
     impurity_deduct_01kg: impurity,
     other_deduct_01kg: other,
     price_fen_per_ton: priceFenPerTon,
-    deduction_fee_fen: feeFen,
+    deduction_fee_fen: totalDeductionFen,
   });
 
   /** 本次实付（分）：没动过＝按应付全额付清；填小即为部分付款 */
@@ -227,7 +246,8 @@ export function SettleForm({
         moisture_deduct_01kg: moisture,
         impurity_deduct_01kg: impurity,
         other_deduct_01kg: other,
-        deduction_fee_fen: feeFen,
+        deduction_fee_fen: totalDeductionFen,
+        fee_deduction_fen: feeDeductionFen,
         pay_now: payNow,
         // 关着挂账时永远传 null（＝全额付清），与"部分付款"入口露不露出来是同一个开关
         paid_amount_fen: payNow && allowCredit ? payAmountFen : null,
@@ -320,7 +340,13 @@ export function SettleForm({
       ? { msg: "还没定收购品种，请先在上方「收购品种」选定", field: "variety" }
       : order.net_weight_01kg == null
         ? { msg: "本单净重未确定，还不能结算" }
-        : !canSettle
+        : hasFees && feePreviewError
+          ? { msg: (feePreviewError as Error).message }
+          : hasFees && !feePreview
+            ? { msg: "正在试算人工费用，请稍候" }
+            : hasFees && unloadGateMsg
+              ? { msg: typeof unloadGateMsg === "string" && feePreview?.items.some((it) => it.item.name === unloadGateMsg) ? `请先在卸货区选择「${unloadGateMsg}」的收款对象（或免收）` : String(unloadGateMsg) }
+              : !canSettle
           ? { msg: "当前岗位无权结算，需磅员、出纳或站长" }
           : preview.blocked
             ? { msg: preview.blocked }
@@ -506,8 +532,26 @@ export function SettleForm({
         />
         <WeightField label="其他扣" keypad value01kg={other || null} onChange={(v) => setOther(v ?? 0)} />
         <div className="col-span-2">
-          <MoneyField label="费用扣款（卸车费、袋钱等）" keypad valueFen={feeFen} onChange={setFeeFen} />
+          <MoneyField
+            label={hasFees ? "其他扣款" : "费用扣款（卸车费、袋钱等）"}
+            keypad
+            valueFen={feeFen}
+            onChange={setFeeFen}
+          />
         </div>
+        {hasFees && (
+          <div className="col-span-2 grid grid-cols-2 gap-1 text-xs">
+            <div className="flex items-baseline justify-between rounded bg-muted/30 px-2 py-1">
+              <span className="text-muted-foreground">人工费用</span>
+              <span className="tnum">{money((feePreview?.items ?? []).reduce((sum, it) => sum + it.estimate.amount_fen, 0))}</span>
+            </div>
+            <div className="flex items-baseline justify-between rounded bg-muted/30 px-2 py-1">
+              <span className="text-muted-foreground">对方承担代扣（只读）</span>
+              <span className="tnum font-semibold">{money(feeDeductionFen)}</span>
+            </div>
+            <div className="col-span-2 text-[11px] text-muted-foreground">{unloadItemsText || "全部免收"}</div>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col gap-0.5 bg-muted/25 p-1.5 text-xs">
@@ -527,7 +571,9 @@ export function SettleForm({
           </span>
         </div>
         <MoneyLine label="粮款" valueFen={preview.goodsAmountFen} />
-        <MoneyLine label="扣款" valueFen={feeFen} />
+        {hasUnload && <MoneyLine label="其他扣款" valueFen={feeFen} />}
+        {hasFees && <MoneyLine label="人工费用代扣" valueFen={feeDeductionFen} />}
+        <MoneyLine label={hasUnload ? "合计扣款" : "扣款"} valueFen={totalDeductionFen} />
         <MoneyLine label="应付" emphasis valueFen={preview.payableAmountFen} hint={rmbUpper(preview.payableAmountFen)} />
       </div>
 
@@ -645,7 +691,15 @@ export function SettleForm({
           className="h-8 text-xs"
         >
           <CircleCheckIcon />
-          {settle.isPending ? "结算中…" : agencyPayee ? "确认结算并指定代发（F10）" : submitLabel}
+          {settle.isPending
+            ? "结算中…"
+            : agencyPayee
+              ? "确认结算并指定代发（F10）"
+              : // 没勾「当场已付」就是挂账，按钮不许再写「并付款」——钱没付却说付，
+                // 与下面「本单将全额挂账」的提示自相矛盾，出纳按完才发现没记付款。
+                payNow
+                ? submitLabel
+                : "确认结算并挂账（F10）"}
         </Button>
         {/* 字段级的卡点（品种/单价/实付）已红框+红字长在控件上，这里只说不属于任何一格的原因 */}
         {blocked && gate?.field == null && <p className="text-xs text-warning">{blocked}</p>}

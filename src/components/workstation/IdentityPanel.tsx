@@ -39,7 +39,7 @@
  * 落库留痕——过完磅才发现按错了粮，不必把人赶去结算框或化验区绕一圈。已结算/作废则退回静态文本。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CreditCardIcon, SearchIcon,
  UserRoundPlusIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -66,6 +66,7 @@ import { CustomFieldBlock, submitFieldValues, type CustomFieldValues } from "@/c
 import { PartyPicker } from "@/components/workstation/PartyPicker";
 import { CardBindDialog } from "@/components/workstation/CardBindDialog";
 import { IdCardWatchHint } from "@/components/workstation/IdCardWatchHint";
+import { UnloadPanel } from "@/components/workstation/UnloadPanel";
 import { PartyFormDialog, PERSON_TYPES, emptyForm, formFromCard, type PartyForm } from "@/components/business/PartyFormDialog";
 import { SamePartyDialog } from "@/components/workstation/SamePartyDialog";
 import { OrderStatusBadge, ToneBadge } from "@/components/business/badges";
@@ -82,15 +83,17 @@ export interface OrderDraft {
   warehouseId: number | null;
   slotId: number | null;
   remark: string;
+  /** 建单时各必填费用项目的选择：fee_item_id → "" / "__exempt__" / 收款对象 id */
+  feeChoices: Record<string, string>;
   /** 磅单自定义字段（03 §9.31，本轮接通 weigh_order）：field_id → 那格文本，制单当场可填，空着也能取号 */
   custom: CustomFieldValues;
 }
 
 export function emptyDraft(varietyId: number | null = null): OrderDraft {
-  return { party: null, varietyId, vehicleNo: "", warehouseId: null, slotId: null, remark: "", custom: {} };
+  return { party: null, varietyId, vehicleNo: "", warehouseId: null, slotId: null, remark: "", feeChoices: {}, custom: {} };
 }
 
-/** 从上一张单沿用品种/去向，是磅房最省手的默认值来源（05 §4 ①）。自定义字段不沿用——那是这一车自己的事 */
+/** 从上一张单沿用品种/去向，是磅房最省手的默认值来源（05 §4 ①）。自定义字段与卸货人不沿用——那是这一车自己的事 */
 export function draftFromOrder(o: WeighOrder): OrderDraft {
   return {
     party: null,
@@ -99,6 +102,7 @@ export function draftFromOrder(o: WeighOrder): OrderDraft {
     warehouseId: o.warehouse_id,
     slotId: o.slot_id,
     remark: "",
+    feeChoices: {},
     custom: {},
   };
 }
@@ -202,6 +206,20 @@ export function IdentityPanel({
   useEffect(() => () => setPanelHolding(false), [setPanelHolding]);
   const qc = useQueryClient();
 
+  // 通用人工费用：入库建单必填的费用项目（required_on_create=1）必须在制单时选定收款对象或免收
+  const feeItemsQ = useQuery({ queryKey: ["fees", "items", "inbound"], queryFn: () => api.feeItemList({ doc_kind: "inbound", enabled: 1 }) });
+  const feeRequiredItems = useMemo(() => (feeItemsQ.data ?? []).filter((i) => i.required_on_create === 1), [feeItemsQ.data]);
+  const feeProvidersQ = useQuery({ queryKey: ["fees", "providers", "active"], queryFn: () => api.feeProviderList({ enabled: 1 }), enabled: can("order.create") });
+  const feeProviders = useMemo(() => feeProvidersQ.data ?? [], [feeProvidersQ.data]);
+  /** 缺哪一项就把那一格标红：fee_item_id 集合 */
+  const [feeMissing, setFeeMissing] = useState<number[]>([]);
+  useEffect(() => {
+    setFeeMissing((prev) => prev.filter((id) => !draft.feeChoices[String(id)]));
+  }, [draft.feeChoices]);
+  /** 与品种同一条理由：自动取号那一路的闭包可能拿到上一轮草稿，判"选没选"要读现值 */
+  const feeChoicesRef = useRef(draft.feeChoices);
+  feeChoicesRef.current = draft.feeChoices;
+
   // 本站制单是否必须先刷一张流转卡。库里没这个键时按"强制"走，与 create_order 的默认值同一口径
   const flowOn = (useSetting("card_flow_mode").raw ?? "auto") !== "off";
   const requireCard = flowOn && useSetting("card_required_on_create").raw !== "false";
@@ -300,7 +318,7 @@ export function IdentityPanel({
      * 读卡那一路更是刚把档案挑出来，两种场合从闭包读 `draft` 都会拿到上一个人 / 上一个品种——
      * 取号不可逆，把上一个人的名字或上一个品种做成这一单，比制不出单严重得多。
      */
-    mutationFn: (input: { card: string | null; party: Party; varietyId: number; allowNoCard?: boolean }) =>
+    mutationFn: (input: { card: string | null; party: Party; varietyId: number; allowNoCard?: boolean; feeChoices: Record<string, string> }) =>
       api.createOrder({
         party_id: input.party.id,
         // 品种是必填项（与 Rust `create_order` 同一道闸）：出号前一律先过 `createNow` 的齐备检查
@@ -314,6 +332,13 @@ export function IdentityPanel({
         allow_no_card: input.allowNoCard ?? false,
         registered_by: actorId(),
         weight_source: "scale",
+        // 建单必填费用项目的选择（收款对象或免收）；服务端同样校验
+        fees: feeRequiredItems
+          .filter((it) => input.feeChoices[String(it.id)])
+          .map((it) => {
+            const v = input.feeChoices[String(it.id)];
+            return { fee_item_id: it.id, exempt: v === "__exempt__", provider_id: v && v !== "__exempt__" ? Number(v) : null };
+          }),
         // 制单当场填的磅单自定义字段；必填缺失由服务端 create_order 整笔回滚（onError 已念出）
         custom_values: submitFieldValues(orderFields, draft.custom),
       }),
@@ -381,6 +406,15 @@ export function IdentityPanel({
     document.getElementById("ws-variety")?.focus();
   };
 
+  /** 缺必填费用项目的选择：把缺的那一项说在眼前、标红并送回那一格 */
+  const needFee = (itemId: number, itemName: string) => {
+    setFeeMissing((prev) => (prev.includes(itemId) ? prev : [...prev, itemId]));
+    toast.warning(`请先选择「${itemName}」的收款对象（或免收）：制单必填`, { id: `ws-fee-required-${itemId}` });
+    announce(`请先选择${itemName}`);
+    document.getElementById(`ws-fee-${itemId}`)?.focus();
+  };
+  const missingRequiredFee = (choices: Record<string, string>) => feeRequiredItems.find((it) => !choices[String(it.id)]);
+
   /**
    * 卡、人、品种三样齐了才出号，零点击（06 §4.0 两刷一条流）。缺哪样都不在本函数里代劳：
    * **卡不在位一律不动**——没刷到流转卡就自动出号，等于绕过本站的绑卡闸门；
@@ -394,10 +428,15 @@ export function IdentityPanel({
       needVariety();
       return;
     }
+    const missFee = missingRequiredFee(feeChoicesRef.current);
+    if (missFee) {
+      needFee(missFee.id, missFee.name);
+      return;
+    }
     const key = `${card}:${p.id}`;
     if (autoFired.current === key) return; // 同一张卡反复压在读卡器上不该再吃一个号
     autoFired.current = key;
-    create.mutate({ card, party: p, varietyId });
+    create.mutate({ card, party: p, varietyId, feeChoices: feeChoicesRef.current });
   };
 
   /** 查无此证时的默认出路：照卡面静默建档，建好直接用于本单；**建不成**才回落到手工登记框 */
@@ -443,6 +482,11 @@ export function IdentityPanel({
       needVariety();
       return;
     }
+    const missFee = missingRequiredFee(feeChoicesRef.current);
+    if (missFee) {
+      needFee(missFee.id, missFee.name);
+      return;
+    }
     if (requireCard && !cardNo && !opts.allowNoCard) {
       setBindOpen(true);
       return;
@@ -457,7 +501,10 @@ export function IdentityPanel({
       }
       return;
     }
-    create.mutate({ card: cardNo, party: draft.party, varietyId, allowNoCard: !!opts.allowNoCard });
+    create.mutate({
+      card: cardNo, party: draft.party, varietyId, allowNoCard: !!opts.allowNoCard,
+      feeChoices: feeChoicesRef.current,
+    });
   };
 
   /** 停用只挡住新单：制单下拉一律排除 is_active = 0 的档案，历史磅单上仍按当时快照显示 */
@@ -574,6 +621,7 @@ export function IdentityPanel({
           {/* 车牌与备注：制单成功后仍就地可改（过磅/结算时才发现没填车牌、要补备注是现场常态），
               输入停顿即自动落库并留痕——不碰钱也不碰状态，所以不设终态闸门 */}
           <OrderMetaEditor key={order.order_no} order={order} editable={can("order.create")} />
+          <UnloadPanel order={order} />
           {/* 两颗动作按钮与上方「车牌号 / 备注」同款两列栅格、撑满列宽：宽度对齐、随容器自适应 */}
           <div className="grid grid-cols-2 gap-1.5 pt-0.5">
             <Button size="sm" variant="outline" onClick={onNewOrder} disabled={!can("order.create")} className="h-7 w-full text-xs">
@@ -694,6 +742,26 @@ export function IdentityPanel({
               ]}
             />
           </InlineField>
+          {feeRequiredItems.map((item) => {
+            const val = draft.feeChoices[String(item.id)] ?? "";
+            return (
+              <InlineField key={item.id} label={`${item.name}·收款对象`} required>
+                <Choose
+                  aria-label={`${item.name}收款对象`}
+                  id={`ws-fee-${item.id}`}
+                  invalid={feeMissing.includes(item.id) && !val}
+                  className={bareControl}
+                  value={val}
+                  onChange={(v) => onDraft({ feeChoices: { ...draft.feeChoices, [String(item.id)]: v } })}
+                  options={[
+                    { value: "", label: "请选择" },
+                    ...feeProviders.map((p) => ({ value: String(p.id), label: `${p.code} ${p.name}` })),
+                    ...(item.allow_exempt === 1 ? [{ value: "__exempt__", label: "免收（无费用）" }] : []),
+                  ]}
+                />
+              </InlineField>
+            );
+          })}
           <InlineField label="车牌号">
             <PlateField
               aria-label="车牌号"
@@ -826,7 +894,8 @@ export function IdentityPanel({
           if (requireCard && draft.party) {
             const varietyId = varietyIdRef.current;
             if (varietyId == null) needVariety();
-            else create.mutate({ card: sn, party: draft.party, varietyId });
+            else if (missingRequiredFee(feeChoicesRef.current)) { const m = missingRequiredFee(feeChoicesRef.current)!; needFee(m.id, m.name); }
+            else create.mutate({ card: sn, party: draft.party, varietyId, feeChoices: feeChoicesRef.current });
           }
         }}
         onSkip={() => {

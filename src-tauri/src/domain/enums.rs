@@ -461,6 +461,120 @@ pub struct EnumSpec {
     pub ts_strict: bool,
 }
 
+// 人工费用引擎（0064_fee_unify 承接 0060 卸货管理）：项目、对象、费率、作业与付款状态四处同源
+crate::db_enum! {
+    /// 费用项目适用单据方向（§9.41 fee_item.doc_scope）
+    FeeDocScope {
+        Inbound => "inbound",
+        Outbound => "outbound",
+        Both => "both",
+    }
+}
+crate::db_enum! {
+    /// 费用项目计费单位（§9.41 fee_item.calc_unit）：净重吨 / 结算吨 / 按次
+    FeeCalcUnit {
+        TonNet => "ton_net",
+        TonSettlement => "ton_settlement",
+        Trip => "trip",
+    }
+}
+crate::db_enum! {
+    /// 费用承担方（§9.41 default_payer / §9.43 payer）：粮站自付 / 对方代扣（农户、司机）
+    FeePayer {
+        Station => "station",
+        Counterparty => "counterparty",
+    }
+}
+crate::db_enum! {
+    /// 收款对象类型（§9.42 fee_provider.provider_type，承接原 unload_worker.worker_type 并新增公司）
+    FeeProviderType {
+        Person => "person",
+        Team => "team",
+        Company => "company",
+    }
+}
+crate::db_enum! {
+    /// 费用单据方向（§9.42 fee_rate / §9.43 fee_record.doc_kind）。
+    /// `fee_rate.doc_kind` 允许空串＝不限方向的通用规则，契约测试比对 CHECK 值域时空串被剔除。
+    FeeDocKind {
+        Inbound => "inbound",
+        Outbound => "outbound",
+    }
+}
+crate::db_enum! {
+    /// 费用计重依据（§9.42 / §9.43）
+    FeeWeightBasis {
+        Net => "net",
+        Settlement => "settlement",
+    }
+}
+crate::db_enum! {
+    /// 费用记录状态（§9.43 fee_record.status）：`exempt` 免收（承接原 `self` 农户自理）
+    FeeRecordStatus {
+        Pending => "pending",
+        Confirmed => "confirmed",
+        Exempt => "exempt",
+        Voided => "voided",
+    }
+}
+crate::db_enum! {
+    /// 费用付款单状态（§9.44 fee_payment.status）
+    FeePaymentStatus {
+        Normal => "normal",
+        Revoked => "revoked",
+    }
+}
+crate::db_enum! {
+    /// 费率命中来源（§9.43 fee_record.rate_source，承接原 worker/variety/station_default 三档）
+    FeeRateSource {
+        Override => "override",
+        ProviderRate => "provider_rate",
+        GeneralRate => "general_rate",
+        ItemDefault => "item_default",
+    }
+}
+crate::db_enum! {
+    /// 库存调拨单状态（0061）：只有已完成与已红冲两个终态，无草稿/审批/在途
+    StockTransferStatus {
+        Done => "done",
+        Reversed => "reversed",
+    }
+}
+crate::db_enum! {
+    /// 库存盘点单状态（0062）：与调拨同族，只有两个终态（§8.1）
+    StockCountStatus {
+        Done => "done",
+        Reversed => "reversed",
+    }
+}
+crate::db_enum! {
+    /// 损耗单状态（0062）：与调拨同族，只有两个终态（§8.1）
+    StockLossStatus {
+        Done => "done",
+        Reversed => "reversed",
+    }
+}
+crate::db_enum! {
+    /// 损耗类型（0062，§7.1）：烘干、晾晒、筛选除杂、自然损耗、霉变报损、运输损耗、其他。
+    /// 前后水分只在 drying / sunning 时允许录入，只做追溯不参与扣重。
+    StockLossType {
+        Drying => "drying",
+        Sunning => "sunning",
+        Screening => "screening",
+        Natural => "natural",
+        Mold => "mold",
+        Transport => "transport",
+        Other => "other",
+    }
+}
+crate::db_enum! {
+    /// 损耗计算方式（0062，§7.1）：前后重量相减，或直接登记损耗量
+    StockLossCalcMode {
+        BeforeAfter => "before_after",
+        Direct => "direct",
+    }
+}
+
 /// 枚举落点登记表。新增枚举不登记 = 不参与校验，`tests` 里的数量断言会拦住。
 pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "MethodKind", values: MethodKind::VALUES, table: Some("payment_method_def"), column: "kind", ts: None, ts_strict: false },
@@ -494,6 +608,13 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "DeviceStatus", values: DeviceStatus::VALUES, table: Some("device_config"), column: "last_status", ts: Some("DeviceStatus"), ts_strict: true },
     EnumSpec { rust: "AuditResult", values: AuditResult::VALUES, table: Some("audit_log"), column: "result", ts: None, ts_strict: false },
     EnumSpec { rust: "StockMoveKind", values: StockMoveKind::VALUES, table: Some("stock_movement"), column: "kind", ts: None, ts_strict: false },
+    EnumSpec { rust: "StockTransferStatus", values: StockTransferStatus::VALUES, table: Some("stock_transfer"), column: "status", ts: Some("StockTransferStatus"), ts_strict: true },
+    // 库存盘点与损耗（0062）：状态与调拨同族两终态；类型/算法/勾选值域三处同源。
+    EnumSpec { rust: "StockCountStatus", values: StockCountStatus::VALUES, table: Some("stock_count"), column: "status", ts: Some("StockCountStatus"), ts_strict: true },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("stock_count"), column: "pending_excluded", ts: None, ts_strict: false },
+    EnumSpec { rust: "StockLossStatus", values: StockLossStatus::VALUES, table: Some("stock_loss"), column: "status", ts: Some("StockLossStatus"), ts_strict: true },
+    EnumSpec { rust: "StockLossType", values: StockLossType::VALUES, table: Some("stock_loss"), column: "loss_type", ts: Some("StockLossType"), ts_strict: true },
+    EnumSpec { rust: "StockLossCalcMode", values: StockLossCalcMode::VALUES, table: Some("stock_loss"), column: "calc_mode", ts: Some("StockLossCalcMode"), ts_strict: true },
     EnumSpec { rust: "OutboundKind", values: OutboundKind::VALUES, table: Some("outbound_order"), column: "kind", ts: Some("OutboundKind"), ts_strict: true },
     EnumSpec { rust: "OutboundStatus", values: OutboundStatus::VALUES, table: Some("outbound_order"), column: "status", ts: Some("OutboundStatus"), ts_strict: true },
     EnumSpec { rust: "WeightSource", values: WeightSource::VALUES, table: Some("outbound_order"), column: "weight_source", ts: Some("WeightSource"), ts_strict: true },
@@ -511,4 +632,21 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fund_account"), column: "enabled", ts: None, ts_strict: false },
     EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("party_bank_account"), column: "is_default", ts: None, ts_strict: false },
     EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("party_bank_account"), column: "enabled", ts: None, ts_strict: false },
+    // 人工费用引擎（0064_fee_unify，替代 0060 卸货五表）：值域落点见 §9.41–§9.45
+    EnumSpec { rust: "FeeDocScope", values: FeeDocScope::VALUES, table: Some("fee_item"), column: "doc_scope", ts: None, ts_strict: false },
+    EnumSpec { rust: "FeeCalcUnit", values: FeeCalcUnit::VALUES, table: Some("fee_item"), column: "calc_unit", ts: None, ts_strict: false },
+    EnumSpec { rust: "FeePayer", values: FeePayer::VALUES, table: Some("fee_item"), column: "default_payer", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fee_item"), column: "required_on_create", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fee_item"), column: "required_on_confirm", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fee_item"), column: "allow_exempt", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fee_item"), column: "enabled", ts: None, ts_strict: false },
+    EnumSpec { rust: "FeeProviderType", values: FeeProviderType::VALUES, table: Some("fee_provider"), column: "provider_type", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fee_provider"), column: "enabled", ts: None, ts_strict: false },
+    EnumSpec { rust: "FeeDocKind", values: FeeDocKind::VALUES, table: Some("fee_rate"), column: "doc_kind", ts: None, ts_strict: false },
+    EnumSpec { rust: "FeeWeightBasis", values: FeeWeightBasis::VALUES, table: Some("fee_rate"), column: "weight_basis", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fee_rate"), column: "enabled", ts: None, ts_strict: false },
+    EnumSpec { rust: "FeeDocKind", values: FeeDocKind::VALUES, table: Some("fee_record"), column: "doc_kind", ts: None, ts_strict: false },
+    EnumSpec { rust: "FeeRecordStatus", values: FeeRecordStatus::VALUES, table: Some("fee_record"), column: "status", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fee_record"), column: "is_exempt", ts: None, ts_strict: false },
+    EnumSpec { rust: "FeePaymentStatus", values: FeePaymentStatus::VALUES, table: Some("fee_payment"), column: "status", ts: None, ts_strict: false },
 ];

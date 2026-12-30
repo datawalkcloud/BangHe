@@ -137,6 +137,13 @@ export function OrderDetailBody({
     queryKey: ["order", orderNo],
     queryFn: () => api.getOrder(orderNo),
   });
+  /** 卸货联动：已确认的工费与农户代扣；历史单没有卸货明细时只显示「历史合计扣款，未拆分」 */
+  const { data: feeDoc } = useQuery({
+    queryKey: ["fees", "doc", "inbound", order?.id],
+    queryFn: () => api.feeDocGet({ doc_kind: "inbound", doc_id: order!.id }),
+    enabled: order != null && can("fee.view"),
+  });
+  const feeDeductions = (feeDoc?.items ?? []).filter((it) => (it.record?.deduction_fen ?? 0) > 0);
   // 改判等级下拉按本单品种的等级字典取数（§9.29）；改品种下拉取全量在册品种
   const { options: gradeOptions } = useGradesForVariety(order?.variety_id);
   const { data: varieties = [] } = useVarieties();
@@ -1022,7 +1029,23 @@ export function OrderDetailBody({
                     />
                     <div className="flex flex-col gap-1.5 border-t pt-3">
                       <MoneyLine label="粮款金额" valueFen={order.goods_amount_fen} />
-                      <MoneyLine label="各项扣款" valueFen={-order.deduction_fee_fen} hint="装卸费、代储费等" />
+                      {(order.fee_deduction_fen ?? 0) > 0 || feeDeductions.length > 0 ? (
+                        <>
+                          <MoneyLine label="其他扣款" valueFen={-(order.deduction_fee_fen - (order.fee_deduction_fen ?? 0))} />
+                          <MoneyLine
+                            label="人工费用代扣"
+                            valueFen={-(order.fee_deduction_fen ?? 0)}
+                            hint={feeDeductions.map((it) => `${it.item.name} ${money(it.record?.amount_fen ?? 0)}`).join("；") || undefined}
+                          />
+                          <MoneyLine label="合计扣款" valueFen={-order.deduction_fee_fen} />
+                        </>
+                      ) : (
+                        <MoneyLine
+                          label="各项扣款"
+                          valueFen={-order.deduction_fee_fen}
+                          hint="历史合计扣款，未拆分"
+                        />
+                      )}
                       <MoneyLine label="预付款冲抵" valueFen={-order.advance_fee_fen} />
                       <MoneyLine label="应付金额" valueFen={order.payable_amount_fen} emphasis />
                       <MoneyLine label="已付金额" valueFen={order.paid_amount_fen} />

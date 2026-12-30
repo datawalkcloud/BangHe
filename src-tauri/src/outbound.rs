@@ -251,6 +251,10 @@ pub struct OutboundSaveInput {
     pub price_fen_per_ton: Option<i64>,
     #[serde(default)]
     pub remark: Option<String>,
+    /// 制单时对各「建单必填」费用项目的选择（仅新建/改草稿时生效；
+    /// 启用且适用的费用项目随建单同事务落记录）
+    #[serde(default)]
+    pub fees: Option<Vec<crate::fees::FeeCreateAssignment>>,
     /// 操作人以会话为准，此字段只为与 mock 签名对齐而存在
     #[serde(default)]
     #[allow(dead_code)]
@@ -286,7 +290,7 @@ fn clean(s: &Option<String>) -> Option<String> {
 fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<(i64, Option<i64>, Option<String>, Option<i64>), String> {
     if !["sale", "record"].contains(&i.kind.as_str()) {
         return Err(format!(
-            "出库性质「{}」不在值域内（sale 销售出库 / record 登记出库）",
+            "单据类型「{}」不在值域内（sale 销售单 / record 登记出库单）",
             i.kind
         ));
     }
@@ -327,7 +331,7 @@ fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<(i64, Optio
         "sale" => {
             let pid = i
                 .party_id
-                .ok_or_else(|| "销售出库必须选领出方档案：货款要挂在谁头上".to_string())?;
+                .ok_or_else(|| "销售单必须选择客户档案，以便登记应收货款".to_string())?;
             let party: Option<(String, String)> = conn
                 .query_row(
                     "SELECT name, status FROM party WHERE id = ?1 AND deleted_at IS NULL",
@@ -336,16 +340,16 @@ fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<(i64, Optio
                 )
                 .optional()
                 .map_err(|e| format!("检查领出方失败：{e}"))?;
-            let (name, status) = party.ok_or_else(|| "领出方档案不存在，请先在往来单位建档".to_string())?;
+            let (name, status) = party.ok_or_else(|| "客户档案不存在，请先新建客户档案".to_string())?;
             if status != "active" {
-                return Err(format!("领出方「{name}」档案已停用，不能开新出库单；确需出货请先启用该档案"));
+                return Err(format!("客户「{name}」档案已停用，不能开新销售单；确需出货请先启用该档案"));
             }
         }
         // 登记出库不计价。宁可当场拒绝，也不悄悄把用户填的单价丢掉——
         // 「我明明填了 2600 怎么没了」是查都查不出来的那种坑。
         _ => {
             if i.price_fen_per_ton.is_some() {
-                return Err("登记出库不计价，单价请留空；要收钱请把性质改成销售出库".into());
+                return Err("登记出库不计价，单价请留空；如需计价，请将单据类型改为销售单".into());
             }
             if let Some(pid) = i.party_id {
                 let known: Option<i64> = conn
@@ -370,7 +374,7 @@ fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<(i64, Optio
     }
     if let Some(pp) = i.price_fen_per_ton {
         if pp <= 0 {
-            return Err("单价必须大于 0；不收钱的出库请把性质改成登记出库并清空单价".into());
+            return Err("单价必须大于 0；不收钱的出库请将单据类型改为登记出库单并清空单价".into());
         }
     }
 
@@ -398,6 +402,8 @@ pub fn save(conn: &Connection, actor: &AuthProfile, input: OutboundSaveInput) ->
 
     match input.order_no.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => {
+            // 人工费用「建单必填」：新建出库单前先校验适用出库的费用项目选择
+            crate::fees::check_create_assignments(conn, "outbound", input.fees.as_deref())?;
             let order_no = next_no(conn, "CK")?;
             conn.execute(
                 "INSERT INTO outbound_order (order_no, station_id, business_date, kind, status,
@@ -421,11 +427,17 @@ pub fn save(conn: &Connection, actor: &AuthProfile, input: OutboundSaveInput) ->
                 ],
             )
             .map_err(|e| format!("建出库单失败：{e}"))?;
+            let new_id: i64 = conn
+                .query_row("SELECT id FROM outbound_order WHERE order_no = ?1", params![order_no], |r| r.get(0))
+                .map_err(|e| format!("读取新出库单失败：{e}"))?;
+            crate::fees::on_outbound_created(
+                conn, actor, new_id, &order_no, &business_date, input.variety_id, input.fees.as_deref(), true,
+            )?;
             audit(conn, actor, "outbound.create", "outbound_order", &order_no, None, None);
             load_order(conn, &order_no)?.ok_or_else(|| "建单后读回出库单失败".to_string())
         }
         Some(order_no) => {
-            let cur = load_order(conn, &order_no)?.ok_or_else(|| "出库单不存在，可能已被删除".to_string())?;
+            let cur = load_order(conn, &order_no)?.ok_or_else(|| "单据不存在，可能已被删除".to_string())?;
             if cur.status != "draft" {
                 return Err(format!(
                     "本单已「{}」，不能再改；要更正请走红冲后另开一张",
@@ -461,6 +473,14 @@ pub fn save(conn: &Connection, actor: &AuthProfile, input: OutboundSaveInput) ->
                 ],
             )
             .map_err(|e| format!("修改出库单失败：{e}"))?;
+            if input.variety_id != cur.variety_id {
+                crate::fees::on_doc_variety_changed(conn, actor, "outbound", cur.id, &order_no)?;
+            }
+            if input.fees.is_some() {
+                crate::fees::on_outbound_created(
+                    conn, actor, cur.id, &order_no, &business_date, input.variety_id, input.fees.as_deref(), false,
+                )?;
+            }
             audit(
                 conn,
                 actor,
@@ -490,7 +510,7 @@ fn status_label(s: &str) -> &str {
 /// 完成出库：算货款 → 判超库存（只警示不拦） → 写 `out` 流水 → 单据转 `done`。
 /// 全部一个事务：不能出现「单出了、库存没扣」或「库存扣了、单还没完成」。
 pub fn complete(conn: &Connection, actor: &AuthProfile, input: OutboundCompleteInput) -> Result<OutboundOrder, String> {
-    let cur = load_order(conn, &input.order_no)?.ok_or_else(|| "出库单不存在，可能已被删除".to_string())?;
+    let cur = load_order(conn, &input.order_no)?.ok_or_else(|| "单据不存在，可能已被删除".to_string())?;
     match cur.status.as_str() {
         "draft" => {}
         "done" => return Err("本单已完成出库，库存已扣，无需重复操作".into()),
@@ -499,16 +519,18 @@ pub fn complete(conn: &Connection, actor: &AuthProfile, input: OutboundCompleteI
     let weight = cur
         .net_weight_01kg
         .filter(|w| *w > 0)
-        .ok_or_else(|| "先把出库净重填上再完成出库：库存要扣多少，全看这一格".to_string())?;
+        .ok_or_else(|| "请先填写净重，再完成单据并扣减库存".to_string())?;
     let variety_id = cur
         .variety_id
         .ok_or_else(|| "本单还没有品种，无法按 仓房 × 品种 扣库存".to_string())?;
+    // 人工费用：完成出库即确认本单全部费用记录（元/吨按净重、元/车次直接计费）
+    crate::fees::confirm_doc_fees(conn, actor, "outbound", cur.id, (Some(weight), None))?;
     if cur.kind == "sale" {
         if cur.party_id.is_none() {
-            return Err("销售出库必须选定出方，请先修改本单".into());
+            return Err("销售单必须选择客户，请先修改本单".into());
         }
         if cur.price_fen_per_ton.unwrap_or(0) <= 0 {
-            return Err("销售出库必须有单价，否则货款算不出来，请先修改本单".into());
+            return Err("销售单必须有单价，否则货款算不出来，请先修改本单".into());
         }
     }
 
@@ -559,7 +581,7 @@ pub fn complete(conn: &Connection, actor: &AuthProfile, input: OutboundCompleteI
             cur.warehouse_id, cur.slot_id, weight, cur.price_fen_per_ton,
             if cur.kind == "sale" { Some(amount) } else { None },
             cur.business_date, now, actor.id,
-            format!("出库单 {} 完成出库", cur.order_no),
+            format!("{} {} 完成出库", if cur.kind == "sale" { "销售单" } else { "登记出库单" }, cur.order_no),
         ],
     )
     .map_err(|e| format!("写出库流水失败：{e}"))?;
@@ -602,6 +624,7 @@ pub fn void(conn: &Connection, actor: &AuthProfile, input: OutboundCloseInput) -
         });
     }
     let now = now_iso();
+    crate::fees::on_doc_void(conn, actor, "outbound", cur.id, &cur.order_no)?;
     conn.execute(
         "UPDATE outbound_order SET status = 'voided', void_reason = ?2, updated_at = ?3, updated_by = ?4 WHERE order_no = ?1",
         params![cur.order_no, reason, now, actor.id],
@@ -679,6 +702,10 @@ pub fn delete(conn: &Connection, actor: &AuthProfile, input: OutboundCloseInput)
         snapshot.push_str(&format!("；备注：{r}"));
     }
 
+    conn.execute(
+        "DELETE FROM fee_record WHERE doc_kind='outbound' AND doc_id=?1 AND status='pending' AND is_exempt=0 AND provider_id IS NULL",
+        params![cur.id],
+    ).map_err(|e| format!("清理出库费用草稿失败：{e}"))?;
     conn.execute("DELETE FROM outbound_order WHERE id = ?1", params![cur.id])
         .map_err(|e| format!("删除草稿失败：{e}"))?;
     audit(conn, actor, "outbound.delete", "outbound_order", &cur.order_no, Some(&snapshot), None);
@@ -731,7 +758,7 @@ pub fn reverse(conn: &Connection, actor: &AuthProfile, input: OutboundCloseInput
                 m.from_warehouse_id, m.from_slot_id, m.weight_01kg, m.price_fen_per_ton, m.amount_fen,
                 ?2, ?3, ?4, ?5
            FROM stock_movement m WHERE m.id = ?6",
-        params![cur.id, today(), now, actor.id, format!("红冲出库单 {}：{reason}", cur.order_no), out_id],
+        params![cur.id, today(), now, actor.id, format!("红冲{} {}：{reason}", if cur.kind == "sale" { "销售单" } else { "登记出库单" }, cur.order_no), out_id],
     )
     .map_err(|e| format!("写红冲流水失败：{e}"))?;
 
@@ -855,7 +882,7 @@ pub fn capture(conn: &Connection, actor: &AuthProfile, input: OutboundCaptureInp
     if input.weight_01kg <= 0 {
         return Err("重量必须大于 0；空车没上磅就先别记这一笔".into());
     }
-    let cur = load_order(conn, &input.order_no)?.ok_or_else(|| "出库单不存在，可能已被删除".to_string())?;
+    let cur = load_order(conn, &input.order_no)?.ok_or_else(|| "单据不存在，可能已被删除".to_string())?;
     if cur.status != "draft" {
         return Err(format!(
             "本单已「{}」，不能再称重；过账后的重量要改只能走红冲后另开一张",
@@ -949,6 +976,9 @@ pub struct OutboundFilters {
     pub warehouse_id: Option<i64>,
     #[serde(default)]
     pub variety_id: Option<i64>,
+    /// 净重精确匹配：损耗弹窗「同日同量」查重改服务端过滤，不再截断在前 200 条（复查 §6）
+    #[serde(default)]
+    pub net_weight_01kg: Option<i64>,
     #[serde(default)]
     pub keyword: Option<String>,
     #[serde(default)]
@@ -1005,6 +1035,9 @@ pub fn list(conn: &Connection, f: &OutboundFilters) -> Result<OutboundPage, Stri
     if let Some(v) = f.variety_id {
         push!(" AND o.variety_id = ?#", v);
     }
+    if let Some(w) = f.net_weight_01kg {
+        push!(" AND o.net_weight_01kg = ?#", w);
+    }
     if !kw.is_empty() {
         n += 1;
         let p = format!("%{kw}%");
@@ -1026,7 +1059,9 @@ pub fn list(conn: &Connection, f: &OutboundFilters) -> Result<OutboundPage, Stri
     let summary: OutboundSummary = conn
         .query_row(
             &format!(
-                "SELECT COUNT(1), COALESCE(SUM(o.net_weight_01kg), 0), COALESCE(SUM(o.goods_amount_fen), 0)
+                "SELECT COUNT(1),
+                        COALESCE(SUM(CASE WHEN o.status = 'done' THEN o.net_weight_01kg END), 0),
+                        COALESCE(SUM(CASE WHEN o.status = 'done' AND o.kind = 'sale' THEN o.goods_amount_fen END), 0)
                    FROM outbound_order o LEFT JOIN party p ON p.id = o.party_id{where_sql}"
             ),
             rusqlite::params_from_iter(args.iter()),

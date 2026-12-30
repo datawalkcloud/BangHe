@@ -105,7 +105,7 @@ fn credit_ticket(conn: &Connection) -> String {
     let order_no = create_order(
         conn,
         &admin(),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: party,
             variety_id: Some(variety),
             vehicle_no: Some("豫A12345".into()),
@@ -144,7 +144,7 @@ fn credit_ticket(conn: &Connection) -> String {
     let r = settle(
         conn,
         &admin(),
-        SettleInput {
+        SettleInput { unload: None, fee_deduction_fen: None,
             payee_account_id: None, payer_account_id: None,
             expected_org_party_id: None,
             order_no,

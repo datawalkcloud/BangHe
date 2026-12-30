@@ -26,7 +26,7 @@ export interface BreadcrumbItemDef {
 /** 详情页在模块之后追加单据号；键是路径首段，值是与页面标题一致的单据名 */
 const DOC_CRUMB: Record<string, string> = {
   "/orders": "磅单",
-  "/outbound": "出库单",
+  "/outbound": "销售单",
   "/parties": "档案",
   "/qc": "质检单",
   "/settlements": "结算单",

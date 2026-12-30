@@ -21,6 +21,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangleIcon, ArrowLeftIcon, PrinterIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { UnloadPanel } from "@/components/workstation/UnloadPanel";
 import { OUTBOUND_KIND, OUTBOUND_STATUS } from "@/lib/constants";
 import { dateTime, money, orDash, price, ton, weight } from "@/lib/format";
 import { useStaffNames, useStation } from "@/hooks/useLookups";
@@ -154,7 +155,7 @@ export function OutboundDetailBody({
       out.push({
         at: doc.completed_at ?? doc.updated_at ?? doc.created_at,
         action: "outbound.complete",
-        label: "完成出库",
+        label: doc.kind === "sale" ? "完成销售" : "完成出库",
         actor: doc.completed_name ?? "—",
         tone: "success",
         detail: `扣减 ${ton(doc.net_weight_01kg)}${doc.goods_amount_fen != null ? ` · 货款 ${money(doc.goods_amount_fen)}` : ""}`,
@@ -197,7 +198,7 @@ export function OutboundDetailBody({
       out.push({
         at: p.printed_at,
         action: p.is_reprint ? "reprint" : "print",
-        label: isVoucher ? (p.is_reprint ? "补打出库磅单" : "打印出库磅单") : p.is_reprint ? "补打码单" : "打印码单",
+        label: isVoucher ? (p.is_reprint ? `补打${OUTBOUND_KIND[doc.kind].label}` : `打印${OUTBOUND_KIND[doc.kind].label}`) : p.is_reprint ? "补打码单" : "打印码单",
         actor: names(p.operator_id),
         tone: p.result === "success" ? "neutral" : "danger",
         detail: `${p.printer_name} · ${p.paper} · ${p.result === "success" ? "已出纸" : `失败：${p.error_msg ?? "原因未记"}`}`,
@@ -219,9 +220,9 @@ export function OutboundDetailBody({
   if (!doc) {
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6">
-        <p className="text-sm">出库单 {no} 不存在</p>
+        <p className="text-sm">单据 {no} 不存在</p>
         <Button size="sm" variant="outline" onClick={leave}>
-          返回出库单中心
+          返回销售单列表
         </Button>
       </div>
     );
@@ -236,11 +237,11 @@ export function OutboundDetailBody({
         className={embedded ? "pr-11" : undefined}
         title={
           <span className="flex items-center gap-2">
-            出库单 {doc.order_no}
+            {OUTBOUND_KIND[doc.kind].label} {doc.order_no}
             <ToneBadge tone={OUTBOUND_STATUS[doc.status].tone}>{OUTBOUND_STATUS[doc.status].label}</ToneBadge>
           </span>
         }
-        description={`${OUTBOUND_KIND[doc.kind].label} · ${doc.business_date} · ${orDash(doc.party_name ?? doc.counterparty_label)} · ${orDash(doc.variety_name)}`}
+        description={`${doc.business_date} · ${orDash(doc.party_name ?? doc.counterparty_label)} · ${orDash(doc.variety_name)}`}
         actions={
           <>
             {headerExtra}
@@ -267,7 +268,7 @@ export function OutboundDetailBody({
               onClick={printTicket}
             >
               <PrinterIcon />
-              {printed > 0 ? `补打出库磅单（已打 ${printed} 张）` : "打印出库磅单"}
+              {printed > 0 ? `补打${OUTBOUND_KIND[doc.kind].label}（已打 ${printed} 张）` : `打印${OUTBOUND_KIND[doc.kind].label}`}
             </Button>
             {draft ? (
               <>
@@ -275,7 +276,7 @@ export function OutboundDetailBody({
                   修改
                 </Button>
                 <Button size="sm" disabled={!can("outbound.create") || complete.isPending} onClick={() => complete.mutate()}>
-                  {complete.isPending ? "过账中…" : "完成出库"}
+                  {complete.isPending ? "过账中…" : doc.kind === "sale" ? "完成销售" : "完成出库"}
                 </Button>
                 <Button size="sm" variant="outline" disabled={!can("outbound.void")} onClick={() => setCloseMode("void")}>
                   作废
@@ -331,9 +332,9 @@ export function OutboundDetailBody({
               <InfoGrid
                 cols={4}
                 items={[
-                  { label: "出库性质", value: OUTBOUND_KIND[doc.kind].label },
+                  { label: "单据类型", value: OUTBOUND_KIND[doc.kind].label },
                   { label: "业务日期", value: <span className="tnum">{doc.business_date}</span> },
-                  { label: "领出方", value: orDash(doc.party_name ?? doc.counterparty_label) },
+                  { label: doc.kind === "sale" ? "客户" : "领出方", value: orDash(doc.party_name ?? doc.counterparty_label) },
                   { label: "车牌", value: <span className="tnum">{orDash(doc.vehicle_no)}</span> },
                   { label: "司机名", value: orDash(doc.driver_name) },
                   { label: "品种", value: orDash(doc.variety_name) },
@@ -351,9 +352,9 @@ export function OutboundDetailBody({
                   { label: "出库净重", value: <span className="tnum font-medium">{doc.net_weight_01kg == null ? "—" : weight(doc.net_weight_01kg)}</span> },
                   { label: "单价", value: <span className="tnum">{price(doc.price_fen_per_ton)}</span> },
                   { label: "货款", value: <span className="tnum font-medium">{doc.goods_amount_fen == null ? "—" : money(doc.goods_amount_fen)}</span> },
-                  { label: "付款状态", value: <PaymentStatusBadge status={doc.payment_status} /> },
+                  { label: "收款状态", value: doc.kind === "sale" && doc.status === "done" ? <PaymentStatusBadge collection status={doc.payment_status} /> : "—" },
                   { label: "制单", value: `${doc.created_name} · ${dateTime(doc.created_at)}`, span: 2 },
-                  { label: "完成出库", value: doc.completed_at ? `${doc.completed_name ?? "—"} · ${dateTime(doc.completed_at)}` : "—", span: 2 },
+                  { label: doc.kind === "sale" ? "完成销售" : "完成出库", value: doc.completed_at ? `${doc.completed_name ?? "—"} · ${dateTime(doc.completed_at)}` : "—", span: 2 },
                   { label: "备注", value: orDash(doc.remark), span: 4 },
                 ]}
               />
@@ -366,6 +367,10 @@ export function OutboundDetailBody({
             「谁在什么时间以什么来源留下了什么数字」这句话对本页的每一种状态都成立。
           */}
           <OutboundWeighPanel order={doc} />
+
+          <Card className="p-3">
+            <UnloadPanel order={{ id: doc.id, status: doc.status }} docKind="outbound" />
+          </Card>
 
           <Card>
             <CardHeader>

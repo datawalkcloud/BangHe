@@ -36,6 +36,7 @@ import { useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/ho
 import { actorId } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { NewPartyButton } from "@/components/outbound/NewPartyButton";
+import { UnloadPanel } from "@/components/workstation/UnloadPanel";
 import { CallOut, InfoGrid } from "@/components/business/layout";
 import { ToneBadge, WeightSourceBadge } from "@/components/business/badges";
 import { Button } from "@/components/ui/button";
@@ -152,10 +153,46 @@ export function OutboundFormPanel({
 
   const missing = missingOutboundFields(d);
   const nums = outboundNumbers(d);
+  // 人工费用「建单必填」：适用出库的费用项目在新建/改草稿时必须选定收款对象或免收
+  const feeItemsQ = useQuery({
+    queryKey: ["fees", "items", "outbound"],
+    queryFn: () => api.feeItemList({ doc_kind: "outbound", enabled: 1 }),
+    enabled: showFields && editable,
+  });
+  const requiredFeeItems = useMemo(() => (feeItemsQ.data ?? []).filter((i) => i.required_on_create === 1), [feeItemsQ.data]);
+  const feeProvidersQ = useQuery({ queryKey: ["fees", "providers", "active"], queryFn: () => api.feeProviderList({ enabled: 1 }), enabled: showFields && requiredFeeItems.length > 0 });
+  const feeProviders = feeProvidersQ.data ?? [];
+  const [feeChoices, setFeeChoices] = useState<Record<string, string>>({});
+  const feeDocQ = useQuery({
+    queryKey: ["fees", "doc", "outbound", doc?.id],
+    queryFn: () => api.feeDocGet({ doc_kind: "outbound", doc_id: doc!.id }),
+    enabled: editable && doc?.status === "draft" && requiredFeeItems.length > 0,
+  });
+  useEffect(() => {
+    const fd = feeDocQ.data;
+    if (!doc || !fd) return;
+    setFeeChoices((prev) => {
+      if (Object.keys(prev).length > 0) return prev;
+      const m: Record<string, string> = {};
+      for (const iv of fd.items) {
+        if (!requiredFeeItems.some((it) => it.id === iv.item.id)) continue;
+        const r = iv.record;
+        if (!r) continue;
+        m[String(iv.item.id)] = r.is_exempt === 1 ? "__exempt__" : r.provider_id != null ? String(r.provider_id) : "";
+      }
+      return Object.keys(m).length ? m : prev;
+    });
+  }, [doc, feeDocQ.data, requiredFeeItems]);
+  const missingFee = showFields && editable ? requiredFeeItems.filter((it) => !feeChoices[String(it.id)]) : [];
+  const feeKey = JSON.stringify(feeChoices);
+  /** 「建单必填」行只在**还没拿到号的单**上拦：新单必须先选人再取号（`check_create_assignments` 同口径）；
+   *  单已存在时这些项目连同可选项目一起交给表底的「人工费用」块登记/修改，不再重复占行 */
+  const gateFees = missingFee.length > 0 && boundNo == null;
   /** 只有这一份能过后端 `validate_save` 的必填集时才发请求：灰着的表单不该往库里写垃圾 */
   const savable =
     editable &&
     missing.length === 0 &&
+    !gateFees &&
     nums.bad == null &&
     boundNo === (isNew ? null : selectedNo) &&
     (!isNew || selectedNo == null);
@@ -190,10 +227,10 @@ export function OutboundFormPanel({
     const t = setTimeout(() => {
       if (submitted.current === fp) return;
       submitted.current = fp;
-      mutateRef.current({ fp, input: outboundSaveInput(d, boundNo, actorId()) });
+      mutateRef.current({ fp, input: outboundSaveInput(d, boundNo, actorId(), feeChoices) });
     }, AUTO_SAVE_MS);
     return () => clearTimeout(t);
-  }, [savable, dirty, fp, d, boundNo]);
+  }, [savable, dirty, fp, d, boundNo, feeKey]);
 
   const goods = outboundGoodsFen(d);
   const whId = Number(d.warehouse_id) || null;
@@ -206,7 +243,7 @@ export function OutboundFormPanel({
 
   /* ── 状态回执：这一格现在到底是"改了没存"还是"已经进库" ── */
   const chip = !canEdit
-    ? { text: "只读（无出库制单岗权）", cls: "text-muted-foreground" }
+    ? { text: "只读（无制单权限）", cls: "text-muted-foreground" }
     : locked
       ? { text: "未选单", cls: "text-muted-foreground" }
       : doc && doc.status !== "draft"
@@ -216,7 +253,7 @@ export function OutboundFormPanel({
         : save.isPending || submitted.current === fp
           ? { text: "保存中…", cls: "text-primary" }
           : dirty
-            ? { text: savable ? "待保存…" : `还差：${nums.bad ?? missing.join("、")}`, cls: "text-muted-foreground" }
+            ? { text: savable ? "待保存…" : `还差：${nums.bad ?? [...missing, ...(gateFees ? missingFee.map((it) => `${it.name}收款对象`) : [])].join("、")}`, cls: "text-muted-foreground" }
             : savedAt
               ? { text: `已保存 ${time(savedAt)}`, cls: "text-primary" }
               : isNew
@@ -227,7 +264,7 @@ export function OutboundFormPanel({
     <Card size="sm" className="flex min-h-0 flex-col py-0">
       <CardHeader className="card-header-compact grid-cols-[1fr_auto] items-center px-2.5">
         <CardTitle className="flex min-w-0 items-center gap-1.5 text-xs font-semibold">
-          <span className="shrink-0">{isNew ? "新建出库单" : "出库单"}</span>
+          <span className="shrink-0">{isNew && "新建"}{OUTBOUND_KIND[showFields ? d.kind : doc?.kind ?? "sale"].label}</span>
           {!isNew && <span className="tnum truncate">{doc?.order_no ?? selectedNo ?? "（未选）"}</span>}
           {doc && !isNew && <ToneBadge tone={OUTBOUND_STATUS[doc.status].tone}>{OUTBOUND_STATUS[doc.status].label}</ToneBadge>}
         </CardTitle>
@@ -249,14 +286,14 @@ export function OutboundFormPanel({
             <ReadOnly doc={doc} />
           ) : (
             <p className="py-2 text-xs text-muted-foreground">
-              新建出库单需要值仓 / 站长 / 磅员 / 登记员岗位。当前账号只能查看与补打。
+              制单需要值仓 / 站长 / 磅员 / 登记员岗位。当前账号只能查看与补打。
             </p>
           )
         ) : (
           <div className="flex flex-col gap-1.5">
-            <Row label="出库性质">
+            <Row label="单据类型">
               <Choose
-                aria-label="出库性质"
+                aria-label="单据类型"
                 size="sm"
                 disabled={locked}
                 value={d.kind}
@@ -271,9 +308,9 @@ export function OutboundFormPanel({
             <Row label="业务日期">
               <DatePicker aria-label="业务日期" disabled={locked} value={d.business_date} onChange={(v) => patch({ business_date: v })} className="h-7 min-w-0 flex-1 text-xs" />
             </Row>
-            <Row label="领出方">
+            <Row label={d.kind === "sale" ? "客户" : "领出方"}>
               <Choose
-                aria-label="领出方"
+                aria-label={d.kind === "sale" ? "客户" : "领出方"}
                 size="sm"
                 disabled={locked}
                 className="w-auto min-w-0 flex-1"
@@ -298,16 +335,16 @@ export function OutboundFormPanel({
                 ]}
               />
               {/* 就地建档：新领出方不必先跑「农户单位」页建一张再回来搜（02 §F1.1 同一口径） */}
-              <NewPartyButton parties={parties} onPicked={(p) => patch({ party_id: String(p.id) })} disabled={locked} />
+              <NewPartyButton subject={d.kind === "sale" ? "客户" : "领出方"} parties={parties} onPicked={(p) => patch({ party_id: String(p.id) })} disabled={locked} />
             </Row>
-            <Row label="领用方">
+            <Row label={d.kind === "sale" ? "收货方" : "领用方"}>
               <Input
-                aria-label="领用方 / 用途对象"
+                aria-label={d.kind === "sale" ? "收货方" : "领用方 / 用途对象"}
                 disabled={locked}
                 className="h-7 min-w-0 text-xs"
                 value={d.counterparty_label}
                 onChange={(e) => patch({ counterparty_label: e.target.value })}
-                placeholder={d.kind === "sale" ? "可不填；销售以档案为准" : "如：饲养组、职工食堂"}
+                placeholder={d.kind === "sale" ? "选填，货款记在客户名下" : "如：饲养组、职工食堂"}
               />
             </Row>
             <Row label="品种">
@@ -334,6 +371,24 @@ export function OutboundFormPanel({
                 options={[{ value: "", label: "未定级" }, ...gradeOptions]}
               />
             </Row>
+            {/* 建单必填项目：只在还没取号的新单上以行内下拉拦下（拿到号后交给下方「人工费用」块） */}
+            {boundNo == null && requiredFeeItems.map((item) => (
+              <Row key={item.id} label={`${item.name}·收款对象`}>
+                <Choose
+                  aria-label={`${item.name}收款对象`}
+                  size="sm"
+                  disabled={locked}
+                  invalid={!locked && !feeChoices[String(item.id)]}
+                  value={feeChoices[String(item.id)] ?? ""}
+                  onChange={(v) => setFeeChoices((prev) => ({ ...prev, [String(item.id)]: v }))}
+                  options={[
+                    { value: "", label: "请选择（必填）" },
+                    ...feeProviders.map((p) => ({ value: String(p.id), label: `${p.code} ${p.name}` })),
+                    ...(item.allow_exempt === 1 ? [{ value: "__exempt__", label: "免收（无费用）" }] : []),
+                  ]}
+                />
+              </Row>
+            ))}
             <Row label="出仓仓房">
               <Choose
                 aria-label="出仓仓房"
@@ -420,9 +475,13 @@ export function OutboundFormPanel({
                 className="h-7 min-w-0 text-xs"
                 value={d.remark}
                 onChange={(e) => patch({ remark: e.target.value })}
-                placeholder="出库依据、审批人、用途说明等"
+                placeholder="合同、交货要求或用途说明等"
               />
             </Row>
+
+            {/* 人工费用（拉货司机费等）：单已存在就铺开完整一块——所有启用的出库项目都在，
+                必填项在这里改对象、可选项在这里登记，与入库工作台同一块面板同一套口径 */}
+            {doc ? <UnloadPanel order={{ id: doc.id, status: doc.status }} docKind="outbound" /> : null}
 
             <p className="pt-0.5 text-[11px] text-muted-foreground">
               {d.kind === "sale" ? <>货款试算 <span className="tnum text-foreground">{goods == null ? "—" : money(goods)}</span> · </> : null}
@@ -457,7 +516,7 @@ export function OutboundFormPanel({
           {isNew ? (
             <>
               <span className="text-[11px] text-muted-foreground">
-                {savable ? "正在取号…" : "填齐出仓仓房、品种、领出方即自动取号成单"}
+                {savable ? "正在取号…" : "填齐必填项后自动取号成单"}
               </span>
               <Button size="xs" variant="ghost" className="ml-auto" disabled={save.isPending} onClick={onCancelNew}>
                 <XIcon />
@@ -469,12 +528,12 @@ export function OutboundFormPanel({
               {doc?.status === "draft" && canEdit ? (
                 <Button size="sm" disabled={completing || save.isPending} onClick={onComplete}>
                   <CheckIcon />
-                  {completing ? "过账中…" : "完成出库"}
+                  {completing ? "过账中…" : d.kind === "sale" ? "完成销售" : "完成出库"}
                 </Button>
               ) : null}
               <Button size="sm" variant="outline" disabled={printBlockedReason != null} title={printBlockedReason ?? undefined} onClick={onPrint}>
                 <PrinterIcon />
-                {printedCount > 0 ? `补打出库磅单（已打 ${printedCount} 张）` : "打印出库磅单"}
+                {printedCount > 0 ? `补打${OUTBOUND_KIND[doc?.kind ?? d.kind].label}（已打 ${printedCount} 张）` : `打印${OUTBOUND_KIND[doc?.kind ?? d.kind].label}`}
               </Button>
               <Button size="sm" variant="ghost" onClick={onDetail}>
                 单据详情
@@ -505,9 +564,9 @@ function ReadOnly({ doc }: { doc: OutboundDetail | null }) {
       <InfoGrid
         cols={2}
         items={[
-          { label: "出库性质", value: OUTBOUND_KIND[doc.kind].label },
+          { label: "单据类型", value: OUTBOUND_KIND[doc.kind].label },
           { label: "业务日期", value: <span className="tnum">{doc.business_date}</span> },
-          { label: "领出方", value: orDash(doc.party_name ?? doc.counterparty_label) },
+          { label: doc.kind === "sale" ? "客户" : "领出方", value: orDash(doc.party_name ?? doc.counterparty_label) },
           { label: "品种 / 等级", value: `${orDash(doc.variety_name)}${doc.grade ? ` · ${doc.grade}` : ""}` },
           { label: "出仓仓房", value: orDash(doc.slot_label ? `${doc.warehouse_name} / ${doc.slot_label}` : doc.warehouse_name) },
           { label: "车牌 / 司机", value: <span className="tnum">{`${orDash(doc.vehicle_no)}${doc.driver_name ? ` · ${doc.driver_name}` : ""}`}</span> },

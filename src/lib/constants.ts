@@ -74,8 +74,8 @@ export const STAT_STATUSES: OrderStatus[] = [
 export type OutboundKind = "sale" | "record";
 
 export const OUTBOUND_KIND: Record<OutboundKind, { label: string; desc: string }> = {
-  sale: { label: "销售出库", desc: "卖给下游买家，过磅后按单价计粮款、挂应收" },
-  record: { label: "登记出库", desc: "领用、自用、损耗等，只记出仓，不计价不付款" },
+  sale: { label: "销售单", desc: "按净重和单价计算销售额，扣库存并挂应收" },
+  record: { label: "登记出库单", desc: "领用、自用、损耗等，只记出仓，不计价，不产生应收" },
 };
 
 /** 出库单状态。与 `domain/enums.rs::OutboundStatus` 逐字同源。 */
@@ -89,6 +89,80 @@ export const OUTBOUND_STATUS: Record<
   done: { label: "已出库", tone: "success", desc: "已扣库存，销售单已挂应收" },
   voided: { label: "已作废", tone: "danger", desc: "过账前作废，不动库存" },
   reversed: { label: "已红冲", tone: "warning", desc: "过账后红冲，另补一条回仓记录" },
+};
+
+/* -------------------------------------------------------------- 库存调拨 */
+
+/** 库存调拨单状态。与 `domain/enums.rs::StockTransferStatus` 逐字同源（0061）。 */
+export type StockTransferStatus = "done" | "reversed";
+
+export const STOCK_TRANSFER_STATUS: Record<
+  StockTransferStatus,
+  { label: string; tone: Tone; desc: string }
+> = {
+  done: { label: "已完成", tone: "success", desc: "两仓已过账，只能红冲更正" },
+  reversed: { label: "已红冲", tone: "warning", desc: "按原单反向冲回，原始流水保留" },
+};
+
+/* ------------------------------------------------------- 库存盘点与损耗（0062） */
+
+/** 盘点单状态。与 `domain/enums.rs::StockCountStatus` 逐字同源。 */
+export type StockCountStatus = "done" | "reversed";
+
+export const STOCK_COUNT_STATUS: Record<
+  StockCountStatus,
+  { label: string; tone: Tone; desc: string }
+> = {
+  done: { label: "已完成", tone: "success", desc: "差额已过账，只能红冲更正；账平单本就无流水" },
+  reversed: { label: "已红冲", tone: "warning", desc: "按原差额反向冲回，原始流水保留" },
+};
+
+/** 损耗单状态。与 `domain/enums.rs::StockLossStatus` 逐字同源。 */
+export type StockLossStatus = "done" | "reversed";
+
+export const STOCK_LOSS_STATUS: Record<
+  StockLossStatus,
+  { label: string; tone: Tone; desc: string }
+> = {
+  done: { label: "已完成", tone: "success", desc: "损耗已扣减，只能红冲更正" },
+  reversed: { label: "已红冲", tone: "warning", desc: "损耗已回仓，原始流水保留" },
+};
+
+/** 损耗类型。与 `domain/enums.rs::StockLossType` 逐字同源（§7.1 七类）。 */
+export type StockLossType =
+  | "drying"
+  | "sunning"
+  | "screening"
+  | "natural"
+  | "mold"
+  | "transport"
+  | "other";
+
+export const STOCK_LOSS_TYPE: Record<StockLossType, { label: string; desc: string; moisture: boolean }> = {
+  drying: { label: "烘干损耗", desc: "烘干作业前后重量相减", moisture: true },
+  sunning: { label: "晾晒损耗", desc: "晾晒作业前后重量相减", moisture: true },
+  screening: { label: "筛选除杂", desc: "筛选/除杂作业前后重量相减", moisture: false },
+  natural: { label: "自然损耗", desc: "已知损耗量直接登记", moisture: false },
+  mold: { label: "霉变报损", desc: "霉变部分报损，直接登记损耗量", moisture: false },
+  transport: { label: "运输损耗", desc: "站内转运产生的损耗", moisture: false },
+  other: { label: "其他", desc: "直接登记损耗量，必须填写说明", moisture: false },
+};
+
+/** 损耗计算方式。与 `domain/enums.rs::StockLossCalcMode` 逐字同源。 */
+export type StockLossCalcMode = "before_after" | "direct";
+
+export const STOCK_LOSS_CALC_MODE: Record<StockLossCalcMode, { label: string; desc: string }> = {
+  before_after: { label: "前后重量计算", desc: "填作业前后重量，损耗 = 前重 − 后重" },
+  direct: { label: "直接填损耗量", desc: "已知损耗多少直接填，损耗率显示「—」" },
+};
+
+/** 盘点结果（对 diff_01kg 符号的界面口径，不是库表枚举）。 */
+export type StockCountResult = "gain" | "loss" | "flat";
+
+export const STOCK_COUNT_RESULT: Record<StockCountResult, { label: string; tone: Tone }> = {
+  gain: { label: "盘盈", tone: "success" },
+  loss: { label: "盘亏", tone: "danger" },
+  flat: { label: "账实相符", tone: "neutral" },
 };
 
 /* -------------------------------------------------------------- 磅单作废事由 */
@@ -356,6 +430,13 @@ export interface FundAccountSaveInput {
 
 export type PaymentStatus = "unpaid" | "partial" | "paid" | "not_required";
 
+export const COLLECTION_LABEL: Record<PaymentStatus, string> = {
+  unpaid: "未收款",
+  partial: "部分收款",
+  paid: "已收清",
+  not_required: "无需收款",
+};
+
 export const PAYMENT_STATUS: Record<PaymentStatus, { label: string; tone: Tone }> = {
   unpaid: { label: "未付款", tone: "danger" },
   partial: { label: "部分付款", tone: "warning" },
@@ -605,4 +686,62 @@ export const VARIETY_COLOR: Record<string, string> = {
   XM: "bg-chart-2",
   DG: "bg-chart-3",
   DD: "bg-chart-4",
+};
+
+/* ------------------------------------------------------------------ 卸货管理
+ * 与 src-tauri/src/domain/enums.rs 的 Unload* 与 0060_unload.sql 的 CHECK 逐字同源。
+ */
+
+export type UnloadWorkerType = "person" | "team";
+export type UnloadType = "unset" | "manual" | "machine" | "self";
+export type UnloadStatus = "pending" | "confirmed" | "self" | "voided";
+export type UnloadBearer = "station" | "farmer" | "self";
+export type UnloadWeightBasis = "net" | "settlement";
+export type UnloadRateSource =
+  | "worker_rate"
+  | "variety_rate"
+  | "station_default"
+  | "override";
+export type UnloadPaymentStatus = "normal" | "revoked";
+
+export const UNLOAD_WORKER_TYPE: Record<UnloadWorkerType, string> = {
+  person: "个人",
+  team: "班组",
+};
+
+export const UNLOAD_TYPE: Record<UnloadType, string> = {
+  unset: "未选择",
+  manual: "工人卸货",
+  machine: "工人卸货",
+  self: "农户自理",
+};
+
+export const UNLOAD_STATUS: Record<UnloadStatus, { label: string; tone: Tone }> = {
+  pending: { label: "待确认", tone: "warning" },
+  confirmed: { label: "已确认", tone: "success" },
+  self: { label: "自理", tone: "neutral" },
+  voided: { label: "已作废", tone: "danger" },
+};
+
+export const UNLOAD_BEARER: Record<UnloadBearer, string> = {
+  station: "粮站承担",
+  farmer: "农户承担",
+  self: "自理",
+};
+
+export const UNLOAD_WEIGHT_BASIS: Record<UnloadWeightBasis, string> = {
+  net: "实际净重",
+  settlement: "结算重量",
+};
+
+export const UNLOAD_RATE_SOURCE: Record<UnloadRateSource, string> = {
+  worker_rate: "工人专属价",
+  variety_rate: "品种通用价",
+  station_default: "站点默认价",
+  override: "授权改价",
+};
+
+export const UNLOAD_PAYMENT_STATUS: Record<UnloadPaymentStatus, { label: string; tone: Tone }> = {
+  normal: { label: "正常", tone: "success" },
+  revoked: { label: "已撤销", tone: "danger" },
 };

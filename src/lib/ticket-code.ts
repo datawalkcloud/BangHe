@@ -55,7 +55,7 @@ const KIND_LABEL: Record<DocKind, string> = {
   qc: "质检单",
   settlement: "结算凭证",
   payment: "付款凭证",
-  outbound: "出库单",
+  outbound: "销售或登记出库单",
   unknown: "单据",
 };
 

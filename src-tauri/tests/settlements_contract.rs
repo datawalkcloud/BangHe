@@ -106,7 +106,7 @@ fn settle_unpaid(conn: &Connection, party: i64, variety: i64, method: &str) -> S
     let no = create_order(
         conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: party,
             variety_id: Some(variety),
             vehicle_no: Some("豫A12345".into()),
@@ -147,7 +147,7 @@ fn settle_unpaid(conn: &Connection, party: i64, variety: i64, method: &str) -> S
     let r = settle(
         conn,
         &actor(4, "cashier"),
-        SettleInput { payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        SettleInput { unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
             order_no: no,
             price_fen_per_ton: 240000,
             package_deduct_01kg: 0,
@@ -228,7 +228,7 @@ fn settle_to_create(conn: &Connection, party: i64, variety: i64) -> String {
     let no = create_order(
         conn,
         &actor(1, "weigher"),
-        CreateOrderInput {
+        CreateOrderInput { fees: None,
             party_id: party,
             variety_id: Some(variety),
             vehicle_no: None,
@@ -739,7 +739,7 @@ fn immediate_and_later_bank_payments_can_use_different_recipient_accounts() {
     let cashier = actor(4, "cashier");
     let payer = test_bank_account(&conn);
     let no = settle_to_create(&conn,party,wheat(&conn));
-    let ticket = settle(&conn,&cashier,SettleInput {
+    let ticket = settle(&conn,&cashier,SettleInput { unload: None, fee_deduction_fen: None,
         order_no:no, pay_now:true, paid_amount_fen:Some(1000), payment_method:"bank".into(),
         price_fen_per_ton:240000, price_list_id:Some(ensure_price(&conn,wheat(&conn))),
         package_deduct_01kg:0, moisture_deduct_01kg:0, impurity_deduct_01kg:0,
