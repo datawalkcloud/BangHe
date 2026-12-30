@@ -22,14 +22,14 @@ import {
 import { ComboBox } from "@/components/business/ComboBox";
 import { useQuickOptions } from "@/hooks/useLookups";
 import { actorId } from "@/store/session";
-import { VOID_REASON_MIN } from "@/lib/constants";
+import { OUTBOUND_KIND, VOID_REASON_MIN } from "@/lib/constants";
 import type { OutboundOrder } from "@/mock/types";
 
 /** 三种收尾各自的措辞：动作名在标题、原因标签、按钮、回执里要一致，别一处「作废」一处「删除」 */
 const TEXT = {
-  void: { title: "作废出库单", reason: "作废原因", confirm: "确认作废", done: "已作废", hint: "如：领出方取消提货，本单未实际出库" },
-  reverse: { title: "红冲出库单", reason: "红冲原因", confirm: "确认红冲", done: "已红冲", hint: "如：重量录入错误，已按复磅结果另开新单" },
-  delete: { title: "删除出库草稿", reason: "删除原因", confirm: "确认删除", done: "已删除", hint: "选填，一句就够：如手滑多点了一张、品种选错已另开" },
+  void: { title: "作废", reason: "作废原因", confirm: "确认作废", done: "已作废", hint: "如：对方取消提货，本单未实际出库" },
+  reverse: { title: "红冲", reason: "红冲原因", confirm: "确认红冲", done: "已红冲", hint: "如：重量录入错误，已按复磅结果另开新单" },
+  delete: { title: "删除", reason: "删除原因", confirm: "确认删除", done: "已删除", hint: "选填，一句就够：如手滑多点了一张、品种选错已另开" },
 } as const;
 
 export function CloseOutboundDialog({
@@ -88,7 +88,7 @@ export function CloseOutboundDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>{TEXT[mode].title}</DialogTitle>
+          <DialogTitle>{TEXT[mode].title}{order && OUTBOUND_KIND[order.kind].label}{mode === "delete" && "草稿"}</DialogTitle>
           <DialogDescription>
             {mode === "void" ? (
               <>
@@ -131,7 +131,7 @@ export function CloseOutboundDialog({
           {reasonOptional ? (
             <span className="text-[11px] text-muted-foreground">
               原因可以不填，也只用填这一次；<b>删除这个动作本身一定进审计</b>——单号、经办人、时间，
-              连这张单当时的性质 / 仓房 / 品种 / 领出方 / 净重一起留档，审计页据此回答「这个号为什么没了」。
+              连这张单当时的性质 / 仓房 / 品种 / 往来方 / 净重一起留档，审计页据此回答「这个号为什么没了」。
             </span>
           ) : null}
         </div>

@@ -61,7 +61,11 @@ export type { MastersSection };
 export function MastersPage({ section }: { section: MastersSection }) {
   if (section === "options") return <Navigate to="/system/$section" params={{ section: "options" }} replace />;
   if (section === "settings") return <Navigate to="/system/$section" params={{ section: "settings" }} replace />;
-  const current = SECTIONS.find((s) => s.key === section);
+  // 卸货工人维护已迁到「卸货管理」页（和计费开关、单价同一工作流）；旧链接整跳，不停留在档案页
+  if (section === "unloadWorkers" || section === "unloadRates") return <Navigate to="/unload" replace />;
+  // 卸货单价属于启用后的计费基础资料：功能关闭时隐藏入口（设计稿 §2.1）
+  const visibleSections = SECTIONS.filter((sec) => sec.key !== "unloadRates");
+  const current = visibleSections.find((s) => s.key === section);
   // 分区名打错（比如 /masters/price 少了个 s）不能白屏，也不能页头说 A、正文演 B：
   // 直接重定向到真实分区，让地址栏、页头、正文三者一致
   if (!current) return <Navigate to="/masters/$section" params={{ section: SECTIONS[0].key }} replace />;
@@ -73,7 +77,7 @@ export function MastersPage({ section }: { section: MastersSection }) {
         tabs={
           <Tabs value={section} className="gap-0">
             <TabsList className="mb-1 h-auto max-w-full flex-wrap justify-start">
-              {SECTIONS.map((s) => (
+              {visibleSections.map((s) => (
                 <TabsTrigger
                   key={s.key}
                   value={s.key}

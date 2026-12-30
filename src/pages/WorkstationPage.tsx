@@ -386,7 +386,7 @@ export function WorkstationPage() {
     }
     const fresh = qcClient.getQueryData<OutboundDetail | null>(["outbound", target]);
     if (!fresh) {
-      toast.error(`读不到出库单 ${target}，请到「库存与出库」核对单号`);
+      toast.error(`读不到单据 ${target}，请到「销售单」核对单号`);
       return;
     }
     if (fresh.net_weight_01kg == null) {
@@ -411,7 +411,7 @@ export function WorkstationPage() {
     : !station
       ? "站点信息还没加载"
       : !outboundDoc
-        ? "先在左边队列选一张出库单，或输单号检索"
+        ? "先在左边队列选一张单据，或输单号检索"
         : outboundDoc.net_weight_01kg == null
           ? "本单还没有出库净重，打不出有效票据；请先称重或改单填净重"
           : null;
@@ -475,6 +475,32 @@ export function WorkstationPage() {
       }
       const d = settleDefaults(o, varieties.find((v) => v.id === o.variety_id) ?? null, qcReport, prices);
       const listed = d.listed;
+      // 人工费用联动：由服务端按最终净重/结算重确认全部费用记录；缺登记、缺价、对方承担需人工核对
+      let deductionFeeFen = d.deduction_fee_fen;
+      let feeDeductionFen = 0;
+      const fv = await api.feeDocGet({ doc_kind: "inbound", doc_id: o.id });
+      if (fv && fv.items.length > 0) {
+        if (fv.items.some((it) => it.record && it.record.status !== "pending")) {
+          throw new Error("本单费用记录不是待确认状态，请在结算框核对");
+        }
+        const settleW = (o.net_weight_01kg ?? 0) - (d.package_deduct_01kg + d.moisture_deduct_01kg + d.impurity_deduct_01kg + d.other_deduct_01kg);
+        const fp = await api.feePreview({ doc_kind: "inbound", doc_id: o.id, weight_01kg: o.net_weight_01kg, settlement_weight_01kg: settleW });
+        for (const it of fp.items) {
+          const rec = it.record;
+          if (rec?.is_exempt === 1) continue;
+          if (!rec || (rec.status === "pending" && rec.provider_id == null)) {
+            throw new Error(`本单尚未选择「${it.item.name}」的收款对象，请在结算框确认后再结算`);
+          }
+          if (rec.payer === "counterparty" || it.estimate.deduction_fen > 0) {
+            throw new Error(`本单「${it.item.name}」由对方承担，请在结算框核对扣款后确认结算`);
+          }
+          if (it.estimate.weight_state !== "ready") {
+            throw new Error(it.estimate.message ?? `「${it.item.name}」计费信息未齐备，请在结算框确认`);
+          }
+          feeDeductionFen += it.estimate.deduction_fen;
+        }
+        deductionFeeFen = d.deduction_fee_fen + feeDeductionFen;
+      }
       return api.settle({
         order_no: o.order_no,
         price_fen_per_ton: o.price_fen_per_ton!,
@@ -482,7 +508,8 @@ export function WorkstationPage() {
         moisture_deduct_01kg: d.moisture_deduct_01kg,
         impurity_deduct_01kg: d.impurity_deduct_01kg,
         other_deduct_01kg: d.other_deduct_01kg,
-        deduction_fee_fen: d.deduction_fee_fen,
+        deduction_fee_fen: deductionFeeFen,
+        fee_deduction_fen: feeDeductionFen,
         // 未付款：这一支就是"过完磅就走、钱回头再算"，之后凭结算单到「付款与挂账」核销
         pay_now: false,
         paid_amount_fen: null,
@@ -525,6 +552,7 @@ export function WorkstationPage() {
         ["pending-settlements"],
         ["settlements"],
         ["dashboard"],
+        ["unload"],
       ]) {
         qcClient.invalidateQueries({ queryKey: key });
       }
@@ -686,10 +714,10 @@ export function WorkstationPage() {
       const known = code && code.kind !== "unknown" ? code : null;
       if (known && known.kind !== "outbound") {
         toast.info(
-          `递过来的是${known.label}（${known.docNo}）：出库模式只处理出库码单。要过磅 / 结算请先把工作台切回「入库」模式。`,
+          `递过来的是${known.label}（${known.docNo}）：销售模式只处理销售或登记出库单。要过磅 / 结算请先把工作台切回「入库」模式。`,
           { id: "ws-scan-reject" },
         );
-        announce("这不是出库码单，请切回入库模式", "ws-scan-reject");
+        announce("这不是销售或登记出库单，请切回入库模式", "ws-scan-reject");
         return;
       }
       const no = code?.docNo;
@@ -702,7 +730,7 @@ export function WorkstationPage() {
       try {
         scanned = await api.getOutbound(no);
       } catch {
-        toast.error(`读不到出库单 ${no}，请到「库存与出库」核对单号`, { id: `ws-ob-read:${no}` });
+        toast.error(`读不到单据 ${no}，请到「销售单」核对单号`, { id: `ws-ob-read:${no}` });
         return;
       }
       if (!scanned) {
@@ -713,8 +741,8 @@ export function WorkstationPage() {
           announce("这是一张收购磅单，请切回入库模式", `ws-ob-weigh:${no}`);
           return;
         }
-        toast.error(`查不到出库单 ${no}：可能不是本站的单，或码被压坏读错了单号。请到「库存与出库」核对。`, { id: `ws-ob-gone:${no}` });
-        announce("查不到这张出库单，请核对票面单号", `ws-ob-gone:${no}`);
+        toast.error(`查不到单据 ${no}：可能不是本站的单，或码被压坏读错了单号。请到「销售单」核对。`, { id: `ws-ob-gone:${no}` });
+        announce("查不到这张单据，请核对票面单号", `ws-ob-gone:${no}`);
         return;
       }
       pickOutbound(no);
@@ -728,7 +756,7 @@ export function WorkstationPage() {
       const twin = await api.getOrder(no).catch(() => null);
       if (twin) {
         toast.warning(
-          `这串号 ${no} 同时也是一张收购磅单：这里打开的是出库单（${scanned.warehouse_name} · ${scanned.variety_name ?? "—"}）。拿的是收购码单请切回「入库」模式。`,
+          `这串号 ${no} 同时也是一张收购磅单：这里打开的是${scanned.kind === "sale" ? "销售单" : "登记出库单"}（${scanned.warehouse_name} · ${scanned.variety_name ?? "—"}）。拿的是收购码单请切回「入库」模式。`,
           { id: `ws-ob-twin:${no}` },
         );
         announce("这串号也有磅单，请核对拿的哪张纸", `ws-ob-twin:${no}`);
@@ -789,7 +817,7 @@ export function WorkstationPage() {
       // 称重区那一路靠它），拿它当"查无此单"的闸门等于没有闸门——窗口会弹出一个空结算框
       // 转圈，人在里面填好单价点提交，才发现单子根本不存在。
       if (!scanned) {
-        toast.error(`查不到磅单 ${no}：可能不是本站的单，或码被压坏读错了单号。如果手里是出库码单，请把工作台切到「出库」模式再扫。`, {
+        toast.error(`查不到磅单 ${no}：可能不是本站的单，或码被压坏读错了单号。如果手里是销售或登记出库单，请把工作台切到「销售」模式再扫。`, {
           id: `ws-scan-gone:${no}`,
         });
         announce("查不到这张单，请核对票面单号", `ws-scan-gone:${no}`);
@@ -802,8 +830,8 @@ export function WorkstationPage() {
       // "客户递来的就是那张磅单"。撞号时当场说破、不开框：窗口里结错一张单是真金白银，
       // 而两可这件事只有库能回答，答完就得如实报出来。
       if (await api.getOutbound(no).catch(() => null)) {
-        toast.error(`这串号 ${no} 既是一张磅单、也是一张出库单：要结算请到「磅单中心」点开那张磅单再「带到工作台」；出库那张请把工作台切到「出库」模式再扫，或到「库存与出库」处理。`, { id: `ws-scan-twin:${no}` });
-        announce("这串号既是磅单也是出库单，请到界面里点开", `ws-scan-twin:${no}`);
+        toast.error(`这串号 ${no} 既是一张磅单、也是一张销售或登记出库单：要结算请到「磅单中心」点开那张磅单再「带到工作台」；销售或登记出库单请把工作台切到「销售」模式再扫，或到「销售单」处理。`, { id: `ws-scan-twin:${no}` });
+        announce("这串号既是磅单也是销售或登记出库单，请到界面里点开", `ws-scan-twin:${no}`);
         return;
       }
       // bill 传 null：工作台没预取结算单，"已结算"判据靠 settled_at/status 已足够准（见 settle-gate.ts）
@@ -1074,9 +1102,9 @@ export function WorkstationPage() {
           description={
             outboundMode ? (
               <>
-                出库模式：左边点一张草稿出库单（或<b className="font-semibold">扫出库码单</b>），称毛重 → 皮重，
-                核对净重后<b className="font-semibold">「完成出库」</b>扣库存、算货款。出库不过结算窗口、不推流转卡；
-                销售货款与收款核销在「付款与挂账」。<Kbd>F9</Kbd> 打印当前出库码单
+                销售模式：左边点一张草稿（或<b className="font-semibold">扫码选单</b>），称毛重 → 皮重，
+                核对净重和单价后点<b className="font-semibold">「完成销售」</b>扣库存、挂应收。
+                登记出库只扣库存。<Kbd>F9</Kbd> 打印当前单据
               </>
             ) : (
               <>
@@ -1104,7 +1132,7 @@ export function WorkstationPage() {
                   aria-pressed={outboundMode}
                   onClick={() => switchMode("out")}
                 >
-                  出库
+                  销售
                 </Button>
               </div>
               <span className="text-xs text-muted-foreground">当前</span>
@@ -1131,7 +1159,7 @@ export function WorkstationPage() {
               {outboundMode ? (
                 <Button size="sm" disabled={!can("outbound.create")} onClick={newOutbound}>
                   <PlusIcon />
-                  新建出库单
+                  新建销售单
                 </Button>
               ) : (
                 <Button size="sm" onClick={() => setRegOpen(true)}>
@@ -1451,7 +1479,7 @@ export function WorkstationPage() {
 
       <span className="sr-only">
         {outboundMode
-          ? `出库 ${outboundDoc?.order_no ?? "未选"} ${outboundDoc?.variety_name ?? ""} ${weight(outboundDoc?.net_weight_01kg ?? null)}`
+          ? `${outboundDoc?.kind === "record" ? "登记出库" : "销售"} ${outboundDoc?.order_no ?? "未选"} ${outboundDoc?.variety_name ?? ""} ${weight(outboundDoc?.net_weight_01kg ?? null)}`
           : `${openOrdersHint} ${date(order?.registered_at)} ${weight(order?.net_weight_01kg)}`}
       </span>
     </div>

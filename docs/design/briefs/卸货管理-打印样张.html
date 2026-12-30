@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>卸货管理 · 打印样张</title>
+<style>
+  body{font:14px/1.6 "Microsoft YaHei",sans-serif;color:#1f2328;background:#f4f5f7;margin:0;padding:24px}
+  h1{font-size:20px;margin:0 0 4px}
+  .lead{color:#57606a;margin:0 0 20px;font-size:13px}
+  .sample{background:#fff;border:1px solid #d0d7de;border-radius:8px;padding:24px;margin:0 0 24px;max-width:820px}
+  .tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:10px;background:#eef2ff;color:#3730a3;margin-bottom:12px}
+  .station{text-align:center;font-size:18px;font-weight:700;margin-bottom:2px}
+  .doc{text-align:center;font-size:15px;font-weight:600;letter-spacing:2px}
+  .sub{text-align:center;color:#57606a;font-size:12px;margin-bottom:12px}
+  .meta{display:flex;justify-content:space-between;font-size:13px;margin:6px 0}
+  table{border-collapse:collapse;width:100%;margin:10px 0}
+  th,td{border:1px solid #8c959f;padding:5px 8px;text-align:center;font-size:13px}
+  th{background:#f6f8fa;font-weight:600}
+  .money{text-align:right;font-variant-numeric:tabular-nums}
+  .kv{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid #8c959f;font-size:13px;}
+  .kv div{padding:6px 8px;border-right:1px solid #c6cdd5;border-bottom:1px solid #c6cdd5}
+  .kv .k{color:#57606a;font-size:12px}
+  .sum{font-weight:700}
+  .sign{display:flex;justify-content:space-between;margin-top:16px;font-size:13px}
+  .note{font-size:12px;color:#57606a;border-top:1px dashed #c6cdd5;padding-top:10px;margin-top:14px}
+  .revoked{color:#b42318;font-weight:700}
+</style>
+</head>
+<body>
+<h1>卸货管理 · 打印样张</h1>
+<p class="lead">样例沿用设计稿 §3：毛重 32,500 kg、皮重 12,500 kg、吨价 12 元/吨、货款固定 40,000 元、其他扣款 30 元。实际票面由站点打印模板生成，此处展示字段取值与版式口径。</p>
+
+<section class="sample">
+  <span class="tag">样张 1 · 农户收购凭证（农户承担，含扣款拆分）</span>
+  <div class="station">演示粮站</div>
+  <div class="doc">收购凭证</div>
+  <div class="sub">第一联 存根（粮站留存）</div>
+  <div class="meta"><span>业务日期：2026-12-29</span><span>磅单号：0120261229000012</span><span>车号：豫A12345</span></div>
+  <div class="kv">
+    <div><span class="k">售粮人</span><br>周建国</div>
+    <div><span class="k">品种</span><br>晚粳稻</div>
+    <div><span class="k">卸货方式</span><br>人工卸货</div>
+    <div><span class="k">卸货人 / 班组</span><br>张三班组</div>
+    <div><span class="k">承担方</span><br>农户承担</div>
+    <div><span class="k">计费重量</span><br>20.0000 吨</div>
+    <div><span class="k">卸货吨价</span><br>12.00 元/吨</div>
+    <div><span class="k">工费</span><br>¥240.00</div>
+  </div>
+  <table>
+    <thead><tr><th>毛重</th><th>皮重</th><th>净重</th><th>公斤价</th><th>金额</th><th>卸货扣款（农户代扣）</th><th>其他扣款</th><th>合计扣款</th><th>应付</th></tr></thead>
+    <tbody>
+      <tr><td class="money">32,500.0 kg</td><td class="money">12,500.0 kg</td><td class="money">20,000.0 kg</td><td class="money">2.00 元/kg</td><td class="money">¥40,000.00</td><td class="money">¥240.00</td><td class="money">¥30.00</td><td class="money">¥270.00</td><td class="money sum">¥39,730.00</td></tr>
+    </tbody>
+  </table>
+  <div class="sign"><span>检斤员：__________</span><span>售粮人签字：__________</span></div>
+  <div class="note">说明：内置固定表格默认只印「合计扣款」¥270.00（表头已由旧版「卸车费」改为「合计扣款」）。本张样张演示在模板编辑器里添加「卸货扣款（农户代扣）」「其他扣款」两个字段后的拆分效果。若粮站承担，卸货扣款为 ¥0.00、合计扣款只剩其他扣款 ¥30.00、应付 ¥39,970.00，不把工费印成农户支出。</div>
+</section>
+
+<section class="sample">
+  <span class="tag">样张 2 · 卸货工费付款清单（部分支付后补打，按原交易时点）</span>
+  <div class="station">演示粮站</div>
+  <div class="doc">卸货工费付款清单</div>
+  <div class="meta"><span>付款单号：UL01202612000001</span><span>登记时间：2026-12-29 10:15:20</span><span>状态：正常</span></div>
+  <div class="meta"><span>收款对象：张三班组</span><span>付款金额：¥500.00</span><span>方式：现金</span></div>
+  <table>
+    <thead><tr><th>序号</th><th>磅单号</th><th>业务日</th><th>吨价</th><th>计费重量</th><th>工费</th><th>本次支付</th><th>付款后余额</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>0120261226000001</td><td>2026-12-26</td><td class="money">12.00</td><td class="money">20.0000 t</td><td class="money">¥240.00</td><td class="money">¥240.00</td><td class="money">¥0.00</td></tr>
+      <tr><td>2</td><td>0120261227000002</td><td>2026-12-27</td><td class="money">12.00</td><td class="money">15.0000 t</td><td class="money">¥180.00</td><td class="money">¥180.00</td><td class="money">¥0.00</td></tr>
+      <tr><td>3</td><td>0120261228000003</td><td>2026-12-28</td><td class="money">12.00</td><td class="money">25.0000 t</td><td class="money">¥300.00</td><td class="money">¥80.00</td><td class="money">¥220.00</td></tr>
+    </tbody>
+  </table>
+  <div class="sign"><span>经办人：李四</span><span>领款签字：____________</span></div>
+  <div class="note">说明：即使随后又补付了剩余的 ¥220.00，再次补打这张清单时第三车「付款后余额」仍是原时点的 ¥220.00，不会被后续付款改写；已撤销的付款单保留并按「已撤销」醒目标记补打。</div>
+</section>
+
+<section class="sample">
+  <span class="tag">样张 3 · 历史单与关闭开关场景口径</span>
+  <p style="margin:0 0 6px;font-size:13px">升级前的历史单没有卸货拆分：票面保留原合计扣款，详情页显示「历史合计扣款，未拆分」，不推断曾经收过多少卸货费。</p>
+  <p style="margin:0;font-size:13px">未开启卸货的粮站：默认模板不含卸货扣款行，票面不会多出 ¥0.00 的空卸货费行；原合计扣款、刷卡自动挂账与其他打印照常。</p>
+</section>
+
+</body>
+</html>
