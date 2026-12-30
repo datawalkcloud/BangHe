@@ -81,7 +81,7 @@ export function settleGateOf(order: WeighOrder | null, bill: Settlement | null, 
     return {
       tone: "danger",
       title: `这张单是「${ORDER_STATUS[order.status].label}」，不能结算`,
-      body: `${ORDER_STATUS[order.status].desc}${order.void_reason ? `。原因：${order.void_reason}` : ""}。这张单不能再结算，也不能就地改数；要重做这一笔请另开一张磅单重新过磅。要复核这张单到「磅单中心」查它。`,
+      body: `${ORDER_STATUS[order.status].desc}${order.void_reason ? `。原因：${order.void_reason}` : ""}。这张单不能再结算，也不能就地改数；要重做这一笔请另开一张磅单重新过磅。要复核这张单到「进货台账」查它。`,
     };
   }
   const alreadySettled = !!bill || order.settled_at != null || order.status === "settled" || order.status === "paid";
@@ -201,7 +201,7 @@ export function scanRejectNote(code: ScannedCode | null, raw?: string): { tone: 
   if (code.kind === "outbound") {
     return {
       tone: "info",
-      text: `递过来的是销售或登记出库单（${code.docNo}）：这个窗口只结算收购码单。要称重或制单，请把工作台切到「销售」模式；只查这一笔到「销售单」。`,
+      text: `递过来的是销售或登记出库单（${code.docNo}）：这个窗口只结算收购码单。要称重或制单，请把工作台切到「销售」模式；只查这一笔到「销售台账」。`,
     };
   }
   return { tone: "danger", text: `扫到的是本系统没有的单据（${code.docNo}）。窗口只认收购码单，扫它右下角那个码。` };

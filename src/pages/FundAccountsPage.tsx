@@ -31,6 +31,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { EmptyState, PAGE_CARD, PageHeader } from "@/components/business/layout";
+import { cn } from "cn";
 
 function reportError(error: unknown) {
   toast.error(error instanceof Error ? error.message : String(error));
@@ -81,7 +82,7 @@ function formOf(a: FundAccount): AccountForm {
   };
 }
 
-export function FundAccountsPage() {
+export function FundAccountsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { data: rows = [], isError, isPending } = useFundAccounts();
   const { data: methods = [] } = usePaymentMethods();
   const { data: banks = [] } = useBanks();
@@ -269,20 +270,35 @@ export function FundAccountsPage() {
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader
-        title="资金账户"
-        description="企业自有资金账户：付款时从这里选「钱从哪个账户支出」；已发生付款的账户只能停用，历史单据保留付款时的账户快照。"
-        actions={
-          canManage && (
+    <div className={cn(!embedded && "flex min-h-0 flex-1 flex-col")}>
+      {!embedded && (
+        <PageHeader
+          title="资金账户"
+          description="企业自有资金账户：付款时从这里选「钱从哪个账户支出」；已发生付款的账户只能停用，历史单据保留付款时的账户快照。"
+          actions={
+            canManage && (
+              <Button size="sm" onClick={() => setForm(emptyForm("bank"))}>
+                <PlusIcon />
+                新增账户
+              </Button>
+            )
+          }
+        />
+      )}
+      {embedded && (
+        <div className="flex items-start justify-between gap-3 pb-2">
+          <p className="text-xs text-muted-foreground">
+            企业自有资金账户：付款时从这里选「钱从哪个账户支出」；已发生付款的账户只能停用，历史单据保留付款时的账户快照。
+          </p>
+          {canManage && (
             <Button size="sm" onClick={() => setForm(emptyForm("bank"))}>
               <PlusIcon />
               新增账户
             </Button>
-          )
-        }
-      />
-      <div className={PAGE_CARD}>
+          )}
+        </div>
+      )}
+      <div className={cn(!embedded && PAGE_CARD)}>
         {isError ? (
           <EmptyState title="资金账户加载失败" />
         ) : isPending ? (

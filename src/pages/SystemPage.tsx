@@ -49,6 +49,8 @@ import { NavSettingsPanel } from "@/components/business/NavSettingsPanel";
 import { WindowBehaviorPanel } from "@/components/business/WindowBehaviorPanel";
 import { SoftKeyboardPanel } from "@/components/business/SoftKeyboardPanel";
 import { ReceiptTemplateEditor } from "@/components/print/receipt/TemplateEditor";
+import { PaymentMethodsPage } from "@/pages/PaymentMethodsPage";
+import { FundAccountsPage } from "@/pages/FundAccountsPage";
 import { OperatorPanel } from "@/components/business/OperatorSwitch";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -117,6 +119,8 @@ export function SystemPage({ section }: { section: SystemSection }) {
         {section === "appearance" && <ThemeSettingsPanel />}
         {section === "nav" && <NavSettingsPanel />}
         {section === "basics" && <BasicsSection />}
+        {section === "payment-methods" && <PaymentMethodsPage embedded />}
+        {section === "fund-accounts" && <FundAccountsPage embedded />}
         {section === "options" && <QuickOptionsSection />}
         {section === "settings" && <StationSettingsSection />}
         {section === "templates" && <ReceiptTemplateEditor />}

@@ -160,7 +160,7 @@ export function GlobalSearch({ open, onOpenChange }: { open: boolean; onOpenChan
           <CommandList className="max-h-[320px] scroll-py-1">
             <CommandEmpty className="px-4 py-6 text-muted-foreground">
               {eff
-                ? "没有匹配结果，换个说法试试，或到磅单中心按日期查"
+                ? "没有匹配结果，换个说法试试，或到进货台账按日期查"
                 : "此刻没有在场单；输单号或姓名可查历史单"}
             </CommandEmpty>
             {/* 功能直达放最前：想「去做某件事」的人，不必先分清是要找单还是要找页面。

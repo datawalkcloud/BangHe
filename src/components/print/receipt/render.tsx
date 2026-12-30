@@ -29,8 +29,9 @@ import { isCustomFieldBinding, readCustomFieldBinding } from "@/lib/custom-field
 // 新旧出厂抬头随单据类型变化，保留站点自定义抬头。
 export function receiptTitle(template: ReceiptTemplate, ctx: ReceiptContext): string {
   if (template.scenario === "outbound_voucher" && ctx.outbound &&
-      (template.title === "出库磅单" || template.title === "销售单")) {
-    return OUTBOUND_KIND[ctx.outbound.kind].label;
+      (template.title === "出库磅单" || template.title === "销售单" || template.title === "销售台账")) {
+    // 票面抬头跟侧栏菜单口径：销售出库印「销售台账」，登记出库仍印自己的单据名
+    return ctx.outbound.kind === "sale" ? "销售台账" : OUTBOUND_KIND[ctx.outbound.kind].label;
   }
   return template.title;
 }

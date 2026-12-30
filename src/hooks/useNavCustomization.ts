@@ -134,18 +134,16 @@ export function useNavCustomization(): {
 }
 
 /**
- * 侧栏实际显示的条目（已按个人偏好排序 + 隐藏），并把「卸货管理」的
- * 功能开关/历史记录门禁一并算进去（设计稿 §2.1）——侧栏渲染与 Alt+1..9 跳转
+ * 侧栏实际显示的条目（已按个人偏好排序 + 隐藏）——侧栏渲染与 Alt+1..9 跳转
  * 必须用同一份列表，否则快捷键会跳到看不见的页面上。
+ *
+ * 「人工费用」只按岗位权限（`fee.view`）决定显隐，**不再**要求「库里已有启用的费用项目」：
+ * 那条数据态闸门会让入口自我锁死——费用项目全被停用（或那次查询恰好失败/还没回来）时菜单整条消失，
+ * 而唯一能重新启用项目的界面就在这条菜单后面。项目为空时页面自己有新增引导，不需要藏入口。
  */
 export function useVisibleNavEntries(): NavEntry[] {
   const { ordered, custom } = useNavCustomization();
-  const canViewUnload = can("fee.view");
-  const { data: feeItemsNav } = useQuery({
-    queryKey: ["fees", "items", "all"],
-    queryFn: () => api.feeItemList(),
-  });
-  const showUnload = canViewUnload && (feeItemsNav?.some((i) => i.enabled === 1) ?? false);
+  const showUnload = can("fee.view");
   const hidden = useMemo(() => new Set(custom.hidden), [custom.hidden]);
   return useMemo(
     () => ordered.filter((e) => !hidden.has(e.href) && (e.href !== "/unload" || showUnload)),

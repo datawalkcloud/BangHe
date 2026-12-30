@@ -307,7 +307,7 @@ export function PartyDetailBody({
               unit="吨"
               hint="仅统计参与汇总的磅单，作废/拒收不计"
             />
-            <StatCard label="磅单数" value={String(detail.recent.length)} unit="张（近期）" hint="完整记录请到磅单中心按姓名查" />
+            <StatCard label="磅单数" value={String(detail.recent.length)} unit="张（近期）" hint="完整记录请到进货台账按姓名查" />
             <StatCard
               label="未付挂账"
               value={money(detail.credit_fen, false)}

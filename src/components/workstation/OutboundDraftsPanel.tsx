@@ -69,7 +69,7 @@ export function OutboundDraftsPanel({
           <p className="px-3 py-6 text-center text-xs text-muted-foreground">
             暂无可称重的草稿。
             <br />
-            点「新建」现开一张，或到「销售单」制单。
+            点「新建」现开一张，或到「销售台账」制单。
           </p>
         ) : (
           <ul className="flex flex-col">

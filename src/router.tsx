@@ -13,6 +13,7 @@
  */
 import {
   Link,
+  Navigate,
   Outlet,
   createHashHistory,
   createRootRoute,
@@ -66,8 +67,6 @@ const PAGE_LOADERS = {
   settlementDetail: () => import("@/pages/SettlementDetailPage").then((m) => ({ default: m.SettlementDetailPage })),
   payments: () => import("@/pages/PaymentsPage").then((m) => ({ default: m.PaymentsPage })),
   unload: () => import("@/pages/UnloadPage").then((m) => ({ default: m.UnloadPage })),
-  paymentMethods: () => import("@/pages/PaymentMethodsPage").then((m) => ({ default: m.PaymentMethodsPage })),
-  fundAccounts: () => import("@/pages/FundAccountsPage").then((m) => ({ default: m.FundAccountsPage })),
   masters: () => import("@/pages/MastersPage").then((m) => ({ default: m.MastersPage })),
   reports: () => import("@/pages/ReportsPage").then((m) => ({ default: m.ReportsPage })),
   cards: () => import("@/pages/CardsPage").then((m) => ({ default: m.CardsPage })),
@@ -95,8 +94,6 @@ const SettlementsPage = lazy(PAGE_LOADERS.settlements);
 const SettlementDetailPage = lazy(PAGE_LOADERS.settlementDetail);
 const PaymentsPage = lazy(PAGE_LOADERS.payments);
 const UnloadPage = lazy(PAGE_LOADERS.unload);
-const PaymentMethodsPage = lazy(PAGE_LOADERS.paymentMethods);
-const FundAccountsPage = lazy(PAGE_LOADERS.fundAccounts);
 const MastersPage = lazy(PAGE_LOADERS.masters);
 const ReportsPage = lazy(PAGE_LOADERS.reports);
 const DevicesPage = lazy(PAGE_LOADERS.devices);
@@ -258,8 +255,17 @@ const cardsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/cards"
 // 个人中心：从侧栏左下角头像点进来，收拢改密/锁屏/退出这些账号动作，不进侧栏导航
 const profileRoute = createRoute({ getParentRoute: () => rootRoute, path: "/profile", component: ProfilePage });
 
-const paymentMethodsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/payment-methods", component: PaymentMethodsPage });
-const fundAccountsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/fund-accounts", component: FundAccountsPage });
+// 支付方式 / 资金账户已并入「系统设置」页签；旧地址保留重定向，老书签仍可达
+const paymentMethodsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/payment-methods",
+  component: () => <Navigate to="/system/$section" params={{ section: "payment-methods" }} replace />,
+});
+const fundAccountsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/fund-accounts",
+  component: () => <Navigate to="/system/$section" params={{ section: "fund-accounts" }} replace />,
+});
 
 // 付费服务与售后入口；二次开发可移除，但分发须遵守 AGPL-3.0（见 SupportPage 文件头说明）
 const supportRoute = createRoute({ getParentRoute: () => rootRoute, path: "/support", component: SupportPage });

@@ -595,7 +595,7 @@ export function OrdersPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
-        title="磅单中心"
+        title="进货台账"
         description={`共 ${query.data?.total ?? 0} 张 · 净重 ${weight(summary?.net_01kg ?? 0)} · 应付 ${money(summary?.payable_fen ?? 0)}`}
         actions={
           <>

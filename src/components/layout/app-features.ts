@@ -65,6 +65,8 @@ export type SystemSection =
   | "appearance"
   | "nav"
   | "basics"
+  | "payment-methods"
+  | "fund-accounts"
   | "options"
   | "settings"
   | "templates";
@@ -80,6 +82,8 @@ export const SYSTEM_TABS: { key: SystemSection; label: string; desc?: string }[]
   { key: "nav", label: "导航设置", desc: "定制侧栏菜单显示哪些页面、排列顺序，只跟本账号走" },
   // 这一节不给 desc：页头那句「基础设置 · …」之前重复了节内已经在说的东西，去掉后只剩标题本身
   { key: "basics", label: "基础设置" },
+  { key: "payment-methods", label: "支付方式", desc: "内置渠道与自定义代收方式" },
+  { key: "fund-accounts", label: "资金账户", desc: "企业银行/现金/微信/支付宝账户与默认账户" },
   { key: "options", label: "常用语/快捷选项", desc: "作废事由、拒收原因等六类下拉话术，全站共用一份字典" },
   { key: "settings", label: "站点参数", desc: "影响正在进行的过磅作业，仅站长可改，改动进审计" },
   { key: "templates", label: "打印模板", desc: "按纸张分存的票据版式与可打印字段" },

@@ -26,7 +26,7 @@ function reportError(error: unknown) {
 
 type DragState = { id: number; name: string; x: number; y: number } | null;
 
-export function PaymentMethodsPage() {
+export function PaymentMethodsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { data: all = [], isError, isPending } = usePaymentMethods();
   const client = useQueryClient();
   const editable = useSession((s) => s.can("setting.write"));
@@ -179,20 +179,35 @@ export function PaymentMethodsPage() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader
-        title="支付方式"
-        description="这里只登记「钱走哪个渠道」。哪家的粮款由谁代发，请到 往来结算 › 代发组织 启用资格并签约。"
-        actions={
-          editable && (
+    <div className={cn(!embedded && "flex min-h-0 flex-1 flex-col")}>
+      {!embedded && (
+        <PageHeader
+          title="支付方式"
+          description="这里只登记「钱走哪个渠道」。哪家的粮款由谁代发，请到 往来结算 › 代发组织 启用资格并签约。"
+          actions={
+            editable && (
+              <Button size="sm" onClick={() => setEditor({ method: null })}>
+                <PlusIcon />
+                新增方式
+              </Button>
+            )
+          }
+        />
+      )}
+      {embedded && (
+        <div className="flex items-start justify-between gap-3 pb-2">
+          <p className="text-xs text-muted-foreground">
+            这里只登记「钱走哪个渠道」。哪家的粮款由谁代发，请到 往来结算 › 代发组织 启用资格并签约。
+          </p>
+          {editable && (
             <Button size="sm" onClick={() => setEditor({ method: null })}>
               <PlusIcon />
               新增方式
             </Button>
-          )
-        }
-      />
-      <div className={cn(PAGE_CARD, "transition-colors")}>
+          )}
+        </div>
+      )}
+      <div className={cn(!embedded && PAGE_CARD, "transition-colors")}>
         {isError ? (
           <EmptyState title="支付方式加载失败" />
         ) : isPending ? (

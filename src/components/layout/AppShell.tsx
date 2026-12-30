@@ -108,8 +108,9 @@ function Nav({ roomy }: { roomy: boolean }) {
     <SidebarContent className="gap-0">
       {runs.map((g, gi) => (
         // 展开档去掉右侧留白：按钮直接贴到侧栏边界（折叠档仍居中，不加）
-        <SidebarGroup key={`${g.label}-${gi}`} className={cn(gi > 0 && "border-t", state === "expanded" && "pr-0")}>
-          {g.label ? <SidebarGroupLabel>{g.label}</SidebarGroupLabel> : null}
+        // 菜单多，收紧分组之间的留白：组上下内边距 p-2→py-1，分组标题 h-8→h-5
+        <SidebarGroup key={`${g.label}-${gi}`} className={cn("py-1", gi > 0 && "border-t", state === "expanded" && "pr-0")}>
+          {g.label ? <SidebarGroupLabel className="h-5">{g.label}</SidebarGroupLabel> : null}
           <SidebarGroupContent>
             <SidebarMenu>
               {g.items.map((item) => {

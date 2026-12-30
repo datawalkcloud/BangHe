@@ -1136,8 +1136,8 @@ function voucherWeighTime(o: OutboundDetail, type: "gross" | "tare"): string {
 
 const VOUCHER_SPEC: ScenarioSpec = {
   id: "outbound_voucher",
-  label: "销售单",
-  entry: "销售单详情或工作台 F9，登记出库单共用此版式",
+  label: "销售台账",
+  entry: "销售台账详情或工作台 F9，登记出库单共用此版式",
   fields: VOUCHER_FIELDS,
   groups: ["基本信息", "重量", "金额", "车辆", "箱封", "备注"],
   sampleContext: () => ({ station: SAMPLE_STATION, names: sampleNames, outbound: SAMPLE_VOUCHER_OUTBOUND }),

@@ -222,7 +222,7 @@ export function OutboundDetailBody({
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6">
         <p className="text-sm">单据 {no} 不存在</p>
         <Button size="sm" variant="outline" onClick={leave}>
-          返回销售单列表
+          返回销售台账
         </Button>
       </div>
     );

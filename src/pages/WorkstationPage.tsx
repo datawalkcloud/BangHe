@@ -386,7 +386,7 @@ export function WorkstationPage() {
     }
     const fresh = qcClient.getQueryData<OutboundDetail | null>(["outbound", target]);
     if (!fresh) {
-      toast.error(`读不到单据 ${target}，请到「销售单」核对单号`);
+      toast.error(`读不到单据 ${target}，请到「销售台账」核对单号`);
       return;
     }
     if (fresh.net_weight_01kg == null) {
@@ -730,7 +730,7 @@ export function WorkstationPage() {
       try {
         scanned = await api.getOutbound(no);
       } catch {
-        toast.error(`读不到单据 ${no}，请到「销售单」核对单号`, { id: `ws-ob-read:${no}` });
+        toast.error(`读不到单据 ${no}，请到「销售台账」核对单号`, { id: `ws-ob-read:${no}` });
         return;
       }
       if (!scanned) {
@@ -809,7 +809,7 @@ export function WorkstationPage() {
       try {
         scanned = await api.getOrder(no);
       } catch {
-        toast.error(`读不到磅单 ${no}，请到「磅单中心」核对单号`, { id: `ws-scan-read:${no}` });
+        toast.error(`读不到磅单 ${no}，请到「进货台账」核对单号`, { id: `ws-scan-read:${no}` });
         return;
       }
       // 查无此单：读得到连接、库里没有这一行（票是别家站的、单号被压坏读错、或码只进来半截）。
@@ -830,7 +830,7 @@ export function WorkstationPage() {
       // "客户递来的就是那张磅单"。撞号时当场说破、不开框：窗口里结错一张单是真金白银，
       // 而两可这件事只有库能回答，答完就得如实报出来。
       if (await api.getOutbound(no).catch(() => null)) {
-        toast.error(`这串号 ${no} 既是一张磅单、也是一张销售或登记出库单：要结算请到「磅单中心」点开那张磅单再「带到工作台」；销售或登记出库单请把工作台切到「销售」模式再扫，或到「销售单」处理。`, { id: `ws-scan-twin:${no}` });
+        toast.error(`这串号 ${no} 既是一张磅单、也是一张销售或登记出库单：要结算请到「进货台账」点开那张磅单再「带到工作台」；销售或登记出库单请把工作台切到「销售」模式再扫，或到「销售台账」处理。`, { id: `ws-scan-twin:${no}` });
         announce("这串号既是磅单也是销售或登记出库单，请到界面里点开", `ws-scan-twin:${no}`);
         return;
       }

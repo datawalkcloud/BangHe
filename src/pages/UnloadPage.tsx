@@ -289,7 +289,7 @@ function FeeRecordDetailDialog({ record, onClose }: { record: FeeRecord; onClose
             <QuickDetailLink type={record.doc_kind === "inbound" ? "order" : "outbound"} id={record.doc_no} className="tnum font-medium">
               {record.doc_no}
             </QuickDetailLink>
-            <span className="text-muted-foreground"> · 点击单号在右侧抽屉查看磅单/出库单详情（与磅单中心、销售出库同一组件）</span>
+            <span className="text-muted-foreground"> · 点击单号在右侧抽屉查看磅单/出库单详情（与进货台账、销售台账同一组件）</span>
           </DialogDescription>
         </DialogHeader>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">

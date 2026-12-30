@@ -532,7 +532,7 @@ export function outboundWeighTicketTemplate(paper: "A4" | "dot241"): ReceiptTemp
     scenario: "outbound_voucher",
     name: "销售单（固定表格）",
     paper,
-    title: "销售单",
+    title: "销售台账",
     copyNote: "第一联 存根（发货方留存）",
     showReprintBadge: true,
     // 日期与凭证号印在表格顶行（与票样同形），票头不再重复单号/日期/地址/电话那几行；
@@ -580,7 +580,7 @@ export function outboundSheetTemplate(paper: "A4" | "dot241"): ReceiptTemplate {
     scenario: "outbound_voucher",
     name: "销售单（系统单据）",
     paper,
-    title: "销售单",
+    title: "销售台账",
     copyNote: "第一联 存根（发货方留存）",
     showReprintBadge: true,
     updatedAt: BASELINE,

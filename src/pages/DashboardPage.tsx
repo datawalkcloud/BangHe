@@ -50,7 +50,7 @@ export function DashboardPage() {
               去磅房工作台
             </Button>
             <Button size="sm" variant="outline" render={<Link to="/orders" />}>
-              磅单中心
+              进货台账
             </Button>
           </>
         }

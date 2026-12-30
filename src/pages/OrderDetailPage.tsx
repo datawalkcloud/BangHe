@@ -424,7 +424,7 @@ export function OrderDetailBody({
           action={
             embedded ? undefined : (
               <Button size="sm" variant="outline" render={<Link to="/orders" />}>
-                返回磅单中心
+                返回进货台账
               </Button>
             )
           }

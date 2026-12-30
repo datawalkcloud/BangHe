@@ -1083,7 +1083,7 @@ function StaffLoadReport() {
       <CallOut tone="info" title="异常线索">
         手录、皮重授权、补打、作废都应有可说明的原因，重点看趋势与离群值。可在
         <Link to="/orders" className="underline">
-          磅单中心
+          进货台账
         </Link>
         按「称重来源=手录」筛出那几天的单。
       </CallOut>
