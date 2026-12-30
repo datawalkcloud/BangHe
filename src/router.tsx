@@ -54,6 +54,7 @@ const PAGE_LOADERS = {
   orderDetail: () => import("@/pages/OrderDetailPage").then((m) => ({ default: m.OrderDetailPage })),
   outbound: () => import("@/pages/OutboundPage").then((m) => ({ default: m.OutboundPage })),
   outboundDetail: () => import("@/pages/OutboundDetailPage").then((m) => ({ default: m.OutboundDetailPage })),
+  processing: () => import("@/pages/ProcessingPage").then((m) => ({ default: m.ProcessingPage })),
   devices: () => import("@/pages/DevicesPage").then((m) => ({ default: m.DevicesPage })),
   stock: () => import("@/pages/StockPage").then((m) => ({ default: m.StockPage })),
   parties: () => import("@/pages/PartiesPage").then((m) => ({ default: m.PartiesPage })),
@@ -83,6 +84,7 @@ const OrdersPage = lazy(PAGE_LOADERS.orders);
 const OrderDetailPage = lazy(PAGE_LOADERS.orderDetail);
 const OutboundPage = lazy(PAGE_LOADERS.outbound);
 const OutboundDetailPage = lazy(PAGE_LOADERS.outboundDetail);
+const ProcessingPage = lazy(PAGE_LOADERS.processing);
 const StockPage = lazy(PAGE_LOADERS.stock);
 const PartiesPage = lazy(PAGE_LOADERS.parties);
 const DisbursementPage = lazy(PAGE_LOADERS.disbursement);
@@ -202,6 +204,9 @@ const outboundDetailRoute = createRoute({
 // 库存账：结存矩阵与出入库流水同页两屏（结存的一格下钻就是流水，拆两页只会各留一套筛选）
 const stockRoute = createRoute({ getParentRoute: () => rootRoute, path: "/stock", component: StockPage });
 
+// 生产加工（0065）：领料加工单台账与制单入口
+const processingRoute = createRoute({ getParentRoute: () => rootRoute, path: "/processing", component: ProcessingPage });
+
 const partiesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/parties", component: PartiesPage });
 const disbursementRoute = createRoute({ getParentRoute: () => rootRoute, path: "/disbursement", component: DisbursementPage });
 const partyDetailRoute = createRoute({
@@ -286,7 +291,7 @@ const loginRoute = createRoute({
   component: LoginPage,
 });
 
-const routeTree = rootRoute.addChildren([loginRoute, indexRoute, workstationRoute, ordersRoute, orderDetailRoute, outboundRoute, outboundDetailRoute, stockRoute, partiesRoute, disbursementRoute, partyDetailRoute, qcRoute, qcDetailRoute, settlementsRoute, settlementDetailRoute, paymentsRoute, unloadRoute, paymentMethodsRoute, fundAccountsRoute, mastersRoute, reportsRoute, devicesRoute, cardsRoute, profileRoute, supportRoute, systemRoute]);
+const routeTree = rootRoute.addChildren([loginRoute, indexRoute, workstationRoute, ordersRoute, orderDetailRoute, outboundRoute, outboundDetailRoute, processingRoute, stockRoute, partiesRoute, disbursementRoute, partyDetailRoute, qcRoute, qcDetailRoute, settlementsRoute, settlementDetailRoute, paymentsRoute, unloadRoute, paymentMethodsRoute, fundAccountsRoute, mastersRoute, reportsRoute, devicesRoute, cardsRoute, profileRoute, supportRoute, systemRoute]);
 
 export const router = createRouter({
   routeTree,

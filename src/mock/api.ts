@@ -166,6 +166,13 @@ import type {
   StockTransferReverseInput,
   PartyRankRow,
   Bank,
+  ProcessingConfirmInput,
+  ProcessingDetail,
+  ProcessingFilters,
+  ProcessingPage,
+  ProcessingReverseInput,
+  ProcessingSaveInput,
+  ProcessingVoidInput,
   UserAccount,
   VarietyCategory,
   VarietyGrade,
@@ -276,6 +283,12 @@ import {
   stockSnapshot,
   voidOutbound,
   warehouseTotals,
+  confirmProcessing,
+  getProcessing,
+  listProcessing,
+  reverseProcessing,
+  saveProcessing,
+  voidProcessing,
 } from "./outbound";
 import {
   buildDaily,
@@ -3879,6 +3892,32 @@ export const api = {
   async stockLossReverse(i: StockLossReverseInput): Promise<StockLossDetail> {
     await sleep(0);
     return reverseStockLoss(i);
+  },
+
+  /* ------------------------------------------------------------ 加工业务（0065） */
+  async processingList(f: ProcessingFilters): Promise<ProcessingPage> {
+    await sleep(0);
+    return listProcessing(f);
+  },
+  async processingDetail(id: number): Promise<ProcessingDetail | null> {
+    await sleep(0);
+    return getProcessing(id);
+  },
+  async processingSave(i: ProcessingSaveInput): Promise<ProcessingDetail> {
+    await sleep(0);
+    return saveProcessing(i);
+  },
+  async processingConfirm(i: ProcessingConfirmInput): Promise<ProcessingDetail> {
+    await sleep(0);
+    return confirmProcessing(i);
+  },
+  async processingVoid(i: ProcessingVoidInput): Promise<ProcessingDetail> {
+    await sleep(0);
+    return voidProcessing(i);
+  },
+  async processingReverse(i: ProcessingReverseInput): Promise<ProcessingDetail> {
+    await sleep(0);
+    return reverseProcessing(i);
   },
 
   /* ---------------------------------------------------- 农户签约与粮款代发（03 §9.37/§9.38） */

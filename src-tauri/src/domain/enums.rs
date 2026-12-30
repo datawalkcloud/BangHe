@@ -574,6 +574,24 @@ crate::db_enum! {
         Direct => "direct",
     }
 }
+crate::db_enum! {
+    /// 加工单状态（0065，§9.49）：与 `outbound_order` 同族四态——
+    /// 上午投料开草稿、下午压榨完填产出重量过账是车间常态，也支持「保存并直接完工」。
+    ProcessingStatus {
+        Draft => "draft",
+        Done => "done",
+        Voided => "voided",
+        Reversed => "reversed",
+    }
+}
+crate::db_enum! {
+    /// 加工产出行角色（0065，§9.51 `processing_output.output_role`）：主产品 / 副产品。
+    /// 副产品（油饼、油渣、米糠）同样入仓、同样可售，只是统计口径与出成率归集分开。
+    ProcessingOutputRole {
+        Main => "main",
+        Byproduct => "byproduct",
+    }
+}
 
 /// 枚举落点登记表。新增枚举不登记 = 不参与校验，`tests` 里的数量断言会拦住。
 pub const ENUM_SPECS: &[EnumSpec] = &[
@@ -615,6 +633,9 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "StockLossStatus", values: StockLossStatus::VALUES, table: Some("stock_loss"), column: "status", ts: Some("StockLossStatus"), ts_strict: true },
     EnumSpec { rust: "StockLossType", values: StockLossType::VALUES, table: Some("stock_loss"), column: "loss_type", ts: Some("StockLossType"), ts_strict: true },
     EnumSpec { rust: "StockLossCalcMode", values: StockLossCalcMode::VALUES, table: Some("stock_loss"), column: "calc_mode", ts: Some("StockLossCalcMode"), ts_strict: true },
+    // 加工业务（0065，§9.49/§9.51）：状态四态与产出行角色两处同源
+    EnumSpec { rust: "ProcessingStatus", values: ProcessingStatus::VALUES, table: Some("processing_order"), column: "status", ts: Some("ProcessingStatus"), ts_strict: true },
+    EnumSpec { rust: "ProcessingOutputRole", values: ProcessingOutputRole::VALUES, table: Some("processing_output"), column: "output_role", ts: Some("ProcessingOutputRole"), ts_strict: true },
     EnumSpec { rust: "OutboundKind", values: OutboundKind::VALUES, table: Some("outbound_order"), column: "kind", ts: Some("OutboundKind"), ts_strict: true },
     EnumSpec { rust: "OutboundStatus", values: OutboundStatus::VALUES, table: Some("outbound_order"), column: "status", ts: Some("OutboundStatus"), ts_strict: true },
     EnumSpec { rust: "WeightSource", values: WeightSource::VALUES, table: Some("outbound_order"), column: "weight_source", ts: Some("WeightSource"), ts_strict: true },

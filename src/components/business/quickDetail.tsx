@@ -11,7 +11,7 @@ import { create } from "zustand";
 import { Button } from "@/components/ui/button";
 import { cn } from "cn";
 
-export type QuickDetailType = "order" | "outbound" | "party" | "qc" | "settlement";
+export type QuickDetailType = "order" | "outbound" | "party" | "qc" | "settlement" | "processing";
 
 interface QuickDetailTarget {
   type: QuickDetailType;

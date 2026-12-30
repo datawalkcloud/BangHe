@@ -42,6 +42,7 @@ import { cn } from "cn";
 import { TransferCreateDialog, TransferDetailSheet, TransferReverseDialog, type TransferPreset } from "@/components/stock/TransferDialogs";
 import { CountCreateDialog, CountDetailSheet, CountReverseDialog, countResultOf, type CountPreset } from "@/components/stock/CountDialogs";
 import { LossCreateDialog, LossDetailSheet, LossReverseDialog, type LossPreset } from "@/components/stock/LossDialogs";
+import { ProcessingDetailSheet } from "@/components/processing/ProcessingDetailSheet";
 import { STOCK_COUNT_RESULT, STOCK_COUNT_STATUS, STOCK_LOSS_STATUS, STOCK_LOSS_TYPE, STOCK_TRANSFER_STATUS, type StockCountResult, type StockLossType } from "@/lib/constants";
 import type { MovementFilters, StockBalanceRow, StockCountFilters, StockLossFilters, StockMovementRow, StockTransferRow, StockCountRow, StockLossRow } from "@/mock/types";
 
@@ -87,6 +88,7 @@ function moveBizLabel(m: StockMovementRow): string | null {
   if (m.count_no != null) return `${orig === "in" ? "盘盈" : "盘亏"}${rev}`;
   if (m.loss_no != null) return rev ? "损耗红冲" : "损耗";
   if (m.transfer_no != null) return `${orig === "out" ? "调出" : "调入"}${rev}`;
+  if (m.processing_no != null) return `${orig === "out" ? "加工领料" : "加工产出"}${rev}`;
   return null;
 }
 
@@ -138,6 +140,9 @@ export function StockPage() {
   const [lossDetailId, setLossDetailId] = useState<number | null>(null);
   const [lossDetailOpen, setLossDetailOpen] = useState(false);
   const [lossReverseTarget, setLossReverseTarget] = useState<StockLossRow | null>(null);
+  // 加工流水点开加工单详情（0065）：右侧抽屉，与调拨/盘点/损耗详情同一交互
+  const [procDetailId, setProcDetailId] = useState<number | null>(null);
+  const [procDetailOpen, setProcDetailOpen] = useState(false);
 
   const balanceQ = useQuery({ queryKey: ["stock-balance"], queryFn: () => api.stockBalance() });
   const movementsQ = useQuery({
@@ -281,6 +286,10 @@ export function StockPage() {
             <button type="button" className="tnum underline-offset-2 hover:underline" onClick={() => openMoveDetail(r)}>
               {r.count_no ?? r.loss_no}
             </button>
+          ) : r.processing_no ? (
+            <button type="button" className="tnum underline-offset-2 hover:underline" onClick={() => { setProcDetailId(r.processing_id); setProcDetailOpen(true); }}>
+              {r.processing_no}
+            </button>
           ) : r.transfer_no ? (
             <button
               type="button"
@@ -365,7 +374,7 @@ export function StockPage() {
         r.kind === "in" ? "入仓" : r.kind === "out" ? "出仓" : r.kind,
         // 业务类型按原业务定名（含红冲后缀）；本次增减方向在上一列，两者分列（复查 §6）
         moveBizLabel(r) ?? "",
-        r.count_no ?? r.loss_no ?? r.transfer_no ?? r.outbound_no ?? r.order_no ?? "",
+        r.count_no ?? r.loss_no ?? r.transfer_no ?? r.processing_no ?? r.outbound_no ?? r.order_no ?? "",
         r.party_name ?? "",
         r.variety_name ?? "",
         r.grade ?? "",
@@ -1013,6 +1022,7 @@ export function StockPage() {
         }}
       />
       <LossReverseDialog open={lossReverseTarget != null} onOpenChange={(o) => !o && setLossReverseTarget(null)} loss={lossReverseTarget} />
+      <ProcessingDetailSheet procId={procDetailId} open={procDetailOpen} onOpenChange={setProcDetailOpen} />
     </div>
   );
 }

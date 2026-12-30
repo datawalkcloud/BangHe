@@ -45,10 +45,20 @@ import type {
   StockLossReverseInput,
   StockLossRow,
   StockSnapshot,
+  ProcessingDetail,
+  ProcessingFilters,
+  ProcessingInputLine,
+  ProcessingOrderRow,
+  ProcessingOutputLine,
+  ProcessingPage,
+  ProcessingSaveInput,
+  ProcessingConfirmInput,
+  ProcessingVoidInput,
+  ProcessingReverseInput,
   WeighRecord,
   CapturePhoto,
 } from "./types";
-import type { StockLossCalcMode, StockLossType } from "@/lib/constants";
+import type { ProcessingOutputRole, StockLossCalcMode, StockLossType } from "@/lib/constants";
 import { amountFen } from "@/lib/calc";
 import type { Tone } from "@/lib/constants";
 import { parties, users, varieties, warehouses, TODAY, int, pick, gradesForVariety, DEMO_ALIGN } from "./masters";
@@ -162,6 +172,8 @@ function inMovements(): StockMovementRow[] {
     count_no: null,
     loss_id: null,
     loss_no: null,
+    processing_id: null,
+    processing_no: null,
     reversal_of_kind: null,
   }));
 }
@@ -202,6 +214,8 @@ function outLegRows(): StockMovementRow[] {
     count_no: null,
     loss_id: null,
     loss_no: null,
+    processing_id: null,
+    processing_no: null,
     // 出库红冲的对称 in 行指回的原始行恒为 out（本模块 outLeg 只有这一种红冲关系）
     reversal_of_kind: m.reversal_of_id != null ? "out" : null,
   }));
@@ -249,11 +263,13 @@ function openingMoves(): StockMovementRow[] {
       count_no: null,
       loss_id: null,
       loss_no: null,
+      processing_id: null,
+      processing_no: null,
       reversal_of_kind: null,
     }));
 }
 
-const allMoves = () => [...inMovements(), ...openingMoves(), ...outLegRows(), ...transferMoves(), ...countMoves(), ...lossMoves()];
+const allMoves = () => [...inMovements(), ...openingMoves(), ...outLegRows(), ...transferMoves(), ...countMoves(), ...lossMoves(), ...processingMoves()];
 
 /* --------------------------------------------------------------------- 结存与流水 */
 
@@ -414,6 +430,8 @@ function transferMoves(): StockMovementRow[] {
       count_no: null,
       loss_id: null,
       loss_no: null,
+      processing_id: null,
+      processing_no: null,
       reversal_of_kind: null,
     };
     rows.push({
@@ -789,6 +807,8 @@ function countMoves(): StockMovementRow[] {
       count_no: c.count_no,
       loss_id: null,
       loss_no: null,
+      processing_id: null,
+      processing_no: null,
       reversal_of_kind: null,
     };
     if (c.diff_01kg > 0) {
@@ -889,6 +909,8 @@ function lossMoves(): StockMovementRow[] {
       count_no: null,
       loss_id: l.id,
       loss_no: l.loss_no,
+      processing_id: null,
+      processing_no: null,
       reversal_of_kind: null,
     };
     rows.push({
@@ -1358,6 +1380,12 @@ export function reverseStockLoss(i: StockLossReverseInput): StockLossDetail {
 
 let docSeq = 1;
 const docs: OutboundOrder[] = [];
+// 加工单存储（本节实现在文件末尾「加工业务 0065」）：声明必须前置到这里——
+// seedDocs() 的警示判定会走 allMoves → processingMoves，const 若留在 seedDocs()
+// 调用之后，模块求值期直接踩 TDZ（bun 冒烟逮到：ReferenceError: procs）。
+let procSeq = 0;
+let procLineSeq = 1;
+const procs: ProcRow[] = [];
 
 function nextNo(businessDate: string): string {
   const ym = businessDate.slice(0, 7).replace("-", "");
@@ -1861,7 +1889,9 @@ export function getOutbound(no: string): OutboundDetail | null {
 function seedDocs() {
   const keepers = KEEPERS.length ? KEEPERS : users.slice(0, 1);
   const buyers = buyerPool();
-  const activeWh = warehouses.filter((w) => w.is_active === 1);
+  // 加工演示专用仓（0065）不进销售出库种子池：那三个仓房的结存账只讲加工这条故事，
+  // 被随机卖粮搅了数字，浏览器预览里「投入 10 吨领料」就对不回 20 吨结存了。
+  const activeWh = warehouses.filter((w) => w.is_active === 1 && !["R01", "G01", "F01"].includes(w.code));
   const plan: { day: number; kind: "sale" | "record"; done: boolean; weighed?: boolean }[] = [
     { day: -6, kind: "sale", done: true },
     { day: -5, kind: "sale", done: true },
@@ -1994,3 +2024,527 @@ function seedDocs() {
   }
 }
 seedDocs();
+
+/* --------------------------------------------------------------------- 加工业务（0065）
+ *
+ * 与 `processing.rs` 同语义、同短句：草稿整单替换明细、完工逐条落 in/out 真方向流水
+ * （「加工」语义由 processing_id 反查，不扩 kind 值域）、超库存领料只警示不拦、
+ * 红冲按原行补反向行且产出冲回前硬核成品仓可用量。流水 id 取负号段 9M/9.1M/9.5M/9.6M，
+ * 派生规则与调拨/盘点/损耗同一族写法（不存 mov id，按单据与行序现算，刷新可复现）。
+ */
+
+const PROC_T = 10_000; // 1 吨 = 10000 个 0.1kg
+
+interface StoredProcInput {
+  id: number;
+  warehouse_id: number;
+  variety_id: number;
+  grade: string | null;
+  weight_01kg: number;
+  sort_order: number;
+}
+interface StoredProcOutput extends StoredProcInput {
+  output_role: ProcessingOutputRole;
+  yield_001pct: number;
+}
+interface ProcDoc {
+  seq: number;
+  request_id: string | null;
+  reverse_request_id: string | null;
+  inputs: StoredProcInput[];
+  outputs: StoredProcOutput[];
+}
+interface ProcRow extends ProcessingOrderRow {
+  /** 与主表一起存内部行序：流水负 id 由它派生（见上方注释） */
+  proc: ProcDoc;
+}
+
+// procSeq / procLineSeq / procs 已随 seedDocs 求值顺序上移到「出库种子」段附近声明，此处不再重复。
+
+function nextProcNo(businessDate: string): string {
+  const ym = businessDate.slice(0, 7).replace("-", "");
+  return `01${ym}${pad(++procSeq, 6)}`;
+}
+
+/** 出成率（万分比），与 `processing.rs::yield_001pct` 同式；投入为 0 时给 0。 */
+const procYield = (weight: number, total: number): number => (total > 0 ? Math.floor((weight * 10000) / total) : 0);
+
+/** 一条明细派生的原始流水（完工 out/in 与红冲反向行共用形状）。 */
+function procMoveOf(
+  p: ProcRow,
+  line: StoredProcInput | StoredProcOutput,
+  kind: "in" | "out",
+  seqBase: number,
+  idx: number,
+  reversal: boolean,
+): StockMovementRow {
+  const whId = line.warehouse_id; // 投入行＝领料仓，产出行＝入库仓：本端仓房永远就是行上的仓房
+  const base = -(seqBase + p.proc.seq * 100 + idx);
+  return {
+    id: reversal ? -(seqBase + 5_000_000 + p.proc.seq * 100 + idx) : base,
+    kind,
+    signed_01kg: kind === "in" ? line.weight_01kg : -line.weight_01kg,
+    weight_01kg: line.weight_01kg,
+    order_id: null,
+    order_no: null,
+    outbound_id: null,
+    outbound_no: null,
+    party_id: null,
+    party_name: null,
+    variety_id: line.variety_id,
+    variety_name: vName(line.variety_id),
+    grade: line.grade,
+    warehouse_id: whId,
+    warehouse_name: whName(whId),
+    from_warehouse_id: kind === "out" ? whId : null,
+    from_warehouse_name: kind === "out" ? whName(whId) : null,
+    to_warehouse_id: kind === "in" ? whId : null,
+    to_warehouse_name: kind === "in" ? whName(whId) : null,
+    amount_fen: null,
+    business_date: reversal ? (p.reversed_at ?? p.business_date).slice(0, 10) : p.business_date,
+    operated_at: reversal ? (p.reversed_at ?? p.created_at) : (p.confirmed_at ?? p.created_at),
+    operator_name: reversal ? (p.reversed_by_name ?? p.operator_name) : p.operator_name,
+    reversal_of_id: reversal ? base : null,
+    remark: reversal
+      ? kind === "in"
+        ? `红冲加工单 ${p.processing_no}：领料回仓`
+        : `红冲加工单 ${p.processing_no}：产出冲回`
+      : kind === "out"
+        ? `加工领料 ${p.processing_no}：${vName(line.variety_id) ?? ""}`
+        : `加工产出 ${p.processing_no}：${vName(line.variety_id) ?? ""}`,
+    transfer_id: null,
+    transfer_no: null,
+    count_id: null,
+    count_no: null,
+    loss_id: null,
+    loss_no: null,
+    processing_id: p.id,
+    processing_no: p.processing_no,
+    reversal_of_kind: reversal ? (kind === "in" ? "out" : "in") : null,
+  };
+}
+
+/** 已完工/已红冲的加工单在库存账上的全部流水（派生，不落存储）。 */
+export function processingMoves(): StockMovementRow[] {
+  const rows: StockMovementRow[] = [];
+  for (const p of procs) {
+    if (p.status !== "done" && p.status !== "reversed") continue;
+    p.proc.inputs.forEach((line, idx) => rows.push(procMoveOf(p, line, "out", 9_000_000, idx, false)));
+    p.proc.outputs.forEach((line, idx) => rows.push(procMoveOf(p, line, "in", 9_100_000, idx, false)));
+    if (p.status !== "reversed") continue;
+    p.proc.inputs.forEach((line, idx) => rows.push(procMoveOf(p, line, "in", 9_000_000, idx, true)));
+    p.proc.outputs.forEach((line, idx) => rows.push(procMoveOf(p, line, "out", 9_100_000, idx, true)));
+  }
+  return rows;
+}
+
+function procDetail(p: ProcRow): ProcessingDetail {
+  const ins = p.proc.inputs
+    .slice()
+    .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+    .map((l) => ({
+      id: l.id,
+      warehouse_id: l.warehouse_id,
+      warehouse_name: whName(l.warehouse_id) ?? "未知仓房",
+      variety_id: l.variety_id,
+      variety_name: vName(l.variety_id) ?? "未知品种",
+      grade: l.grade,
+      weight_01kg: l.weight_01kg,
+    }));
+  const outs = p.proc.outputs
+    .slice()
+    .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+    .map((l) => ({
+      id: l.id,
+      warehouse_id: l.warehouse_id,
+      warehouse_name: whName(l.warehouse_id) ?? "未知仓房",
+      variety_id: l.variety_id,
+      variety_name: vName(l.variety_id) ?? "未知品种",
+      grade: l.grade,
+      output_role: l.output_role,
+      weight_01kg: l.weight_01kg,
+      yield_001pct: l.yield_001pct,
+    }));
+  const { proc: _proc, ...order } = p;
+  void _proc;
+  return {
+    ...order,
+    inputs: ins,
+    outputs: outs,
+    movements: processingMoves().filter((m) => m.processing_id === p.id).sort((a, b) => Math.abs(a.id) - Math.abs(b.id)),
+  };
+}
+
+const procWarn = (avail: number, weight: number): string | null =>
+  avail < weight
+    ? `账面结存 ${tonText(Math.max(avail, 0))} 吨，本次领用 ${tonText(weight)} 吨，超出 ${tonText(weight - avail)} 吨（未结算入仓量不计入账面，加工照常过账）`
+    : null;
+
+function procStockWarning(lines: StoredProcInput[]): string | null {
+  // 与 processing.rs::build_stock_warning 同步：先按 仓房 × 品种 汇总再比结存——
+  // 同仓同品种拆两行各领 4 吨、账面 6 吨时逐行比对两边都不超，警示会漏报
+  const need = new Map<string, { wh: number; var: number; sum: number }>();
+  for (const l of lines) {
+    const k = `${l.warehouse_id}|${l.variety_id}`;
+    const n = need.get(k);
+    if (n) n.sum += l.weight_01kg;
+    else need.set(k, { wh: l.warehouse_id, var: l.variety_id, sum: l.weight_01kg });
+  }
+  const parts: string[] = [];
+  for (const n of need.values()) {
+    const w = procWarn(available01kg(n.wh, n.var), n.sum);
+    if (w) parts.push(`${whName(n.wh) ?? "未知仓房"} ${vName(n.var) ?? "未知品种"} ${w}`);
+  }
+  return parts.length ? parts.join("；") : null;
+}
+
+function procRequireWarehouse(id: number, side: string): string {
+  const wh = warehouses.find((w) => w.id === id);
+  if (!wh) throw new Error(`${side}仓房不存在，请重新选择`);
+  if (wh.is_active !== 1) throw new Error(`${side}仓房「${wh.name}」已停用，不能参与加工`);
+  return wh.name;
+}
+function procRequireVariety(id: number, side: string): string {
+  const v = varieties.find((x) => x.id === id);
+  if (!v) throw new Error(`${side}品种不存在，请重新选择`);
+  if (v.is_active !== 1) throw new Error(`${side}品种「${v.name}」已停用，不能参与加工`);
+  return v.name;
+}
+
+function procValidate(lines: ProcessingInputLine[], outs: ProcessingOutputLine[]): void {
+  if (lines.length === 0) throw new Error("至少填一条投入原料：领了什么料、从哪个仓领，加工单才立得住");
+  if (outs.length === 0) throw new Error("至少填一条产出：这次加工产出了什么、入哪个仓，请补上");
+  lines.forEach((l, i) => {
+    if (!(l.weight_01kg > 0)) throw new Error(`投入第 ${i + 1} 行重量必须大于 0`);
+    procRequireWarehouse(l.warehouse_id, "投料");
+    procRequireVariety(l.variety_id, "投料");
+  });
+  outs.forEach((l, i) => {
+    if (!(l.weight_01kg > 0)) throw new Error(`产出第 ${i + 1} 行重量必须大于 0`);
+    if (l.output_role !== "main" && l.output_role !== "byproduct") {
+      throw new Error(`产出第 ${i + 1} 行的产品角色不在值域内（main 主产品 / byproduct 副产品）`);
+    }
+    procRequireWarehouse(l.warehouse_id, "入库");
+    procRequireVariety(l.variety_id, "入库");
+  });
+}
+
+export function listProcessing(f: ProcessingFilters = {}): ProcessingPage {
+  const kw = (f.keyword ?? "").trim().toLowerCase();
+  const rows = procs
+    .filter((p) => (f.status && f.status !== "all" ? p.status === f.status : true))
+    .filter((p) => (f.date_from ? p.business_date >= f.date_from : true))
+    .filter((p) => (f.date_to ? p.business_date <= f.date_to : true))
+    .filter((p) =>
+      kw
+        ? [p.processing_no, p.batch_no ?? "", p.workshop ?? ""].some((s) => s.toLowerCase().includes(kw))
+        : true,
+    )
+    .sort((a, b) => b.business_date.localeCompare(a.business_date) || b.id - a.id);
+  const done = rows.filter((p) => p.status === "done");
+  const page = f.page ?? 1;
+  const size = f.page_size ?? 50;
+  return {
+    rows: rows.slice((page - 1) * size, page * size).map(({ proc: _p, ...rest }) => rest),
+    total: rows.length,
+    total_input_01kg: done.reduce((s, p) => s + p.total_input_01kg, 0),
+    total_output_01kg: done.reduce((s, p) => s + p.total_output_01kg, 0),
+    total_loss_01kg: done.reduce((s, p) => s + p.loss_01kg, 0),
+  };
+}
+
+export function getProcessing(id: number): ProcessingDetail | null {
+  const p = procs.find((x) => x.id === id);
+  return p ? procDetail(p) : null;
+}
+
+export function saveProcessing(i: ProcessingSaveInput): ProcessingDetail {
+  const biz = (i.business_date ?? "").trim();
+  if (!isValidDate(biz)) throw new Error("业务日期无效，格式应为 YYYY-MM-DD 且是真实存在的日期");
+  if (biz > dateKey(TODAY)) throw new Error(`业务日期 ${biz} 晚于今天，不能往未来记账`);
+  procValidate(i.inputs ?? [], i.outputs ?? []);
+  const totalInput = (i.inputs ?? []).reduce((s, l) => s + l.weight_01kg, 0);
+  const totalOutput = (i.outputs ?? []).reduce((s, l) => s + l.weight_01kg, 0);
+  const now = isoOf(new Date());
+  const keeper = KEEPERS[0] ?? users[0];
+  const packInputs = (i.inputs ?? []).map((l, idx): StoredProcInput => ({
+    id: procLineSeq++,
+    warehouse_id: l.warehouse_id,
+    variety_id: l.variety_id,
+    grade: l.grade?.trim() || null,
+    weight_01kg: l.weight_01kg,
+    sort_order: idx,
+  }));
+  const packOutputs = (i.outputs ?? []).map(
+    (l, idx): StoredProcOutput => ({
+      id: procLineSeq++,
+      warehouse_id: l.warehouse_id,
+      variety_id: l.variety_id,
+      grade: l.grade?.trim() || null,
+      output_role: l.output_role,
+      weight_01kg: l.weight_01kg,
+      yield_001pct: procYield(l.weight_01kg, totalInput),
+      sort_order: idx,
+    }),
+  );
+  if (i.id == null) {
+    const row: ProcRow = {
+      id: 300_000 + procs.length + 1,
+      proc: { seq: procSeq, request_id: null, reverse_request_id: null, inputs: packInputs, outputs: packOutputs },
+      processing_no: nextProcNo(biz),
+      business_date: biz,
+      batch_no: i.batch_no?.trim() || null,
+      workshop: i.workshop?.trim() || null,
+      status: "draft",
+      total_input_01kg: totalInput,
+      total_output_01kg: totalOutput,
+      loss_01kg: totalInput - totalOutput,
+      stock_warning: null,
+      remark: i.remark?.trim() || null,
+      operator_id: keeper.id,
+      operator_name: keeper.display_name,
+      created_at: now,
+      updated_at: now,
+      confirmed_by_name: null,
+      confirmed_at: null,
+      void_reason: null,
+      voided_by_name: null,
+      voided_at: null,
+      reverse_reason: null,
+      reversed_by_name: null,
+      reversed_at: null,
+    };
+    procs.push(row);
+    return procDetail(row);
+  }
+  const p = procs.find((x) => x.id === i.id);
+  if (!p) throw new Error("加工单不存在，可能已被删除");
+  if (p.status !== "draft") {
+    throw new Error(`本单已「${PROC_STATUS_LABEL[p.status]}」，不能再改；要更正请走红冲后另开一张`);
+  }
+  p.business_date = biz;
+  p.batch_no = i.batch_no?.trim() || null;
+  p.workshop = i.workshop?.trim() || null;
+  p.remark = i.remark?.trim() || null;
+  p.total_input_01kg = totalInput;
+  p.total_output_01kg = totalOutput;
+  p.loss_01kg = totalInput - totalOutput;
+  p.updated_at = now;
+  p.proc.inputs = packInputs;
+  p.proc.outputs = packOutputs;
+  return procDetail(p);
+}
+
+const PROC_STATUS_LABEL: Record<string, string> = {
+  draft: "草稿",
+  done: "已完工",
+  voided: "已作废",
+  reversed: "已红冲",
+};
+
+export function confirmProcessing(i: ProcessingConfirmInput): ProcessingDetail {
+  const reqId = (i.request_id ?? "").trim();
+  if (!reqId) throw new Error("请求标识缺失，请关闭弹窗重新打开后再试");
+  const prior = procs.find((x) => x.proc.request_id === reqId);
+  if (prior) {
+    if (prior.id !== i.id) throw new Error("请求标识已用于另一张加工单的完工过账，不能复用；请重新打开弹窗生成新请求");
+    return procDetail(prior);
+  }
+  const p = procs.find((x) => x.id === i.id);
+  if (!p) throw new Error("加工单不存在，可能已被删除");
+  if (p.status !== "draft") throw new Error(`本单当前为「${PROC_STATUS_LABEL[p.status]}」，只有草稿能完工过账`);
+  if (p.proc.inputs.length === 0) throw new Error("投入明细为空或有零重量行，无法过账；请先补全明细");
+  if (p.proc.outputs.length === 0) throw new Error("产出明细为空或有零重量行，无法过账；请先补全明细");
+  // 过账前复核档案启用（与 processing.rs::confirm 同步）：草稿放几天后仓房/品种可能已停用
+  for (const l of p.proc.inputs) { procRequireWarehouse(l.warehouse_id, "投料"); procRequireVariety(l.variety_id, "投料"); }
+  for (const l of p.proc.outputs) { procRequireWarehouse(l.warehouse_id, "入库"); procRequireVariety(l.variety_id, "入库"); }
+  const keeper = KEEPERS[0] ?? users[0];
+  const now = isoOf(new Date());
+  p.status = "done";
+  p.proc.request_id = reqId;
+  p.total_input_01kg = p.proc.inputs.reduce((s, l) => s + l.weight_01kg, 0);
+  p.total_output_01kg = p.proc.outputs.reduce((s, l) => s + l.weight_01kg, 0);
+  p.loss_01kg = p.total_input_01kg - p.total_output_01kg;
+  p.stock_warning = procStockWarning(p.proc.inputs);
+  p.confirmed_by_name = keeper.display_name;
+  p.confirmed_at = now;
+  p.updated_at = now;
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: now,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "processing.confirm",
+    entity: "processing_order",
+    entity_no: p.processing_no,
+    reason: `加工完工过账：投入 ${tonText(p.total_input_01kg)} 吨、产出 ${tonText(p.total_output_01kg)} 吨、损耗 ${tonText(Math.max(p.loss_01kg, 0))} 吨（${p.business_date}）`,
+    authorized_by: null,
+    result: "ok",
+  });
+  return procDetail(p);
+}
+
+export function voidProcessing(i: ProcessingVoidInput): ProcessingDetail {
+  const reason = (i.reason ?? "").trim();
+  if (reason.length < 6) throw new Error("作废原因不得少于 6 个字（迎检要看得懂为什么废）");
+  const p = procs.find((x) => x.id === i.id);
+  if (!p) throw new Error("加工单不存在，可能已被删除");
+  if (p.status !== "draft") {
+    throw new Error(
+      p.status === "voided" ? "本单已作废，无需重复操作" : `本单已「${PROC_STATUS_LABEL[p.status]}」，库存已过账，只能由站长走红冲更正`,
+    );
+  }
+  const keeper = KEEPERS[0] ?? users[0];
+  const now = isoOf(new Date());
+  p.status = "voided";
+  p.void_reason = reason;
+  p.voided_by_name = keeper.display_name;
+  p.voided_at = now;
+  p.updated_at = now;
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: now,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "processing.void",
+    entity: "processing_order",
+    entity_no: p.processing_no,
+    reason,
+    authorized_by: null,
+    result: "ok",
+  });
+  return procDetail(p);
+}
+
+export function reverseProcessing(i: ProcessingReverseInput): ProcessingDetail {
+  const reqId = (i.request_id ?? "").trim();
+  if (!reqId) throw new Error("请求标识缺失，请关闭弹窗重新打开后再试");
+  const reason = (i.reason ?? "").trim();
+  if (reason.length < 6) throw new Error("红冲原因不得少于 6 个字（这次加工为什么不算了，审计要看得懂）");
+  const prior = procs.find((x) => x.proc.reverse_request_id === reqId);
+  if (prior) {
+    if (prior.id !== i.id) throw new Error("请求标识已用于另一张加工单的红冲，不能复用；请重新打开弹窗生成新请求");
+    if ((prior.reverse_reason ?? "") !== reason) {
+      throw new Error("请求标识已用于本单红冲，但原因与已落账的不一致，不能复用；请重新打开弹窗生成新请求");
+    }
+    return procDetail(prior);
+  }
+  const p = procs.find((x) => x.id === i.id);
+  if (!p) throw new Error("加工单不存在，可能已被删除");
+  if (p.status !== "done") {
+    throw new Error(
+      p.status === "reversed" ? "本单已红冲，不能再次红冲" : `本单当前为「${PROC_STATUS_LABEL[p.status]}」，只有已完工的加工单能红冲`,
+    );
+  }
+  // 产出冲回硬闸：按 仓房×品种 汇总核对成品仓可用量（与 Rust reverse 同短句）
+  const need = new Map<string, { wh: number; var: number; sum: number }>();
+  for (const o of p.proc.outputs) {
+    const key = `${o.warehouse_id}|${o.variety_id}`;
+    const hit = need.get(key);
+    if (hit) hit.sum += o.weight_01kg;
+    else need.set(key, { wh: o.warehouse_id, var: o.variety_id, sum: o.weight_01kg });
+  }
+  for (const n of need.values()) {
+    const avail = available01kg(n.wh, n.var);
+    if (avail < n.sum) {
+      throw new Error(
+        `${whName(n.wh) ?? "未知仓房"} ${vName(n.var) ?? "未知品种"} 当前账面结存 ${tonText(Math.max(avail, 0))} 吨，不足冲回本单产出 ${tonText(n.sum)} 吨（缺口 ${tonText(n.sum - avail)} 吨）；成品可能已售出，请先红冲相关销售单再红冲本加工单`,
+      );
+    }
+  }
+  const keeper = KEEPERS[0] ?? users[0];
+  const now = isoOf(new Date());
+  p.status = "reversed";
+  p.proc.reverse_request_id = reqId;
+  p.reverse_reason = reason;
+  p.reversed_by_name = keeper.display_name;
+  p.reversed_at = now;
+  p.updated_at = now;
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: now,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "processing.reverse",
+    entity: "processing_order",
+    entity_no: p.processing_no,
+    reason: `红冲加工单 ${p.processing_no}：投入 ${tonText(p.total_input_01kg)} 吨回原料仓、产出 ${tonText(p.total_output_01kg)} 吨冲回；原因：${reason}`,
+    authorized_by: null,
+    result: "ok",
+  });
+  return procDetail(p);
+}
+
+/** 浏览器预览的种子：一张已完工的大豆榨油单（10t 大豆 → 1.8t 油 + 7.8t 饼 + 0.2t 渣，损耗 0.2t），
+ *  与验收用例 P1 同数——预览里销售出库、库存台账立刻能接到这条链。 */
+function seedProcDemo(): void {
+  const biz = dateKey(TODAY);
+  const keeper = users.find((u) => u.role === "keeper") ?? KEEPERS[0] ?? users[0];
+  const t = new Date(TODAY);
+  t.setHours(16, 30, 0, 0);
+  const iso = isoOf(t);
+  const mk = (
+    warehouse_id: number,
+    variety_id: number,
+    weight: number,
+    extra?: Partial<StoredProcOutput>,
+  ): StoredProcOutput & StoredProcInput => ({
+    id: procLineSeq++,
+    warehouse_id,
+    variety_id,
+    grade: null,
+    weight_01kg: Math.round(weight * PROC_T),
+    sort_order: 0,
+    output_role: "main",
+    yield_001pct: 0,
+    ...extra,
+  });
+  const inputs = [mk(5, 4, 10)];
+  const outputs = [
+    mk(6, 5, 1.8, { output_role: "main" }),
+    mk(7, 6, 7.8, { output_role: "byproduct" }),
+    mk(7, 7, 0.2, { output_role: "byproduct" }),
+  ];
+  const totalIn = inputs.reduce((s, l) => s + l.weight_01kg, 0);
+  outputs.forEach((o) => (o.yield_001pct = procYield(o.weight_01kg, totalIn)));
+  const row: ProcRow = {
+    id: 300_000 + procs.length + 1,
+    proc: { seq: procSeq, request_id: "demo-jg-1", reverse_request_id: null, inputs, outputs },
+    processing_no: nextProcNo(biz),
+    business_date: biz,
+    batch_no: "D2601",
+    workshop: "榨油一班",
+    status: "done",
+    total_input_01kg: totalIn,
+    total_output_01kg: outputs.reduce((s, l) => s + l.weight_01kg, 0),
+    loss_01kg: totalIn - outputs.reduce((s, l) => s + l.weight_01kg, 0),
+    stock_warning: procStockWarning(inputs),
+    remark: "演示：大豆压榨出油",
+    operator_id: keeper.id,
+    operator_name: keeper.display_name,
+    created_at: iso,
+    updated_at: iso,
+    confirmed_by_name: keeper.display_name,
+    confirmed_at: iso,
+    void_reason: null,
+    voided_by_name: null,
+    voided_at: null,
+    reverse_reason: null,
+    reversed_by_name: null,
+    reversed_at: null,
+  };
+  procs.push(row);
+  auditLogs.unshift({
+    id: auditLogs.length + 1,
+    at: iso,
+    actor_id: keeper.id,
+    actor_name: keeper.display_name,
+    action: "processing.confirm",
+    entity: "processing_order",
+    entity_no: row.processing_no,
+    reason: `加工完工过账：投入 ${tonText(row.total_input_01kg)} 吨、产出 ${tonText(row.total_output_01kg)} 吨、损耗 ${tonText(row.loss_01kg)} 吨（${biz}）`,
+    authorized_by: null,
+    result: "ok",
+  });
+}
+seedProcDemo();

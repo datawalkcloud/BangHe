@@ -51,6 +51,8 @@ pub const PERMISSION_CATALOG: &[(&str, &str)] = &[
     ("stock.count.reverse", "红冲库存盘点"),
     ("stock.loss.create", "登记损耗"),
     ("stock.loss.reverse", "红冲损耗记录"),
+    ("processing.manage", "加工单制单、完工与作废"),
+    ("processing.reverse", "红冲加工单"),
     ("print", "打印"),
     ("reprint", "补打"),
     ("setting.write", "系统设置与基础档案"),

@@ -136,6 +136,25 @@ export const VARIETY_SPECS: VarietySpec[] = [
     rejectMoisture: 1500, indicators: ["moisture", "impurity", "unsound", "odor"],
     pkgDeduct: 5, basePrice: 485000, moistureBand: [1050, 1420],
   },
+  // 加工产出的成品/副产品（0065 加工业务演示）：与原料同表同档案，产出无需适配即可销售出库
+  {
+    code: "DDY", name: "大豆油", category: "成品油",
+    std: { moisture: 0, impurity: 50, unsound: 0, bulk: 0, headRice: 0 },
+    rejectMoisture: 200, indicators: ["moisture", "impurity", "odor"],
+    pkgDeduct: 0, basePrice: 1250000, moistureBand: [0, 100],
+  },
+  {
+    code: "YB", name: "油饼", category: "副产品",
+    std: { moisture: 1200, impurity: 100, unsound: 0, bulk: 0, headRice: 0 },
+    rejectMoisture: 1600, indicators: ["moisture", "impurity"],
+    pkgDeduct: 0, basePrice: 180000, moistureBand: [800, 1500],
+  },
+  {
+    code: "YZ", name: "油渣", category: "副产品",
+    std: { moisture: 1000, impurity: 200, unsound: 0, bulk: 0, headRice: 0 },
+    rejectMoisture: 1800, indicators: ["moisture", "impurity"],
+    pkgDeduct: 0, basePrice: 80000, moistureBand: [500, 1700],
+  },
 ];
 
 export const varieties: GrainVariety[] = VARIETY_SPECS.map((v, i) => ({
@@ -204,6 +223,12 @@ const WAREHOUSE_SEED = [
   { code: "C02", name: "2号仓库", kind: "house" as const, capacity: 2500, opening: 0, openingVariety: null, slots: 5 },
   { code: "B01", name: "露天囤", kind: "barn" as const, capacity: 1200, opening: null, openingVariety: null, slots: 4 },
   { code: "J01", name: "接收工作塔", kind: "silo" as const, capacity: 5000, opening: null, openingVariety: null, slots: 3 },
+  // 加工业务演示仓房（0065）：榨油示例单的原料仓/成品油罐/副产品库。**slots 一律 0**——
+  // 收粮分仓走 ALL_SLOTS 轮巡，不给货位就不会被收购演示单占用，结存矩阵照常按流水成行；
+  // 原料仓带大豆期初，加工示例单才有料可领。
+  { code: "R01", name: "原料仓", kind: "house" as const, capacity: 2000, opening: 30, openingVariety: 4, slots: 0 },
+  { code: "G01", name: "成品油罐", kind: "silo" as const, capacity: 200, opening: null, openingVariety: null, slots: 0 },
+  { code: "F01", name: "副产品库", kind: "shed" as const, capacity: 200, opening: null, openingVariety: null, slots: 0 },
 ];
 
 /**

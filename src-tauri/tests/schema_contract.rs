@@ -524,7 +524,9 @@ fn every_migration_file_is_registered() {
 /// 第 39–43 张是 0060 卸货管理五张表（0064 起退场）；
 /// 第 39–44 张现为 0064_fee_unify 的费用引擎六张表，见 §9.41–§9.45；
 ///  第 45 张是 0061 的 `stock_transfer` 库存调拨单，见 §9.46；
-///  第 46、47 张是 0062 的 `stock_count` / `stock_loss` 盘点与损耗单，见 §9.47/§9.48）
+///  第 46、47 张是 0062 的 `stock_count` / `stock_loss` 盘点与损耗单，见 §9.47/§9.48；
+///  第 48–50 张是 0065 的 `processing_order` / `processing_input` / `processing_output`
+///  加工单主子表，见 §9.49–§9.51）
 #[test]
 fn doc_section9_table_set_matches_database() {
     let doc = parse_doc();
@@ -536,7 +538,7 @@ fn doc_section9_table_set_matches_database() {
         declared, actual,
         "§9 声明的表与实际库不一致（左=文档 右=实际）。schema_migration 已由执行器建，不参与比对"
     );
-    assert_eq!(declared.len(), 47, "§9 应当是 47 张表（含 0064 费用六表、0061 调拨、0062 盘点/损耗）");
+    assert_eq!(declared.len(), 50, "§9 应当是 50 张表（含 0064 费用六表、0061 调拨、0062 盘点/损耗、0065 加工三表）");
 }
 
 /// 剥掉部分索引写法带来的 `WHERE ...` 尾巴：`UNIQUE WHERE NOT NULL` 描述的是

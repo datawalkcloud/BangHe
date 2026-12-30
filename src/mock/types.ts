@@ -18,6 +18,8 @@ import type {
   PartyType,
   PaymentMethod,
   PaymentStatus,
+  ProcessingOutputRole,
+  ProcessingStatus,
   UnloadBearer,
   UnloadPaymentStatus,
   UnloadRateSource,
@@ -1195,6 +1197,9 @@ export interface StockMovementRow {
   /** 损耗单（0062）：损耗出仓及其红冲回仓挂它 */
   loss_id: number | null;
   loss_no: string | null;
+  /** 加工单（0065）：加工领料（out）/加工产出（in）及其红冲挂它，一张单多条流水 */
+  processing_id: number | null;
+  processing_no: string | null;
   /** 红冲行指回的原流水方向：业务定名按原业务算（盘亏的红冲行 kind=in，仍叫「盘亏红冲」） */
   reversal_of_kind: string | null;
 }
@@ -1561,6 +1566,130 @@ export interface StockLossCreateInput {
 
 export interface StockLossReverseInput {
   loss_id: number;
+  request_id: string;
+  reason: string;
+}
+
+/* ------------------------------------------------------------------ 加工业务（0065）
+ * 与 src-tauri/src/processing.rs 的 DTO 逐字同源。
+ * 记账只写 stock_movement 的 in/out 真方向，「加工」语义由 processing_id 反查。
+ */
+
+/** 加工单台账行（不含明细）。与 Rust `ProcessingRow` 逐字一致。 */
+export interface ProcessingOrderRow {
+  id: number;
+  processing_no: string;
+  business_date: string;
+  batch_no: string | null;
+  workshop: string | null;
+  status: ProcessingStatus;
+  total_input_01kg: number;
+  total_output_01kg: number;
+  loss_01kg: number;
+  stock_warning: string | null;
+  remark: string | null;
+  operator_id: number;
+  operator_name: string;
+  created_at: string;
+  updated_at: string | null;
+  confirmed_by_name: string | null;
+  confirmed_at: string | null;
+  void_reason: string | null;
+  voided_by_name: string | null;
+  voided_at: string | null;
+  reverse_reason: string | null;
+  reversed_by_name: string | null;
+  reversed_at: string | null;
+}
+
+export interface ProcessingInputRow {
+  id: number;
+  warehouse_id: number;
+  warehouse_name: string;
+  variety_id: number;
+  variety_name: string;
+  grade: string | null;
+  weight_01kg: number;
+}
+
+export interface ProcessingOutputRow {
+  id: number;
+  warehouse_id: number;
+  warehouse_name: string;
+  variety_id: number;
+  variety_name: string;
+  grade: string | null;
+  output_role: ProcessingOutputRole;
+  weight_01kg: number;
+  /** 实际出成率（万分比）= 本行产出 ÷ 投入合计 × 10000，服务端重算 */
+  yield_001pct: number;
+}
+
+/** 加工单详情：主表 + 投入 + 产出 + 关联库存流水。 */
+export interface ProcessingDetail extends ProcessingOrderRow {
+  inputs: ProcessingInputRow[];
+  outputs: ProcessingOutputRow[];
+  movements: StockMovementRow[];
+}
+
+export interface ProcessingFilters {
+  status?: ProcessingStatus | "all";
+  date_from?: string;
+  date_to?: string;
+  /** 匹配加工单号 / 批号 / 车间班组 */
+  keyword?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface ProcessingPage {
+  rows: ProcessingOrderRow[];
+  total: number;
+  /** 以下合计是当前筛选范围内**已完工（done）**单据的量，红冲/作废/草稿不进统计 */
+  total_input_01kg: number;
+  total_output_01kg: number;
+  total_loss_01kg: number;
+}
+
+export interface ProcessingInputLine {
+  warehouse_id: number;
+  variety_id: number;
+  grade?: string | null;
+  weight_01kg: number;
+}
+
+export interface ProcessingOutputLine {
+  warehouse_id: number;
+  variety_id: number;
+  grade?: string | null;
+  output_role: ProcessingOutputRole;
+  weight_01kg: number;
+}
+
+/** 新建（id 空）或改草稿（带 id）；仅 draft 可保存。明细整单替换，合计服务端重算。 */
+export interface ProcessingSaveInput {
+  id?: number | null;
+  business_date: string;
+  batch_no?: string | null;
+  workshop?: string | null;
+  remark?: string | null;
+  inputs: ProcessingInputLine[];
+  outputs: ProcessingOutputLine[];
+}
+
+export interface ProcessingConfirmInput {
+  id: number;
+  /** 幂等键：开窗生成一次，失败重试原样回发；同键已完工直接取回原详情 */
+  request_id: string;
+}
+
+export interface ProcessingVoidInput {
+  id: number;
+  reason: string;
+}
+
+export interface ProcessingReverseInput {
+  id: number;
   request_id: string;
   reason: string;
 }

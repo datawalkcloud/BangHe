@@ -14,8 +14,9 @@ import {
   BoxesIcon,
   Building2Icon,
   ClipboardListIcon,
+  CogIcon,
   CreditCardIcon,
-   FlaskConicalIcon,
+  FlaskConicalIcon,
   LayoutDashboardIcon,
   LifeBuoyIcon,
   PackageOpenIcon,
@@ -61,6 +62,7 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
       item("磅房作业", "/workstation", ScaleIcon, "读卡 · 过磅 · 化验 · 打印 · 结算"),
       item("化验作业", "/qc", FlaskConicalIcon, "待检队列与质检单"),
       item("流转卡片", "/cards", CreditCardIcon, "卡池登记、注销、删除、空闲预警"),
+      item("生产加工", "/processing", CogIcon, "领料加工、一料多产，成品/副产品入仓"),
     ],
   },
   {

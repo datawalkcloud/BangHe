@@ -26,6 +26,8 @@ const OutboundDetailBody = lazy(() => import("@/pages/OutboundDetailPage").then(
 const PartyDetailBody = lazy(() => import("@/pages/PartyDetailPage").then((m) => ({ default: m.PartyDetailBody })));
 const QcDetailBody = lazy(() => import("@/pages/QcDetailPage").then((m) => ({ default: m.QcDetailBody })));
 const SettlementDetailBody = lazy(() => import("@/pages/SettlementDetailPage").then((m) => ({ default: m.SettlementDetailBody })));
+// 加工单（0065）没有独立详情整页，正文直接在 processing 组件模块里，同样按打开再取
+const ProcessingDetailBody = lazy(() => import("@/components/processing/ProcessingDetailSheet").then((m) => ({ default: m.ProcessingDetailBody })));
 
 const ARIA_LABEL: Record<QuickDetailType, string> = {
   order: "磅单详情",
@@ -33,6 +35,7 @@ const ARIA_LABEL: Record<QuickDetailType, string> = {
   party: "售粮人档案详情",
   qc: "质检单详情",
   settlement: "结算单详情",
+  processing: "加工单详情",
 };
 
 export function QuickDetailSheet() {
@@ -48,6 +51,7 @@ export function QuickDetailSheet() {
           {target?.type === "party" && <PartyDetailBody partyId={Number(target.id)} embedded />}
           {target?.type === "qc" && <QcDetailBody reportNo={target.id} embedded />}
           {target?.type === "settlement" && <SettlementDetailBody settleNo={target.id} embedded />}
+          {target?.type === "processing" && <ProcessingDetailBody id={Number(target.id)} embedded />}
         </Suspense>
       </SheetContent>
     </Sheet>

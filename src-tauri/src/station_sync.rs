@@ -61,6 +61,10 @@ pub const SYNC_TABLES: &[&str] = &[
     "stock_transfer",
     "stock_count",
     "stock_loss",
+    // 加工三表（0065）按父子顺序置于 stock_movement 之前：流水上的 processing_id 外键指主表
+    "processing_order",
+    "processing_input",
+    "processing_output",
     "stock_movement",
     "print_log",
     "attachment",
@@ -110,6 +114,10 @@ pub const SNAPSHOT_TABLES: &[&str] = &[
     "stock_transfer",
     "stock_count",
     "stock_loss",
+    // 加工三表（0065）：与 SYNC_TABLES 同位，先父后子、置于 stock_movement 之前
+    "processing_order",
+    "processing_input",
+    "processing_output",
     "stock_movement",
     "print_log",
     "attachment",

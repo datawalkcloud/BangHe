@@ -26,6 +26,7 @@ pub mod outbound;
 pub mod onvif;
 pub mod payments;
 pub mod prefs;
+pub mod processing;
 pub mod qc;
 pub mod reports;
 pub mod rbac;
@@ -316,6 +317,12 @@ pub fn run() {
             stock_loss::stock_loss_list,
             stock_loss::stock_loss_detail,
             stock_loss::stock_loss_reverse,
+            processing::processing_list,
+            processing::processing_detail,
+            processing::processing_save,
+            processing::processing_confirm,
+            processing::processing_void,
+            processing::processing_reverse,
             idcard::idcard_status,
             idcard::idcard_read,
             idcard::ic_read,

@@ -14,6 +14,8 @@ export interface DatePickerProps {
   placeholder?: string
   className?: string
   disabled?: boolean
+  /** 最晚可选日期（ISO YYYY-MM-DD），如业务日期不许晚于今天 */
+  max?: string
   "aria-label"?: string
 }
 
@@ -29,6 +31,7 @@ export function DatePicker({
   placeholder = "选择日期",
   className,
   disabled,
+  max,
   ...rest
 }: DatePickerProps) {
   const iso = value ?? ""
@@ -66,6 +69,7 @@ export function DatePicker({
           selected={selected}
           defaultMonth={selected}
           autoFocus
+          disabled={max ? { after: dayjs(max).toDate() } : undefined}
           onSelect={(d) => {
             onChange(d ? dayjs(d).format("YYYY-MM-DD") : "")
             setOpen(false)

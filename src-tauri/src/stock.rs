@@ -192,6 +192,9 @@ pub struct MovementRow {
     /// 损耗单（0062）：损耗出仓及其红冲回仓挂它。
     pub loss_id: Option<i64>,
     pub loss_no: Option<String>,
+    /// 加工单（0065）：加工领料（out）/加工产出（in）及其红冲挂它。
+    pub processing_id: Option<i64>,
+    pub processing_no: Option<String>,
     /// 红冲行指回的那条**原流水**的方向（复查 §6：红冲行自身 kind 是反向，业务定名必须
     /// 看原业务——盘亏的红冲行 kind=in，按本行显示就成了「盘盈」）。普通行为空。
     pub reversal_of_kind: Option<String>,
@@ -213,9 +216,10 @@ pub(crate) const MOVE_SELECT: &str = "SELECT m.id, m.kind,
          COALESCE(u.display_name, '—'), m.reversal_of_id, m.remark,
          m.transfer_id, st.transfer_no,
          m.count_id, sc.count_no,
-         m.loss_id, sl.loss_no,
-         rovk.kind
-   FROM stock_movement m
+          m.loss_id, sl.loss_no,
+          rovk.kind,
+          m.processing_id, pg.processing_no
+    FROM stock_movement m
    LEFT JOIN warehouse       wh ON wh.id = (CASE WHEN m.kind = 'in' THEN m.to_warehouse_id ELSE m.from_warehouse_id END)
    LEFT JOIN weigh_order     o  ON o.id  = m.order_id
    LEFT JOIN outbound_order  ob ON ob.id = m.outbound_id
@@ -226,8 +230,9 @@ pub(crate) const MOVE_SELECT: &str = "SELECT m.id, m.kind,
    LEFT JOIN user_account    u  ON u.id  = m.operator_id
    LEFT JOIN stock_transfer  st ON st.id = m.transfer_id
    LEFT JOIN stock_count     sc ON sc.id = m.count_id
-   LEFT JOIN stock_loss      sl ON sl.id = m.loss_id
-   LEFT JOIN stock_movement  rovk ON rovk.id = m.reversal_of_id";
+    LEFT JOIN stock_loss      sl ON sl.id = m.loss_id
+    LEFT JOIN processing_order pg ON pg.id = m.processing_id
+    LEFT JOIN stock_movement  rovk ON rovk.id = m.reversal_of_id";
 
 pub(crate) fn map_move_row(r: &rusqlite::Row) -> rusqlite::Result<MovementRow> {
     Ok(MovementRow {
@@ -263,6 +268,8 @@ pub(crate) fn map_move_row(r: &rusqlite::Row) -> rusqlite::Result<MovementRow> {
         loss_id: r.get(29)?,
         loss_no: r.get(30)?,
         reversal_of_kind: r.get(31)?,
+        processing_id: r.get(32)?,
+        processing_no: r.get(33)?,
     })
 }
 

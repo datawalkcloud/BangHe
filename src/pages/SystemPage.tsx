@@ -653,6 +653,7 @@ const AUDIT_ENTITY: Record<string, string> = {
   stock_transfer: "库存调拨单",
   stock_count: "库存盘点单",
   stock_loss: "损耗单",
+  processing_order: "加工单",
 };
 
 /** 只有两侧都能解析成对象时才谈"变化"；一行脏数据不该把整张表带崩 */

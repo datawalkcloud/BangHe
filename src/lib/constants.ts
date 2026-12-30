@@ -156,6 +156,29 @@ export const STOCK_LOSS_CALC_MODE: Record<StockLossCalcMode, { label: string; de
   direct: { label: "直接填损耗量", desc: "已知损耗多少直接填，损耗率显示「—」" },
 };
 
+/* ------------------------------------------------------------ 加工业务（0065） */
+
+/** 加工单状态。与 `domain/enums.rs::ProcessingStatus` 逐字同源（0065，与出库单同族四态）。 */
+export type ProcessingStatus = "draft" | "done" | "voided" | "reversed";
+
+export const PROCESSING_STATUS: Record<
+  ProcessingStatus,
+  { label: string; tone: Tone; desc: string }
+> = {
+  draft: { label: "草稿", tone: "neutral", desc: "已开单未过账，投入/产出可改，可作废" },
+  done: { label: "已完工", tone: "success", desc: "领料已扣、产出已入仓，只能红冲更正" },
+  voided: { label: "已作废", tone: "danger", desc: "过账前作废，不产生任何库存流水" },
+  reversed: { label: "已红冲", tone: "warning", desc: "逐条反向冲回，原始流水保留" },
+};
+
+/** 加工产出行角色。与 `domain/enums.rs::ProcessingOutputRole` 逐字同源。 */
+export type ProcessingOutputRole = "main" | "byproduct";
+
+export const PROCESSING_OUTPUT_ROLE: Record<ProcessingOutputRole, { label: string; desc: string }> = {
+  main: { label: "主产品", desc: "本次加工的目标产品（大豆油、大米、面粉）" },
+  byproduct: { label: "副产品", desc: "顺带产出（油饼、油渣、米糠），同样入仓可售" },
+};
+
 /** 盘点结果（对 diff_01kg 符号的界面口径，不是库表枚举）。 */
 export type StockCountResult = "gain" | "loss" | "flat";
 
