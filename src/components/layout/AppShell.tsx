@@ -12,7 +12,7 @@
  *  3. 对外大屏（F2）：桌面端一律另起独立窗口，多屏整屏贴外屏、单屏开浮动窗，
  *     主窗口始终留给操作员；本文件内的覆盖层只服务浏览器预览，见 `lib/display-window.ts`
  */
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -52,7 +52,8 @@ import { useHeadingFocus } from "@/lib/heading-focus";
 import { QuickDetailSheet } from "@/components/business/QuickDetailSheet";
 import { AppTopbar } from "@/components/layout/AppTopbar";
 import { LockScreen } from "@/components/layout/LockScreen";
-import { NAV_FLAT, NAV_GROUPS, isNavActive, type NavEntry } from "@/components/layout/app-nav";
+import { isNavActive, type NavEntry } from "@/components/layout/app-nav";
+import { groupNavRuns, useVisibleNavEntries } from "@/hooks/useNavCustomization";
 import { cn } from "cn";
 import { DisplayView } from "@/components/business/DisplayView";
 import { toggleDisplayWindow } from "@/lib/display-window";
@@ -97,19 +98,25 @@ function Nav({ roomy }: { roomy: boolean }) {
   const showShortcut = state === "expanded" && roomy;
   const updateAvailable = useUpdateCheck((s) => s.status === "available" && !s.seen);
   const select = (entry: NavEntry) => void navigate({ to: entry.href as never });
+  // 显示哪些页面、什么顺序：账号级个人偏好（系统设置 → 导航设置，见 useNavCustomization）。
+  // 这份列表已经把隐藏项滤掉，并套用了「卸货管理」的功能开关/历史记录门禁（设计稿 §2.1）；
+  // Alt+1..9 用同一份列表，保证快捷键跳到的就是眼睛看到的第 N 项
+  const entries = useVisibleNavEntries();
+  const runs = useMemo(() => groupNavRuns(entries), [entries]);
+  const flatIdx = useMemo(() => new Map(entries.map((e, i) => [e.href, i])), [entries]);
   return (
     <SidebarContent className="gap-0">
-      {NAV_GROUPS.map((g, gi) => (
+      {runs.map((g, gi) => (
         // 展开档去掉右侧留白：按钮直接贴到侧栏边界（折叠档仍居中，不加）
-        <SidebarGroup key={g.label} className={cn(gi > 0 && "border-t", state === "expanded" && "pr-0")}>
-          <SidebarGroupLabel>{g.label}</SidebarGroupLabel>
+        <SidebarGroup key={`${g.label}-${gi}`} className={cn(gi > 0 && "border-t", state === "expanded" && "pr-0")}>
+          {g.label ? <SidebarGroupLabel>{g.label}</SidebarGroupLabel> : null}
           <SidebarGroupContent>
             <SidebarMenu>
               {g.items.map((item) => {
-                const idx = NAV_FLAT.indexOf(item);
+                const idx = flatIdx.get(item.href) ?? -1;
                 const showDot = item.href === "/support" && updateAvailable;
                 return (
-                  <SidebarMenuItem key={item.label}>
+                  <SidebarMenuItem key={item.href}>
                     <SidebarMenuButton
                       isActive={isNavActive(item, pathname)}
                       tooltip={`${item.label}${idx >= 0 && idx < 9 ? ` (Alt+${idx + 1})` : ""}`}
@@ -148,6 +155,8 @@ export function AppShell() {
   const [aboutOpen, setAboutOpen] = useState(false);
   const navigate = useNavigate();
   const demo = useSession((s) => s.demo);
+  // Alt+1..9 与侧栏用同一份「按个人偏好排序 + 隐藏 + 业务门禁」后的可见列表
+  const navEntries = useVisibleNavEntries();
   // 展开宽度拖到哪就记到哪（跟着账号走），拖完刷新还在原处
   const sidebarWidth = useSidebarWidth();
   const isMobile = useIsMobile();
@@ -258,7 +267,7 @@ export function AppShell() {
         return;
       }
       if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
-        const item = NAV_FLAT[Number(e.key) - 1];
+        const item = navEntries[Number(e.key) - 1];
         if (item) {
           e.preventDefault();
           void navigate({ to: item.href as never });
@@ -269,7 +278,7 @@ export function AppShell() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigate, toggleDisplay, toggleSidebar]);
+  }, [navigate, navEntries, toggleDisplay, toggleSidebar]);
 
   // 静默检查更新：延迟几秒让首屏渲染完再跑，避免跟初始资源加载抢带宽
   useEffect(() => {

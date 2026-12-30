@@ -61,7 +61,6 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
       item("磅房作业", "/workstation", ScaleIcon, "读卡 · 过磅 · 化验 · 打印 · 结算"),
       item("化验作业", "/qc", FlaskConicalIcon, "待检队列与质检单"),
       item("流转卡片", "/cards", CreditCardIcon, "卡池登记、注销、删除、空闲预警"),
-      item("出库单据", "/outbound", PackageOpenIcon, "销售出库与登记出库、扣库存"),
     ],
   },
   {
@@ -71,6 +70,7 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
       item("代发组织", "/disbursement", Building2Icon, "启用代发资格、签约与分户清单"),
       item("结算中心", "/settlements", WalletIcon, "合并结算与结算单"),
       item("付款挂账", "/payments", CreditCardIcon, "付款登记、挂账超期"),
+      item("人工费用", "/unload", ClipboardListIcon, "卸货费、拉货司机费等人工费用台账、汇总与付款"),
       item("支付方式", "/payment-methods", CreditCardIcon, "内置渠道与自定义代收方式"),
       item("资金账户", "/fund-accounts", WalletIcon, "企业银行/现金/微信/支付宝账户与默认账户"),
     ],
@@ -79,6 +79,7 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     label: "台账",
     items: [
       item("磅单中心", "/orders", ClipboardListIcon, "全部过磅单查询与打印"),
+      item("销售单", "/outbound", PackageOpenIcon, "销售计价、应收货款与登记出库"),
       item("库存台账", "/stock", BoxesIcon, "仓房 × 品种结存与出入库流水"),
       item("台账报表", "/reports/ledger", BarChart3Icon, "监管台账与统计分析"),
     ],

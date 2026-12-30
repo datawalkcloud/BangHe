@@ -8,7 +8,7 @@
  */
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { KeyRoundIcon, LockKeyholeIcon, LogInIcon, LogOutIcon, PaletteIcon, PowerIcon } from "lucide-react";
+import { KeyRoundIcon, LockKeyholeIcon, LogInIcon, LogOutIcon, NavigationIcon, PaletteIcon, PowerIcon } from "lucide-react";
 import { toast } from "sonner";
 import { useSession, useActor } from "@/store/session";
 import { ROLE } from "@/lib/constants";
@@ -100,6 +100,10 @@ export function ProfilePage() {
             <Button size="sm" variant="outline" onClick={() => void navigate({ to: "/system/$section", params: { section: "appearance" } })}>
               <PaletteIcon data-slot="icon" />
               外观与主题
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void navigate({ to: "/system/$section", params: { section: "nav" } })}>
+              <NavigationIcon data-slot="icon" />
+              侧栏导航
             </Button>
             {desktop && (
               <Button size="sm" variant="outline" onClick={exitApp}>

@@ -45,6 +45,7 @@ import { BasicsSection } from "@/components/business/BasicsSection";
 import { QuickOptionsSection } from "@/components/business/QuickOptionsSection";
 import { StationSettingsSection } from "@/components/business/StationSettingsSection";
 import { ThemeSettingsPanel } from "@/components/business/ThemeSettingsPanel";
+import { NavSettingsPanel } from "@/components/business/NavSettingsPanel";
 import { WindowBehaviorPanel } from "@/components/business/WindowBehaviorPanel";
 import { SoftKeyboardPanel } from "@/components/business/SoftKeyboardPanel";
 import { ReceiptTemplateEditor } from "@/components/print/receipt/TemplateEditor";
@@ -73,6 +74,8 @@ import { SYSTEM_TABS as SECTIONS, type SystemSection } from "@/components/layout
 export type { SystemSection };
 
 export function SystemPage({ section }: { section: SystemSection }) {
+  // 旧书签/检索：人工费用配置已并入「人工费用」页签，不再留在系统设置
+  if ((section as string) === "unload") return <Navigate to="/unload" replace />;
   const current = SECTIONS.find((s) => s.key === section);
   // 同上：分区名打错就重定向，不给“页头写 A 、正文空着”的机会
   if (!current) return <Navigate to="/system/$section" params={{ section: SECTIONS[0].key }} replace />;
@@ -112,6 +115,7 @@ export function SystemPage({ section }: { section: SystemSection }) {
           </div>
         )}
         {section === "appearance" && <ThemeSettingsPanel />}
+        {section === "nav" && <NavSettingsPanel />}
         {section === "basics" && <BasicsSection />}
         {section === "options" && <QuickOptionsSection />}
         {section === "settings" && <StationSettingsSection />}
@@ -619,6 +623,12 @@ const AUDIT_ACTION: Record<string, string> = {
   // 暂未进表（落到下面那行机器码兜底），要一起补话术时按同一口径加。
   "outbound.delete": "删除出库草稿",
   "rbac.update": "修改岗位权限矩阵",
+  "stock.transfer.create": "库存调拨",
+  "stock.transfer.reverse": "红冲库存调拨",
+  "stock.count.create": "库存盘点",
+  "stock.count.reverse": "红冲库存盘点",
+  "stock.loss.create": "登记损耗",
+  "stock.loss.reverse": "红冲损耗记录",
 };
 
 const AUDIT_RESULT: Record<AuditLog["result"], { label: string; tone: "success" | "warning" | "danger" }> = {
@@ -630,7 +640,7 @@ const AUDIT_RESULT: Record<AuditLog["result"], { label: string; tone: "success" 
 const AUDIT_ENTITY: Record<string, string> = {
   weigh_order: "磅单",
   // 出库单据的审计主体（02 §M11）：不进表的话每一行出库留痕都只能显示机器码
-  outbound_order: "出库单",
+  outbound_order: "销售单 / 登记出库单",
   qc_report: "质检单",
   settlement: "结算单",
   party: "售粮人",
@@ -640,6 +650,9 @@ const AUDIT_ENTITY: Record<string, string> = {
   device_config: "设备配置",
   user_account: "员工",
   role_permission: "岗位权限",
+  stock_transfer: "库存调拨单",
+  stock_count: "库存盘点单",
+  stock_loss: "损耗单",
 };
 
 /** 只有两侧都能解析成对象时才谈"变化"；一行脏数据不该把整张表带崩 */
