@@ -4622,7 +4622,7 @@ pub fn set_party(conn: &Connection, actor: &AuthProfile, input: PartyAdjustInput
 
 #[tauri::command]
 pub async fn order_set_party(app: AppHandle, input: PartyAdjustInput) -> Result<Option<WeighOrder>, String> {
-    write_tx(&app, move |conn, actor| set_party(conn, actor, input), "order.party", "修改售粮人").await
+    write_tx(&app, move |conn, actor| set_party(conn, actor, input), "order.create", "修改售粮人").await
 }
 
 // ---------------------------------------------------------------------- 定价 / 改价
