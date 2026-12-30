@@ -3111,6 +3111,74 @@ export const api = {
   },
 
   /**
+   * 修改售粮人：改 `weigh_order.party_id`（读路径是活 JOIN，不是快照，所以只动这一列）。
+   * 与 Rust `orders.rs::set_party` 同口径：
+   * PRE_SETTLE 照旧放行；已结算但一分未付（unpaid）放开、仅限站长——结算单跟着平移归属
+   * （party_id / party_name / payee_name），收款计划重置回「付款时再定」；结算单整体动过钱
+   * （paid_fen > 0）或本单付过款仍只走红冲。目标档案必须存在；人没变就直接回读不留痕。
+   */
+  async setOrderParty(input: {
+    order_no: string;
+    /** 目标售粮人档案 id（必填：磅单不允许没有售粮人） */
+    party_id: number;
+    /** 改动事由，可选（留空时审计记「未填写」） */
+    reason: string;
+    operator_id: number;
+  }): Promise<WeighOrder | null> {
+    await sleep(120);
+    const p = parties.find((x) => x.id === input.party_id);
+    if (!p) throw new Error("所选售粮人档案不存在或已删除，请重新选择");
+    const o = orderOf(input.order_no);
+    if (!o) return null;
+    const postSettleEditable = o.status === "settled" && o.payment_status === "unpaid";
+    if (["voided", "rejected"].includes(o.status)) {
+      throw new Error(`本单已${o.status === "voided" ? "作废" : "化验拒收"}，不能再修改售粮人`);
+    }
+    if (["paid", "archived", "reversed"].includes(o.status) || (o.status === "settled" && o.payment_status !== "unpaid")) {
+      throw new Error("本单已付款，改售粮人请先由站长红冲");
+    }
+    if (postSettleEditable && users.find((u) => u.id === input.operator_id)?.role !== "station_master") {
+      throw new Error("本单已结算，改售粮人需要「结算后改单」权限（默认仅站长）");
+    }
+    if (o.party_id === input.party_id) return o;
+    const now = localIso(new Date());
+    const before = o.party_name;
+    o.party_id = p.id;
+    o.party_name = p.name;
+    o.party_type = p.party_type;
+    o.id_card_no = p.id_card_no;
+    o.updated_at = now;
+    let settleNote = "";
+    if (postSettleEditable) {
+      const st = settlements.find((s) => s.status === "normal" && s.orders.some((r) => r.order_id === o.id));
+      if (!st) throw new Error("本单所属结算单已撤销，改售粮人请走红冲处理");
+      if (st.paid_fen > 0) throw new Error("该结算单已登记付款，改售粮人请先由站长红冲");
+      st.party_id = p.id;
+      st.party_name = p.name;
+      st.payee_name = p.name;
+      st.payee_choice = "unset";
+      st.payee_party_id = null;
+      st.payee_party_name = null;
+      st.contract_id = null;
+      st.agency_method_code = null;
+      settleNote = "，所属结算单归属一并平移，收款计划重置为「付款时再定」";
+    }
+    auditLogs.unshift({
+      id: o.id,
+      at: now,
+      actor_id: input.operator_id,
+      actor_name: users.find((u) => u.id === input.operator_id)?.display_name ?? "—",
+      action: "order.party",
+      entity: "weigh_order",
+      entity_no: o.order_no,
+      reason: `售粮人 ${before} → ${p.name}：${input.reason.trim() || "未填写"}${settleNote}`,
+      authorized_by: null,
+      result: "ok",
+    });
+    return o;
+  },
+
+  /**
    * 定价 / 改价：写 `weigh_order.price_fen_per_ton`（连同取价来源与事由）。
    *
    * 价**不是结算的产物，是成交的前提**：农户到站先问价、谈成才卸货。所以制单那一刻就按价目表

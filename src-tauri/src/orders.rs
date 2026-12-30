@@ -4512,6 +4512,119 @@ pub async fn order_set_variety(app: AppHandle, input: VarietyAdjustInput) -> Res
     write_tx(&app, move |conn, actor| set_variety(conn, actor, input), "order.variety", "调整品种").await
 }
 
+// ------------------------------------------------------------------ 修改售粮人
+// 磅单上的 `party_id` 不是快照：ORDER_SELECT 是对 party 的活 JOIN，单号、流转卡、过磅
+// 记录、化验单全都跟单不跟人，所以改售粮人只动这一列。现场最常见的事故是制单那一下
+// 认错了人（刷证撞上同姓、快捷登记选错行），发现时往往已经过磅甚至挂了账——
+// 赶在付款之前把货款挪到正确的人名下，比走红冲重开一整条流程轻得多。
+//
+// 闸门与 `set_variety` 同口径：PRE_SETTLE 照旧放行；**已结算但一分未付（payment_status
+// = 'unpaid'）**的单也放开，但要「结算后改单」权限（默认仅站长）。结算单跟着平移归属
+// （party_id / payee_name），收款计划重置回「付款时再定」——原来的代发依据是旧售粮人的
+// 签约，人换了依据就作废。结算单整体动过钱（paid_fen > 0，哪怕动的是同单别的票）时
+// 归属已入账，仍只走红冲。
+
+#[derive(Debug, Deserialize)]
+pub struct PartyAdjustInput {
+    pub order_no: String,
+    /// 目标售粮人档案 id（必填：磅单不允许没有售粮人，只许换、不许清）
+    pub party_id: i64,
+    /// 改动事由，可选：留空时审计写「未填写」
+    #[serde(default)]
+    pub reason: String,
+    /// 操作人以会话为准，此字段只为与 mock 签名对齐而存在
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub operator_id: Option<i64>,
+}
+
+pub fn set_party(conn: &Connection, actor: &AuthProfile, input: PartyAdjustInput) -> Result<Option<WeighOrder>, String> {
+    let target_name: String = conn
+        .query_row(
+            "SELECT name FROM party WHERE id = ?1 AND deleted_at IS NULL",
+            params![input.party_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("检查售粮人档案失败：{e}"))?
+        .ok_or_else(|| "所选售粮人档案不存在或已删除，请重新选择".to_string())?;
+    let reason = input.reason.trim();
+    let reason_label = if reason.is_empty() { "未填写" } else { reason };
+    let order: Option<WeighOrder> = conn
+        .query_row(&format!("{ORDER_SELECT} WHERE o.order_no = ?1"), params![input.order_no], map_order_row)
+        .optional()
+        .map_err(|e| format!("读取磅单失败：{e}"))?;
+    let Some(order) = order else { return Ok(None) };
+    let post_settle_editable = order.status == "settled" && order.payment_status == "unpaid";
+    if !PRE_SETTLE.contains(&order.status.as_str()) && !post_settle_editable {
+        return Err(match order.status.as_str() {
+            "voided" => "本单已作废，不能再修改售粮人".into(),
+            "rejected" => "本单化验拒收，不能再修改售粮人".into(),
+            "settled" => "本单已付款，改售粮人请先由站长红冲/退款（02 §F6.3）".into(),
+            other => format!("本单当前为「{other}」，已结算并付款的单改售粮人请先由站长红冲"),
+        });
+    }
+    // 结算之后换人＝挪一笔已经入账的归属，与改价/改品种同档，要「结算后改单」权限。
+    if post_settle_editable && !crate::rbac::has_permission(conn, &actor.role, "order.post_settle") {
+        return Err("本单已结算，改售粮人需要「结算后改单」权限（默认仅站长，02 §F6.3）".into());
+    }
+    if order.party_id == input.party_id {
+        // 没变就是没变：既不写库也不留痕，审计表里不该有"改了个寂寞"的噪音
+        return Ok(Some(order));
+    }
+    let now = now_iso();
+    conn.execute(
+        "UPDATE weigh_order SET party_id = ?2, updated_at = ?3, updated_by = ?4 WHERE id = ?1",
+        params![order.id, input.party_id, now, actor.id],
+    )
+    .map_err(|e| format!("修改售粮人失败：{e}"))?;
+    let mut settle_note = String::new();
+    if post_settle_editable {
+        // 结算单可以合并同一售粮人的多张票：只要整张结算单一分未付（哪怕欠的是别的票），
+        // 挪走就是一次纯归属改写；动过钱就回不了头，只能红冲。
+        let linked: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT s.id, s.paid_fen FROM settlement s
+                 JOIN settlement_order so ON so.settlement_id = s.id
+                 WHERE so.order_id = ?1 AND s.status = 'normal'",
+                params![order.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("读取所属结算单失败：{e}"))?;
+        let Some((sid, paid)) = linked else {
+            return Err("本单所属结算单已撤销，改售粮人请走红冲处理".into());
+        };
+        if paid > 0 {
+            return Err("该结算单已登记付款，改售粮人请先由站长红冲/退款（02 §F6.3）".into());
+        }
+        conn.execute(
+            "UPDATE settlement SET party_id = ?2, payee_name = ?3, payee_choice = 'unset',
+                    payee_party_id = NULL, contract_id = NULL, agency_method_code = NULL,
+                    payee_account_enc = NULL, payee_account_name = NULL, updated_at = ?4
+             WHERE id = ?1",
+            params![sid, input.party_id, target_name, now],
+        )
+        .map_err(|e| format!("平移结算单归属失败：{e}"))?;
+        settle_note = "，所属结算单归属一并平移，收款计划重置为「付款时再定」".to_string();
+    }
+    audit(
+        conn,
+        actor,
+        "order.party",
+        "weigh_order",
+        &order.order_no,
+        Some(&format!("售粮人 {} → {}：{}{}", order.party_name, target_name, reason_label, settle_note)),
+        None,
+    );
+    load_order_full(conn, &order.order_no)
+}
+
+#[tauri::command]
+pub async fn order_set_party(app: AppHandle, input: PartyAdjustInput) -> Result<Option<WeighOrder>, String> {
+    write_tx(&app, move |conn, actor| set_party(conn, actor, input), "order.party", "修改售粮人").await
+}
+
 // ---------------------------------------------------------------------- 定价 / 改价
 // 价**不是结算的产物，是成交的前提**：农户到站先问价、谈成才卸货。所以定价从结算里拆出来，
 // 变成磅单上的一个独立动作，分两步落地：

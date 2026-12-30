@@ -84,6 +84,7 @@ export type SaveQcInput = Parameters<typeof mock.saveQc>[0];
 export type SettleInput = Parameters<typeof mock.settle>[0];
 export type GradeAdjustInput = Parameters<typeof mock.setOrderGrade>[0];
 export type VarietyAdjustInput = Parameters<typeof mock.setOrderVariety>[0];
+export type PartyAdjustInput = Parameters<typeof mock.setOrderParty>[0];
 export type PriceAdjustInput = Parameters<typeof mock.setOrderPrice>[0];
 export type PrintLogInput = Parameters<typeof mock.logPrint>[0];
 
@@ -214,6 +215,8 @@ export const ordersApi = {
   /** 调整收购品种：制单时已是必填，这条留给存量单补定与写错改判；改的都是磅单这一列，
    *  化验单上当初判定所用的品种快照不动（Rust 侧与 set_grade 同骨架、同 PRE_SETTLE 闸） */
   setOrderVariety: routeSave<WeighOrder | null, VarietyAdjustInput>("order_set_variety", (i) => mock.setOrderVariety(i)),
+  /** 修改售粮人：改的是磅单上的 `party_id` 活引用；已结算未付的单结算单跟着平移归属（与 set_variety 同闸） */
+  setOrderParty: routeSave<WeighOrder | null, PartyAdjustInput>("order_set_party", (i) => mock.setOrderParty(i)),
   /**
    * 定价 / 改价：写磅单上的 `price_fen_per_ton`（02 §F1.4）。
    *

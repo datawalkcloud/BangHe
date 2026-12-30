@@ -144,9 +144,11 @@ export function OrderDetailBody({
     enabled: order != null && can("fee.view"),
   });
   const feeDeductions = (feeDoc?.items ?? []).filter((it) => (it.record?.deduction_fen ?? 0) > 0);
-  // 改判等级下拉按本单品种的等级字典取数（§9.29）；改品种下拉取全量在册品种
+  // 改判等级下拉按本单品种的等级字典取数（§9.29）；改品种下拉取全量在册品种；
+  // 改售粮人下拉同样取全量在册档案（与制单框 PartyPicker 同源，真库侧已滤软删）
   const { options: gradeOptions } = useGradesForVariety(order?.variety_id);
   const { data: varieties = [] } = useVarieties();
+  const { data: parties = [] } = useQuery({ queryKey: ["parties", ""], queryFn: () => api.listParties("") });
   const { data: qcRows = [] } = useQuery({
     queryKey: ["qc-of-order", orderNo],
     queryFn: () => api.listQc({ keyword: orderNo }),
@@ -284,9 +286,10 @@ export function OrderDetailBody({
     onError: (e: Error) => toast.error(e.message || "调整等级失败，请重试"),
   });
 
-  /** 原地编辑：点品种/车牌那格就地进编辑态，选中/回车即保存，Esc 放弃；不再走按钮+弹框 */
-  const [editField, setEditField] = useState<"variety" | "vehicle" | null>(null);
+  /** 原地编辑：点品种/售粮人/车牌那格就地进编辑态，选中/回车即保存，Esc 放弃；不再走按钮+弹框 */
+  const [editField, setEditField] = useState<"variety" | "party" | "vehicle" | null>(null);
   const [varietyValue, setVarietyValue] = useState("");
+  const [partyValue, setPartyValue] = useState("");
   const [vehicleValue, setVehicleValue] = useState("");
   const [vehicleRemark, setVehicleRemark] = useState("");
   /** Esc 放弃后紧接着的 focusout 不再当「点别处」落库 */
@@ -312,6 +315,27 @@ export function OrderDetailBody({
     onError: (e: Error) => toast.error(e.message || "调整品种失败，请重试"),
   });
 
+  /** 售粮人改的是货款归属：闸门在服务端（`orders.rs::set_party`），已结算未付的单结算单跟着平移 */
+  const partyMut = useMutation({
+    mutationFn: (v: string) =>
+      api.setOrderParty({
+        order_no: orderNo,
+        party_id: Number(v),
+        reason: "",
+        operator_id: actorId(),
+      }),
+    onSuccess: (o) => {
+      if (!o) {
+        toast.error("修改失败：未找到该磅单");
+        return;
+      }
+      toast.success(`本单售粮人已改为 ${o.party_name}，已记入审计日志`);
+      setEditField(null);
+      invalidate();
+    },
+    onError: (e: Error) => toast.error(e.message || "修改售粮人失败，请重试"),
+  });
+
   /** remark 在进入编辑态那一刻抄下原样回传——真库 update_meta 是整格重写，漏传会把备注清空 */
   const vehicleMut = useMutation({
     mutationFn: (v: string) =>
@@ -333,10 +357,11 @@ export function OrderDetailBody({
     onError: (e: Error) => toast.error(e.message || "修改车牌失败，请重试"),
   });
 
-  /** 进编辑态时以本单现状为准（品种选完即存，事由留空记「未填写」） */
-  const startEdit = (field: "variety" | "vehicle") => {
+  /** 进编辑态时以本单现状为准（品种/售粮人选完即存，事由留空记「未填写」） */
+  const startEdit = (field: "variety" | "party" | "vehicle") => {
     if (!order) return;
     setVarietyValue(String(order.variety_id ?? ""));
+    setPartyValue(String(order.party_id));
     setVehicleValue(order.vehicle_no ?? "");
     setVehicleRemark(order.remark ?? "");
     setEditField(field);
@@ -503,6 +528,22 @@ export function OrderDetailBody({
   const vehicleBlocked = !can("order.create")
     ? "当前岗位无权修改磅单信息（需磅员、登记员或站长）"
     : null;
+  /**
+   * 售粮人的闸门与真库 `set_party` 同口径：作废/拒收/已付款不能改；**已结算但未付款**放开、
+   * 仅限站长（改后结算单归属一并平移，收款计划重置为「付款时再定」）。结算前走 `order.create`
+   * ——与车牌同一道岗位闸：制单的人纠正自己选错的售粮人，不必惊动站长。
+   */
+  const partyBlocked =
+    locked
+      ? "作废/拒收的单不能再修改售粮人"
+      : ["paid", "archived", "reversed"].includes(order.status) ||
+          (order.status === "settled" && order.payment_status !== "unpaid")
+        ? "本单已付款，改售粮人请先由站长红冲"
+        : order.status === "settled" && !can("order.post_settle")
+          ? "本单已结算，改售粮人需要「结算后改单」权限"
+          : !can("order.create")
+            ? "当前岗位无权修改磅单信息（需磅员、登记员或站长）"
+            : null;
   /**
    * 价的闸门：结算前的现场议价磅员就能定；**已结算但未付款（payment_status = unpaid）的单也放开改价，
    * 只交给站长**——改价会连带重算货款与结算单，比结算前重一档。一旦付过款（partial / paid）或进入
@@ -761,7 +802,32 @@ export function OrderDetailBody({
                         "—"
                       ),
                     },
-                    { label: "售粮人", value: <QuickDetailLink type="party" id={order.party_id}>{order.party_name}</QuickDetailLink> },
+                    {
+                      label: "售粮人",
+                      value:
+                        editField === "party" ? (
+                          <Choose
+                            aria-label="售粮人"
+                            value={partyValue}
+                            onChange={(v) => partyMut.mutate(v)}
+                            options={parties.map((p) => ({ value: String(p.id), label: p.name }))}
+                          />
+                        ) : (
+                          <span className="inline-flex items-center gap-1">
+                            <QuickDetailLink type="party" id={order.party_id}>{order.party_name}</QuickDetailLink>
+                            {!partyBlocked && (
+                              <button
+                                type="button"
+                                title="点一下就地改售粮人（货款归属随人走，已记审计）"
+                                onClick={() => startEdit("party")}
+                                className="rounded px-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                              >
+                                <PencilIcon className="size-3" />
+                              </button>
+                            )}
+                          </span>
+                        ),
+                    },
                     { label: "身份类型", value: PARTY_TYPE[order.party_type] },
                     { label: "证件号", value: <IdCardText value={order.id_card_no} partyId={order.party_id} className="tnum" /> },
                     { label: "联系电话", value: <span className="tnum">{orDash(partyDetail?.phone)}</span> },

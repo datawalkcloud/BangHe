@@ -27,7 +27,7 @@ use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::masters::{save_custom_field, CustomFieldInput, CustomFieldValue};
 use banghe_lib::orders::{
     capture, create_order, delete_party, get_party, list_orders, list_parties, list_qc, load_order_full, log_print, open_orders, save_party, save_qc, settlement_of, settle, set_price, void_order, assign_destination,
-    party_photo_view, capture_photo_view, set_party_photo, set_party_verified, set_party_phone, update_meta, set_variety, PII_ID_CARD_VIEW_REASON, party_id_card_view, CaptureInput, CreateOrderInput, OrderFilters, PartyDeleteInput, PartyPhotoInput, PartyPhoneInput, PartySaveInput, PartyVerifyInput, PrintLogInput, QcIndicatorInput, QcListOpts, PriceAdjustInput, SaveQcInput, SettleInput, VarietyAdjustInput, VoidOrderInput, AssignDestinationInput, UpdateOrderInput,
+    party_photo_view, capture_photo_view, set_party_photo, set_party_verified, set_party_phone, update_meta, set_variety, set_party, PII_ID_CARD_VIEW_REASON, party_id_card_view, CaptureInput, CreateOrderInput, OrderFilters, PartyAdjustInput, PartyDeleteInput, PartyPhotoInput, PartyPhoneInput, PartySaveInput, PartyVerifyInput, PrintLogInput, QcIndicatorInput, QcListOpts, PriceAdjustInput, SaveQcInput, SettleInput, VarietyAdjustInput, VoidOrderInput, AssignDestinationInput, UpdateOrderInput,
 };
 use banghe_lib::settlements::{credits, record_payment, RecordPaymentInput};
 
@@ -2711,6 +2711,84 @@ fn set_variety_gates_and_stays_silent_when_nothing_changed() {
     let e = set_variety(&conn, &actor(1, "station_master"), variety_adjust(&paid, Some(ym))).unwrap_err();
     assert!(e.contains("已结算") && e.contains("红冲"), "要说清去走红冲，实际：{e}");
     assert_eq!(variety_audit(&conn, &paid), Vec::<String>::new(), "被拦下的改判不留痕");
+}
+
+/// `order_set_party`（支付前改售粮人）：合法换人留痕、目标档案不存在拒、值没变不留痕；
+/// 已结算未付的单要「结算后改单」权限、结算单归属一并平移；本单付过钱一律拦下走红冲。
+#[test]
+fn set_party_gates_and_moves_the_settlement_with_it() {
+    let conn = db();
+    ensure_users(&conn);
+    let xm = xm_id(&conn);
+    seed_price(&conn, xm);
+    let a = new_party(&conn, "张三甲", "341204199301272121");
+    let b = new_party(&conn, "李四乙", "341204199301272122");
+    let party_audit = |no: &str| -> Vec<String> {
+        let mut st = conn
+            .prepare("SELECT reason FROM audit_log WHERE action='order.party' AND entity_no=?1 ORDER BY id")
+            .unwrap();
+        let rows = st.query_map(params![no], |r| r.get::<_, Option<String>>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        rows.into_iter().map(|r| r.unwrap_or_default()).collect()
+    };
+    let party_adjust = |no: &str, p: i64| PartyAdjustInput {
+        order_no: no.to_string(),
+        party_id: p,
+        reason: "制单选错了人".into(),
+        operator_id: None,
+    };
+
+    // ① 结算前：磅员就能换人（与车牌同一道 order.create 闸），读路径 JOIN 活引用，审计写清新旧
+    let no = create(&conn, a, xm);
+    let o = set_party(&conn, &actor(2, "weigher"), party_adjust(&no, b)).unwrap().expect("单应存在");
+    assert_eq!(o.party_id, b, "磅单归属应换成新售粮人");
+    assert_eq!(o.party_name, "李四乙", "读路径按档案现取，不存旧名快照");
+    let audited = party_audit(&no);
+    assert_eq!(audited.len(), 1, "换一次人只留一条痕");
+    assert!(audited[0].contains("张三甲 → 李四乙") && audited[0].contains("制单选错了人"), "实际：{audited:?}");
+
+    // ② 目标档案不存在：拦下并说清
+    let e = set_party(&conn, &actor(2, "weigher"), party_adjust(&no, 999_999)).unwrap_err();
+    assert!(e.contains("不存在或已删除"), "实际：{e}");
+    assert_eq!(party_audit(&no).len(), 1, "被拦下的换人不留痕");
+
+    // ③ 值没变：既不写库也不留痕（审计表里不该有"改了个寂寞"的噪音）
+    set_party(&conn, &actor(2, "weigher"), party_adjust(&no, b)).unwrap().expect("重复提交同一值不该报错");
+    assert_eq!(party_audit(&no).len(), 1, "值没变就不该再记一条");
+
+    // ④ 已结算但一分未付：放开给有「结算后改单」权限的岗位——磅员拦下，站长放行，
+    //    且结算单归属跟着平移（party_id / payee_name），收款计划重置回「付款时再定」
+    let no2 = create(&conn, a, xm);
+    capture_gross(&conn, &no2, 52000);
+    capture_tare(&conn, &no2, 12000, None);
+    settle_now(&conn, &no2, 240000, false);
+    let e = set_party(&conn, &actor(2, "weigher"), party_adjust(&no2, b)).unwrap_err();
+    assert!(e.contains("结算后改单"), "实际：{e}");
+    assert_eq!(party_audit(&no2), Vec::<String>::new(), "被拦下的换人不留痕");
+    let o = set_party(&conn, &actor(1, "station_master"), party_adjust(&no2, b)).unwrap().expect("站长应可改");
+    assert_eq!(o.party_id, b);
+    let (spid, spname, choice): (i64, String, String) = conn
+        .query_row(
+            "SELECT s.party_id, s.payee_name, s.payee_choice FROM settlement s
+             JOIN settlement_order so ON so.settlement_id = s.id
+             WHERE so.order_id = (SELECT id FROM weigh_order WHERE order_no = ?1)",
+            params![&no2],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(spid, b, "结算单归属应跟着平移");
+    assert_eq!(spname, "李四乙", "payee_name 快照要落到新售粮人名下");
+    assert_eq!(choice, "unset", "收款计划重置为「付款时再定」");
+    let audited2 = party_audit(&no2);
+    assert!(audited2[0].contains("结算单归属一并平移"), "平移结算单这件事要留痕，实际：{audited2:?}");
+
+    // ⑤ 当场付清：钱已经动过，站长也拦——改已入账的归属是红冲的事
+    let no3 = create(&conn, a, xm);
+    capture_gross(&conn, &no3, 52000);
+    capture_tare(&conn, &no3, 12000, None);
+    settle_now(&conn, &no3, 240000, true);
+    let e = set_party(&conn, &actor(1, "station_master"), party_adjust(&no3, b)).unwrap_err();
+    assert!(e.contains("已付款") && e.contains("红冲"), "要说清去走红冲，实际：{e}");
+    assert_eq!(party_audit(&no3), Vec::<String>::new(), "被拦下的换人不留痕");
 }
 
 /// 定价 / 改价（02 §F1.4，2026-09-14）：价是成交的前提，票面要把它印给客户，
