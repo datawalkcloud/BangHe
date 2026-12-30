@@ -253,6 +253,23 @@ export function OutboundWeighPanel({
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {order?.sale_mode === "piece" ? (
+          /*
+            按件单不走地磅（0066，与 `outbound.rs::capture` 那句拒绝同一道闸的两面）：
+            净重由 件数 × 每件折算重量 折算并已在制单时落库，称重只会把折算值洗成毛 − 皮。
+            这一块整段换成说明，读数与切磅留给别的单用。
+          */
+          <div className="border bg-muted/20 p-3 text-xs">
+            <p className="font-medium text-foreground">按件出库，不走地磅</p>
+            <p className="mt-1 text-muted-foreground">
+              本单按件计价：净重由 件数 × 每件折算重量 折算
+              {order.piece_count != null && order.piece_weight_01kg != null && order.net_weight_01kg != null
+                ? `（${order.piece_count} 件 × 每件 ${weight(order.piece_weight_01kg)} = ${weight(order.net_weight_01kg)}）`
+                : ""}
+              ，库存照折算重量扣账。要改数请回表单改件数或每件重量，服务端会按件整体复算。
+            </p>
+          </div>
+        ) : (
         <div
           className={cn(
             "flex flex-col sm:flex-row items-stretch justify-between gap-3 border bg-muted/20 p-3 transition-colors",
@@ -372,6 +389,7 @@ export function OutboundWeighPanel({
             </div>
           </div>
         </div>
+        )}
 
         {!editable ? (
           <p className="text-xs text-muted-foreground">

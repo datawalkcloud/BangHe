@@ -26,7 +26,8 @@ import type {
   UnloadStatus,
   UnloadType,
   UnloadWeightBasis,
-  UnloadWorkerType,
+   UnloadWorkerType,
+   OutboundSaleMode,
   PrintChannel,
   PaperKind,
   QcDecision,
@@ -1157,6 +1158,18 @@ export interface OutboundOrder {
   tare_weight_01kg: number | null;
   /** 司机名（0035，选填）：出库现场车来车走，没有司机信息留空照常出库。与 Rust 一样追加在尾 */
   driver_name: string | null;
+  /**
+   * 销售计价方式（0066）：`weight` 称重（缺省档，存量单全在这一档）| `piece` 按件。
+   * 按件时货款 = 件数 × 元/件，净重 = 件数 × 每件折算重量（照写进 net_weight_01kg，
+   * 库存账不分叉）。与 Rust `OutboundOrder` 一样追加在尾。
+   */
+  sale_mode: OutboundSaleMode;
+  /** 按件销售：件数（件）。称重档恒 null */
+  piece_count: number | null;
+  /** 按件销售：单价（分/件）。称重档恒 null */
+  price_fen_per_piece: number | null;
+  /** 按件销售：每件折算净重（0.1kg）。称重档恒 null */
+  piece_weight_01kg: number | null;
 }
 
 /** 一条库存流水。字段与 `src-tauri/src/stock.rs::MovementRow` 逐字一致。 */
@@ -1259,6 +1272,11 @@ export interface OutboundSaveInput {
   driver_name?: string | null;
   net_weight_01kg?: number | null;
   price_fen_per_ton?: number | null;
+  /** 计价方式（0066）：缺省 weight；`piece` 时三件套必须齐，公斤单价必须为空 */
+  sale_mode?: OutboundSaleMode;
+  piece_count?: number | null;
+  price_fen_per_piece?: number | null;
+  piece_weight_01kg?: number | null;
   remark?: string | null;
   /** 建单必填费用项目的选择（收款对象或免收）；仅新建/改草稿时生效 */
   fees?: { fee_item_id: number; exempt?: boolean; provider_id?: number | null }[];

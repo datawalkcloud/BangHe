@@ -575,6 +575,14 @@ crate::db_enum! {
     }
 }
 crate::db_enum! {
+    /// 出库计价模式（0066，§9.28 `outbound_order.sale_mode`）：称重或按件。
+    /// 按件只是**数钱方式**不同——净重折进 `net_weight_01kg`，库存账仍是同一条流水。
+    OutboundSaleMode {
+        Weight => "weight",
+        Piece => "piece",
+    }
+}
+crate::db_enum! {
     /// 加工单状态（0065，§9.49）：与 `outbound_order` 同族四态——
     /// 上午投料开草稿、下午压榨完填产出重量过账是车间常态，也支持「保存并直接完工」。
     ProcessingStatus {
@@ -633,6 +641,8 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "StockLossStatus", values: StockLossStatus::VALUES, table: Some("stock_loss"), column: "status", ts: Some("StockLossStatus"), ts_strict: true },
     EnumSpec { rust: "StockLossType", values: StockLossType::VALUES, table: Some("stock_loss"), column: "loss_type", ts: Some("StockLossType"), ts_strict: true },
     EnumSpec { rust: "StockLossCalcMode", values: StockLossCalcMode::VALUES, table: Some("stock_loss"), column: "calc_mode", ts: Some("StockLossCalcMode"), ts_strict: true },
+    // 出库计价模式（0066，§9.28）：建表带 CHECK，三处同源必须一起走
+    EnumSpec { rust: "OutboundSaleMode", values: OutboundSaleMode::VALUES, table: Some("outbound_order"), column: "sale_mode", ts: Some("OutboundSaleMode"), ts_strict: true },
     // 加工业务（0065，§9.49/§9.51）：状态四态与产出行角色两处同源
     EnumSpec { rust: "ProcessingStatus", values: ProcessingStatus::VALUES, table: Some("processing_order"), column: "status", ts: Some("ProcessingStatus"), ts_strict: true },
     EnumSpec { rust: "ProcessingOutputRole", values: ProcessingOutputRole::VALUES, table: Some("processing_output"), column: "output_role", ts: Some("ProcessingOutputRole"), ts_strict: true },

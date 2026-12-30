@@ -349,8 +349,27 @@ export function OutboundDetailBody({
                     label: "皮重",
                     value: <span className="tnum">{doc.tare_weight_01kg == null ? "—" : weight(doc.tare_weight_01kg)}</span>,
                   },
-                  { label: "出库净重", value: <span className="tnum font-medium">{doc.net_weight_01kg == null ? "—" : weight(doc.net_weight_01kg)}</span> },
-                  { label: "单价", value: <span className="tnum">{price(doc.price_fen_per_ton)}</span> },
+                  {
+                    label: "出库净重",
+                    value: (
+                      <span className="tnum font-medium">
+                        {doc.net_weight_01kg == null ? "—" : weight(doc.net_weight_01kg)}
+                        {doc.sale_mode === "piece" && doc.piece_weight_01kg != null ? (
+                          <span className="ml-1 text-[10px] font-normal text-muted-foreground">每件 {weight(doc.piece_weight_01kg)}</span>
+                        ) : null}
+                      </span>
+                    ),
+                  },
+                  {
+                    label: "单价",
+                    value: (
+                      <span className="tnum">
+                        {doc.sale_mode === "piece" && doc.price_fen_per_piece != null
+                          ? `${money(doc.price_fen_per_piece)}/件${doc.piece_count != null ? ` × ${doc.piece_count} 件` : ""}`
+                          : price(doc.price_fen_per_ton)}
+                      </span>
+                    ),
+                  },
                   { label: "货款", value: <span className="tnum font-medium">{doc.goods_amount_fen == null ? "—" : money(doc.goods_amount_fen)}</span> },
                   { label: "收款状态", value: doc.kind === "sale" && doc.status === "done" ? <PaymentStatusBadge collection status={doc.payment_status} /> : "—" },
                   { label: "制单", value: `${doc.created_name} · ${dateTime(doc.created_at)}`, span: 2 },

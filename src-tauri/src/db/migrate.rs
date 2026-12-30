@@ -330,6 +330,10 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0065_processing.sql",
         sql: include_str!("migrations/0065_processing.sql"),
     },
+    Migration {
+        name: "0066_outbound_sale_mode.sql",
+        sql: include_str!("migrations/0066_outbound_sale_mode.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。

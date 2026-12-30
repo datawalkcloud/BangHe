@@ -121,7 +121,20 @@ export function OutboundPage() {
         cell: (r) => <WeightSourceBadge source={r.weight_source} />,
         title: "「地磅」＝在详情页「地磅称重」里取的读数；「手录」＝人工填写，会标在单上",
       },
-      { key: "price", header: "单价", align: "right", cell: (r) => <span className="tnum">{price(r.price_fen_per_ton)}</span>, sortValue: (r) => r.price_fen_per_ton },
+      {
+        key: "price",
+        header: "单价",
+        align: "right",
+        // 按件档（0066）印 元/件 × 件数，称重档维持 元/公斤：一格两口径，别让人对着空格犯疑
+        cell: (r) => (
+          <span className="tnum">
+            {r.sale_mode === "piece" && r.price_fen_per_piece != null
+              ? `${money(r.price_fen_per_piece)}/件${r.piece_count != null ? ` × ${r.piece_count}` : ""}`
+              : price(r.price_fen_per_ton)}
+          </span>
+        ),
+        sortValue: (r) => r.price_fen_per_piece ?? r.price_fen_per_ton,
+      },
       {
         key: "goods",
         header: "货款",

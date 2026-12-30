@@ -19,7 +19,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { OUTBOUND_KIND, PARTY_TYPE, type OutboundKind } from "@/lib/constants";
+import { OUTBOUND_KIND, OUTBOUND_SALE_MODE, PARTY_TYPE, type OutboundKind, type OutboundSaleMode } from "@/lib/constants";
 import { money, ton, weight } from "@/lib/format";
 import {
   EMPTY_OUTBOUND_DRAFT,
@@ -107,7 +107,8 @@ export function OutboundFormDialog({
   const isSale = d.kind === "sale";
   const whId = Number(d.warehouse_id) || null;
   const varId = Number(d.variety_id) || null;
-  const { net01 } = outboundNumbers(d);
+  const nums = outboundNumbers(d);
+  const { net01 } = nums;
   const goods = outboundGoodsFen(d);
 
   /**
@@ -161,6 +162,10 @@ export function OutboundFormDialog({
             {weighed
               ? "本单重量已过地磅，这一格改不了。"
               : "净重可手填或到详情页过磅。完成单据时才扣库存，销售单同时计算应收货款。"}
+            {/* 按件档（0066）一句话讲清口径，免得现场以为还要过磅 */}
+            {isSale && d.sale_mode === "piece"
+              ? "按件销售：货款 = 件数 × 元/件；净重按 件数 × 每件折算重量 折算，不走地磅，库存照折算重量扣账。"
+              : null}
             {/* §7.2：旧「登记出库」曾被人拿来补记作业损耗——把损耗引导到库存台账，防同笔重复扣减 */}
             {d.kind === "record"
               ? "烘干、筛选等作业损耗请走「库存台账 → 损耗管理」统一登记，不要用出库单重复扣库存。"
@@ -176,8 +181,8 @@ export function OutboundFormDialog({
               value={d.kind}
               onChange={(v) => {
                 const kind = v as OutboundKind;
-                // 切到登记出库就清掉单价：留着数字只会让「完成出库」被后端打回
-                patch(kind === "record" ? { kind, price_yuan_kg: "" } : { kind });
+                // 切到登记出库就清掉单价与件价三件套：留着数字只会让「完成出库」被后端打回
+                patch(kind === "record" ? { kind, price_yuan_kg: "", piece_count: "", piece_weight_kg: "", price_yuan_piece: "" } : { kind });
               }}
               options={(Object.keys(OUTBOUND_KIND) as OutboundKind[]).map((k) => ({
                 value: k,
@@ -185,6 +190,23 @@ export function OutboundFormDialog({
               }))}
             />
           </Label>
+          {/* 计价方式（0066）：只在销售单上出现。按件档货款 = 件数 × 元/件，
+              净重由 件数 × 每件折算重量 折算（库存账仍按重量扣，口径不分叉） */}
+          {isSale && (
+            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              计价方式
+              <Choose
+                aria-label="计价方式"
+                value={d.sale_mode}
+                onChange={(v) => {
+                  const mode = v as OutboundSaleMode;
+                  // 换档清掉另一档的价格格：提交前 saveInput 会各自置空，这里只管屏幕别留残值
+                  patch(mode === "piece" ? { sale_mode: mode, price_yuan_kg: "" } : { sale_mode: mode, piece_count: "", piece_weight_kg: "", price_yuan_piece: "" });
+                }}
+                options={(Object.keys(OUTBOUND_SALE_MODE) as OutboundSaleMode[]).map((m) => ({ value: m, label: OUTBOUND_SALE_MODE[m].label }))}
+              />
+            </Label>
+          )}
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
             业务日期
             <DatePicker value={d.business_date} onChange={(v) => patch({ business_date: v })} aria-label="业务日期" />
@@ -295,48 +317,81 @@ export function OutboundFormDialog({
             />
           </Label>
 
-          <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            出库净重（kg）
-            {/*
-              **上过磅的单这一格不给手改**（0029，与 `outbound.rs::save` 那句拒绝同一条规矩）：
-              净重从此有了第二个写入口——捕获路径按 毛 − 皮 算它。两边都能写就是两份真相，
-              而且秤取那份会被静默洗成手填、来源还留着"地磅"，那是迎检查出来最难看的不一致。
-              这里不给输入框，只把这一单现在记着的数摊开（毛/皮/净 + 来源），并指回称重那块；
-              表单提交时照原值回传，改不了也就盖不掉。
-            */}
-            {weighed ? (
-              <div className="flex h-8 items-center justify-between gap-2 border bg-muted/30 px-2">
-                <span className="tnum font-medium">{net01 == null ? "—" : weight(net01)}</span>
-                <span className="tnum text-[11px] text-muted-foreground">
-                  毛 {scaleGross} − 皮 {scaleTare}
-                </span>
-              </div>
-            ) : (
-              <Input
-                inputMode="decimal"
-                className="tnum"
-                value={d.net_kg}
-                onChange={(e) => patch({ net_kg: e.target.value })}
-                placeholder={net01 == null ? "如 12500" : weight(net01)}
-              />
-            )}
-            {weighed && (
-              <span className="text-[11px] text-warning">
-                要改重量请保存后到详情页「地磅称重」重新捕获；仪表离线可手录。
-              </span>
-            )}
-          </Label>
-          <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            单价（元/公斤）
-            <Input
-              inputMode="decimal"
-              className="tnum"
-              disabled={!isSale}
-              value={d.price_yuan_kg}
-              onChange={(e) => patch({ price_yuan_kg: e.target.value })}
-              placeholder={isSale ? "如 2.60" : "登记出库不计价"}
-            />
-          </Label>
+          {isSale && d.sale_mode === "piece" ? (
+            <>
+              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                折算净重（kg）
+                {/* 按件档不称重：净重 = 件数 × 每件折算重量，只读回显，改数去右边两格 */}
+                <div className="flex h-8 items-center justify-between gap-2 border bg-muted/30 px-2" title="按件出库不走地磅：净重由 件数 × 每件折算重量 折算，库存照此扣账">
+                  <span className="tnum font-medium">{nums.net01 == null ? "—" : weight(nums.net01)}</span>
+                  <span className="text-[11px] text-muted-foreground">件数 × 每件折算</span>
+                </div>
+              </Label>
+              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                件数（必填）
+                <Input inputMode="numeric" className="tnum" value={d.piece_count} onChange={(e) => patch({ piece_count: e.target.value })} placeholder="如 120" />
+              </Label>
+              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                每件折算重量（kg，必填）
+                <Input
+                  inputMode="decimal"
+                  className="tnum"
+                  value={d.piece_weight_kg}
+                  onChange={(e) => patch({ piece_weight_kg: e.target.value })}
+                  placeholder="照包装标注或抽样称量，如 10"
+                />
+              </Label>
+              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                单价（元/件，必填）
+                <Input inputMode="decimal" className="tnum" value={d.price_yuan_piece} onChange={(e) => patch({ price_yuan_piece: e.target.value })} placeholder="如 30.00" />
+              </Label>
+            </>
+          ) : (
+            <>
+              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                出库净重（kg）
+                {/*
+                  **上过磅的单这一格不给手改**（0029，与 `outbound.rs::save` 那句拒绝同一条规矩）：
+                  净重从此有了第二个写入口——捕获路径按 毛 − 皮 算它。两边都能写就是两份真相，
+                  而且秤取那份会被静默洗成手填、来源还留着"地磅"，那是迎检查出来最难看的不一致。
+                  这里不给输入框，只把这一单现在记着的数摊开（毛/皮/净 + 来源），并指回称重那块；
+                  表单提交时照原值回传，改不了也就盖不掉。
+                */}
+                {weighed ? (
+                  <div className="flex h-8 items-center justify-between gap-2 border bg-muted/30 px-2">
+                    <span className="tnum font-medium">{net01 == null ? "—" : weight(net01)}</span>
+                    <span className="tnum text-[11px] text-muted-foreground">
+                      毛 {scaleGross} − 皮 {scaleTare}
+                    </span>
+                  </div>
+                ) : (
+                  <Input
+                    inputMode="decimal"
+                    className="tnum"
+                    value={d.net_kg}
+                    onChange={(e) => patch({ net_kg: e.target.value })}
+                    placeholder={net01 == null ? "如 12500" : weight(net01)}
+                  />
+                )}
+                {weighed && (
+                  <span className="text-[11px] text-warning">
+                    要改重量请保存后到详情页「地磅称重」重新捕获；仪表离线可手录。
+                  </span>
+                )}
+              </Label>
+              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                单价（元/公斤）
+                <Input
+                  inputMode="decimal"
+                  className="tnum"
+                  disabled={!isSale}
+                  value={d.price_yuan_kg}
+                  onChange={(e) => patch({ price_yuan_kg: e.target.value })}
+                  placeholder={isSale ? "如 2.60" : "登记出库不计价"}
+                />
+              </Label>
+            </>
+          )}
 
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
             车牌（选填）

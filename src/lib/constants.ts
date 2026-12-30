@@ -78,6 +78,23 @@ export const OUTBOUND_KIND: Record<OutboundKind, { label: string; desc: string }
   record: { label: "登记出库单", desc: "领用、自用、损耗等，只记出仓，不计价，不产生应收" },
 };
 
+/**
+ * 销售出库的计价方式（0066）。与 `outbound.rs::validate_save` 的值域逐字同源：
+ * `weight`＝称重（净重 × 元/吨，缺省档，存量单全在这一档）；`piece`＝按件
+ * （件数 × 元/件，净重由 件数 × 每件折算重量 折算进库存账）。登记出库不参与。
+ */
+export type OutboundSaleMode = "weight" | "piece";
+
+export const OUTBOUND_SALE_MODE: Record<OutboundSaleMode, { label: string; desc: string }> = {
+  weight: { label: "称重", desc: "过磅取净重，货款 = 净重 × 元/公斤" },
+  piece: { label: "按件", desc: "按件数卖，货款 = 件数 × 元/件；库存按 件数 × 每件折算重量 扣账" },
+};
+
+/** 老数据/老前端可能不带这个字段：认不出来就落称重档，与后端 `clean` 缺省同一口径。 */
+export function saleModeOf(mode: string | null | undefined): OutboundSaleMode {
+  return mode === "piece" ? "piece" : "weight";
+}
+
 /** 出库单状态。与 `domain/enums.rs::OutboundStatus` 逐字同源。 */
 export type OutboundStatus = "draft" | "done" | "voided" | "reversed";
 

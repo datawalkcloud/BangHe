@@ -303,6 +303,10 @@ const SAMPLE_OUTBOUND: OutboundDetail = {
   vehicle_no: "豫PA2317",
   driver_name: "刘师傅",
   net_weight_01kg: 184000,
+  sale_mode: "weight",
+  piece_count: null,
+  price_fen_per_piece: null,
+  piece_weight_01kg: null,
   weight_source: "scale",
   gross_weight_01kg: 250000,
   tare_weight_01kg: 66000,
@@ -790,9 +794,12 @@ const VOUCHER_FIELDS: FieldDef[] = [
   mk("gross_weight", "毛重", "重量", "weight"),
   mk("tare_weight", "皮重", "重量", "weight"),
   mk("net_weight", "净重", "重量", "weight"),
+  mk("piece_count", "件数", "重量", "text"),
+  mk("piece_weight", "每件折算", "重量", "weight"),
   mk("gross_at", "毛检时间", "重量", "datetime"),
   mk("tare_at", "皮检时间", "重量", "datetime"),
   mk("price_per_kg", "公斤价", "金额", "money"),
+  mk("price_per_piece", "件价", "金额", "money"),
   mk("price_per_jin", "市斤价", "金额", "money"),
   mk("goods_amount_upper", "总金额大写", "金额", "text"),
   mk("goods_amount", "金额", "金额", "money"),
@@ -1151,9 +1158,13 @@ const VOUCHER_SPEC: ScenarioSpec = {
       case "gross_weight": return weight(o.gross_weight_01kg, false);
       case "tare_weight": return weight(o.tare_weight_01kg, false);
       case "net_weight": return weight(o.net_weight_01kg, false);
+      // 按件档（0066）三格只在按件单上有值：称重单留白（照水分那格的纪律，留白手填，不印「—」）
+      case "piece_count": return o.sale_mode === "piece" && o.piece_count != null ? `${o.piece_count}` : "";
+      case "piece_weight": return o.sale_mode === "piece" && o.piece_weight_01kg != null ? weight(o.piece_weight_01kg, false) : "";
       case "gross_at": return voucherWeighTime(o, "gross");
       case "tare_at": return voucherWeighTime(o, "tare");
       case "price_per_kg": return priceNumber(o.price_fen_per_ton);
+      case "price_per_piece": return o.sale_mode === "piece" && o.price_fen_per_piece != null ? priceNumber(o.price_fen_per_piece) : "";
       // 市斤价 = 公斤价 ÷ 2，与价目表同一处换算（分/吨 → 元/公斤），位数口径照 priceNumber
       case "price_per_jin": {
         if (o.price_fen_per_ton == null) return "";

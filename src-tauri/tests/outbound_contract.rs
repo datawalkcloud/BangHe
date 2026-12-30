@@ -153,6 +153,10 @@ fn sale_input(warehouse: i64, variety: i64, party: i64, weight: i64, price: i64)
         driver_name: None,
         net_weight_01kg: Some(weight),
         price_fen_per_ton: Some(price),
+        sale_mode: None,
+        piece_count: None,
+        price_fen_per_piece: None,
+        piece_weight_01kg: None,
         remark: None,
         fees: None,
         operator_id: None,
@@ -174,6 +178,10 @@ fn record_input(warehouse: i64, variety: i64) -> OutboundSaveInput {
         driver_name: None,
         net_weight_01kg: Some(1000),
         price_fen_per_ton: None,
+        sale_mode: None,
+        piece_count: None,
+        price_fen_per_piece: None,
+        piece_weight_01kg: None,
         remark: None,
         fees: None,
         operator_id: None,
@@ -1096,4 +1104,117 @@ fn only_a_draft_can_be_deleted() {
         .query_row("SELECT COUNT(1) FROM audit_log WHERE action = 'outbound.delete'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(orphan, 0, "没删到任何东西就不该有删除记录");
+}
+
+// ======================================== 按件销售（0066）：行为契约
+
+fn piece_input(warehouse: i64, variety: i64, party: i64, count: i64, piece_weight: i64, price: i64) -> OutboundSaveInput {
+    OutboundSaveInput {
+        order_no: None,
+        kind: "sale".into(),
+        business_date: None,
+        party_id: Some(party),
+        counterparty_label: None,
+        variety_id: Some(variety),
+        grade: None,
+        warehouse_id: warehouse,
+        slot_id: None,
+        vehicle_no: None,
+        driver_name: None,
+        net_weight_01kg: None,
+        price_fen_per_ton: None,
+        sale_mode: Some("piece".into()),
+        piece_count: Some(count),
+        price_fen_per_piece: Some(price),
+        piece_weight_01kg: Some(piece_weight),
+        remark: None,
+        fees: None,
+        operator_id: None,
+    }
+}
+
+/// 按件单：净重由 件数 × 每件折算重量 折算落库，货款 = 件数 × 件价，
+/// 完成出库照折算重量扣库存——库存账不分叉，人工费用照常吃吨。
+#[test]
+fn piece_sale_derives_net_and_goods_and_deducts_stock() {
+    let conn = db();
+    let wh = seed_warehouse(&conn, "CW-A");
+    let party = seed_party(&conn, "水果商庚");
+    let xm = variety(&conn, "XM");
+    // 120 件 × 每件 100（10.0kg）→ 折算净重 12000（1200.0kg）；120 × 3000 分/件 = 360000 分
+    let doc = outbound::save(&conn, &actor(), piece_input(wh, xm, party, 120, 100, 3000)).unwrap();
+    assert_eq!(doc.sale_mode, "piece");
+    assert_eq!(doc.net_weight_01kg, Some(12000), "净重 = 件数 × 每件折算重量");
+    assert_eq!(doc.price_fen_per_ton, None, "按件档不许有公斤单价");
+    assert_eq!(doc.goods_amount_fen, Some(360000), "货款 = 件数 × 件价");
+    assert_eq!(doc.weight_source, "manual", "折算重量不是秤来的");
+
+    let done = outbound::complete(&conn, &actor(), complete_input(&doc.order_no)).unwrap();
+    assert_eq!(done.goods_amount_fen, Some(360000));
+    let moved: i64 = conn
+        .query_row(
+            "SELECT weight_01kg FROM stock_movement WHERE kind = 'out' AND outbound_id = ?1 AND reversal_of_id IS NULL",
+            params![done.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(moved, 12000, "库存按折算重量扣账，与称重档同一本账");
+}
+
+/// 按件单不走地磅：capture 直接拒绝，折算净重不许被毛 − 皮洗掉。
+#[test]
+fn piece_sale_rejects_scale_capture() {
+    let conn = db();
+    let wh = seed_warehouse(&conn, "CW-B");
+    let party = seed_party(&conn, "果商辛");
+    let xm = variety(&conn, "XM");
+    let doc = outbound::save(&conn, &actor(), piece_input(wh, xm, party, 10, 500, 2500)).unwrap();
+    let e = outbound::capture(&conn, &actor(), cap_input(&doc.order_no, "gross", 8000, "scale")).unwrap_err();
+    assert!(e.contains("不走地磅"), "实际：{e}");
+    assert_eq!(outbound::detail(&conn, &doc.order_no).unwrap().unwrap().order.net_weight_01kg, Some(5000));
+}
+
+/// 口径闸门：三件套不齐 / 公斤价没清 / 登记出库想按件 / 称重档夹带件价，各自被拒。
+#[test]
+fn piece_mode_validation_guards() {
+    let conn = db();
+    let wh = seed_warehouse(&conn, "CW-C");
+    let party = seed_party(&conn, "果商壬");
+    let xm = variety(&conn, "XM");
+
+    // 缺件价
+    let mut bad = piece_input(wh, xm, party, 5, 100, 3000);
+    bad.price_fen_per_piece = None;
+    let e = outbound::save(&conn, &actor(), bad).unwrap_err();
+    assert!(e.contains("件价"), "实际：{e}");
+
+    // 缺每件折算重量：库存账按 0.1kg 扣，没有折算重量就对不上账
+    let mut bad = piece_input(wh, xm, party, 5, 100, 3000);
+    bad.piece_weight_01kg = None;
+    let e = outbound::save(&conn, &actor(), bad).unwrap_err();
+    assert!(e.contains("每件折算重量"), "实际：{e}");
+
+    // 公斤单价没清空
+    let mut bad = piece_input(wh, xm, party, 5, 100, 3000);
+    bad.price_fen_per_ton = Some(260000);
+    let e = outbound::save(&conn, &actor(), bad).unwrap_err();
+    assert!(e.contains("公斤单价"), "实际：{e}");
+
+    // 登记出库想按件：登记出库不计价，没有按件这一档
+    let mut bad = piece_input(wh, xm, party, 5, 100, 3000);
+    bad.kind = "record".into();
+    bad.party_id = None;
+    let e = outbound::save(&conn, &actor(), bad).unwrap_err();
+    assert!(e.contains("没有按件这一档"), "实际：{e}");
+
+    // 称重档夹带件价：要按件卖请明说，别让两套价格同单并存
+    let mut bad = sale_input(wh, xm, party, 1000, 250000);
+    bad.piece_count = Some(5);
+    let e = outbound::save(&conn, &actor(), bad).unwrap_err();
+    assert!(e.contains("按件"), "实际：{e}");
+
+    // 老前端不带 sale_mode（None）＝称重档，行为与 0066 之前逐字节相同
+    let legacy = outbound::save(&conn, &actor(), sale_input(wh, xm, party, 2000, 250000)).unwrap();
+    assert_eq!(legacy.sale_mode, "weight");
+    assert_eq!(legacy.piece_count, None);
 }
