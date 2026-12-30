@@ -316,16 +316,19 @@ function LedgerReport() {
     [sum],
   );
 
-  function doExport() {
+  async function doExport() {
     // party_id → field_id → 值：台账一行一张磅单，同一档案的多行共用同一份档案值
     const valueIndex = new Map<number, Map<number, string>>();
     for (const v of fieldValueRows) {
       if (!valueIndex.has(v.entity_id)) valueIndex.set(v.entity_id, new Map());
       valueIndex.get(v.entity_id)!.set(v.field_id, v.value_text);
     }
+    // 手机号只在 party 档案上，台账行不带；导出时按 party_id 取这一刻的档案值（与自定义字段同口径）
+    const parties = await api.listParties("");
+    const phoneById = new Map(parties.map((p) => [p.id, p.phone]));
     const cfFields = customFields.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
-    exportGuard(
-      ["序号", "业务日期", "磅单号", "售粮人", "身份", "证件号", "住址", ...cfFields.map(customFieldCsvHeader), "品种", "等级", "车号", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣量kg", "结算重量kg", "水分%", "杂质%", "元/公斤", "粮款元", "扣款元", "应付元", "已付元", "未付元", "付款方式", "称重来源", "磅员", "化验员", "状态"],
+    return exportGuard(
+      ["序号", "业务日期", "磅单号", "售粮人", "身份", "证件号", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "品种", "等级", "车号", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣量kg", "结算重量kg", "水分%", "杂质%", "元/公斤", "粮款元", "扣款元", "应付元", "已付元", "未付元", "付款方式", "称重来源", "磅员", "化验员", "状态"],
       data.map((r) => [
         r.seq,
         r.business_date,
@@ -334,6 +337,7 @@ function LedgerReport() {
         PARTY_TYPE[r.party_type],
         // 全号：这份 CSV 就是"迎检要完整证号"的那条出口（04 §3.3），导出后补一条 pii.read 留痕
         r.id_card_no,
+        phoneById.get(r.party_id) ?? "",
         r.address,
         // 自定义字段列插在住址之后、品种之前：住址与它们同属"这个人是谁"，别把品种那条粮的线索挤散。
         // 值走导出专用口径：数字给裸值（单位已在表头），Excel 里那一列还能求和

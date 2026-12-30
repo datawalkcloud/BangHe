@@ -25,7 +25,7 @@ import { money, orDash, priceNumber, shiftDay, toKg, toYuanPerKg, todayISO, weig
 import { csvName } from "@/lib/csv";
 import { exportCsvFile, openSavedFile } from "@/lib/export-csv";
 import { useStaffNames, useVarieties, useVarietyGrades, useAllVarietyGrades, useCustomFields, useCustomFieldValueRows } from "@/hooks/useLookups";
-import { formatCustomFieldValue } from "@/lib/custom-fields";
+import { customFieldCsvHeader, formatCustomFieldBareValue, formatCustomFieldValue } from "@/lib/custom-fields";
 import { useHotkey } from "@/hooks/useHotkey";
 import { actorId, useSession } from "@/store/session";
 import { ALL, Choose } from "@/components/business/Choose";
@@ -360,11 +360,19 @@ export function OrdersPage() {
       toast.error("当前筛选结果为空，没有可导出的行");
       return;
     }
-    const headers = ["磅单号", "业务日期", "售粮人", "证号", "品种", "等级", "车牌", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣重kg", "结算重量kg", "单价元/公斤", "粮款元", "扣款元", "应付元", "已付元", "状态", "付款状态", "称重来源", "磅员", "制单时间"];
+    // 手机号、住址与档案自定义字段（如「所属村集体经济组织」）取导出这一刻的档案口径，
+    // 与收购台账导出同源；自定义字段列按维护页 sort_order 全部导出（含停用字段的旧值）。
+    const parties = await api.listParties("");
+    const partyById = new Map(parties.map((p) => [p.id, p]));
+    const cfFields = partyFields.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+    const headers = ["磅单号", "业务日期", "售粮人", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "证号", "品种", "等级", "车牌", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣重kg", "结算重量kg", "单价元/公斤", "粮款元", "扣款元", "应付元", "已付元", "状态", "付款状态", "称重来源", "磅员", "制单时间"];
     const data = rows.map((r) => [
       r.order_no,
       r.business_date,
       r.party_name,
+      partyById.get(r.party_id)?.phone ?? "",
+      partyById.get(r.party_id)?.address ?? "",
+      ...cfFields.map((f) => formatCustomFieldBareValue(f, cfValueIndex.get(r.party_id)?.get(f.id))),
       // 全号：这条 CSV 就是"迎检要完整证号"的出口（04 §3.3），落盘后由真库补一条 pii.read 留痕
       r.id_card_no,
       varietyLabel(r.variety_name),
