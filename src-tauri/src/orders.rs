@@ -3600,11 +3600,22 @@ pub struct OrderFilters {
     #[serde(default)] pub payment_status: Option<String>,
     #[serde(default)] pub weight_source: Option<String>,
     #[serde(default)] pub party_id: Option<serde_json::Value>,
+    /// 按售粮人档案自定义字段值过滤（进货台账的「集体经济」查询项，字段如「所属村集体经济组织」）；
+    /// 缺省 / 值为空 = 不筛。字段按 id 定位——名字可维护，不拿 label 当匹配键。
+    #[serde(default)] pub party_field: Option<PartyFieldFilter>,
     #[serde(default)] pub keyword: Option<String>,
     #[serde(default)] pub page: Option<i64>,
     #[serde(default)] pub page_size: Option<i64>,
     #[serde(default)] pub sort: Option<String>,
     #[serde(default)] pub order: Option<String>,
+}
+
+/// 档案自定义字段过滤条件：`field_id` = `custom_field.id`，`value` 与 `custom_field_value.value_text` 等值比对。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartyFieldFilter {
+    #[serde(default)] pub field_id: Option<serde_json::Value>,
+    #[serde(default)] pub value: Option<String>,
 }
 
 fn pick_id(v: &Option<serde_json::Value>) -> Option<i64> {
@@ -3673,6 +3684,21 @@ pub fn list_orders(conn: &Connection, f: &OrderFilters) -> Result<PageResult, St
         n += 1;
         where_sql.push_str(&format!(" AND o.party_id = ?{n}"));
         args.push(Box::new(v));
+    }
+    // 「集体经济」这类档案字段过滤：相关子查询现查该售粮人挂的字段值——这段 where_sql 被「汇总」与
+    // 「列表」两条查询共用，不能给汇总另加 custom_field_value join；值等值比对（select 字段即选项文本）。
+    if let Some(pf) = &f.party_field {
+        if let (Some(fid), Some(val)) = (pick_id(&pf.field_id), pick_str(&pf.value)) {
+            n += 1;
+            let a = n;
+            n += 1;
+            let b = n;
+            where_sql.push_str(&format!(
+                " AND EXISTS(SELECT 1 FROM custom_field_value fv WHERE fv.entity = 'party' AND fv.entity_id = o.party_id AND fv.field_id = ?{a} AND fv.value_text = ?{b})"
+            ));
+            args.push(Box::new(fid));
+            args.push(Box::new(val));
+        }
     }
     if !kw.is_empty() {
         // 关键字海堆与 mock 一致：单号 / 姓名 / 证号后 4 位 / 车牌。

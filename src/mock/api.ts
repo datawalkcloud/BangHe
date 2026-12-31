@@ -806,6 +806,11 @@ export const api = {
       if (f.paymentStatus && f.paymentStatus !== "all" && o.payment_status !== f.paymentStatus) return false;
       if (f.weightSource && f.weightSource !== "all" && o.weight_source !== f.weightSource) return false;
       if (f.partyId && f.partyId !== "all" && o.party_id !== f.partyId) return false;
+      // 「集体经济」等档案字段过滤：与真库同源，按字段 id + 值文本等值比对售粮人挂的字段值
+      if (f.partyField && f.partyField.value) {
+        const { fieldId, value } = f.partyField;
+        if (!valuesOfParty(o.party_id).some((v) => v.field_id === fieldId && v.value_text === value)) return false;
+      }
       if (kw) {
         const hay = `${o.order_no} ${o.party_name} ${o.id_card_no.slice(-4)} ${o.vehicle_no ?? ""}`.toLowerCase();
         if (!hay.includes(kw)) return false;

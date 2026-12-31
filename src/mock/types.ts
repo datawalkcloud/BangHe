@@ -916,6 +916,11 @@ export interface OrderFilters {
   paymentStatus?: PaymentStatus | "all";
   weightSource?: WeightSource | "all";
   partyId?: ID | "all";
+  /**
+   * 按售粮人档案自定义字段值过滤（进货台账「集体经济」查询项，字段如「所属村集体经济组织」）：
+   * fieldId = 字段定义 id，value 与档案上挂的值等值比对；缺省 / null = 不筛。与真库 `list_orders` 同源。
+   */
+  partyField?: { fieldId: number; value: string } | null;
   keyword?: string;
   page?: number;
   pageSize?: number;

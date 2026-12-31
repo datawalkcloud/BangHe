@@ -127,6 +127,24 @@ export function OrdersPage() {
   }, [selectedVarietyId, gradesOfVariety, gradesAll]);
 
   const [kw, setKw] = useState("");
+  /**
+   * 「集体经济」查询项：售粮人档案里维护了名字含「集体经济」的自定义字段（现场口径＝所属村
+   * 集体经济组织）才出现——字段本身可维护，没有它就没有可筛的值，不摆空下拉。
+   * 候选取实际填过的值去重（与「类别」同一口径：每个选项都筛得到行）。
+   */
+  const collectiveField = useMemo(
+    () => activePartyFields.find((f) => f.label.includes("集体经济")),
+    [activePartyFields],
+  );
+  const collectiveOptions = useMemo(() => {
+    if (!collectiveField) return [];
+    const s = new Set<string>();
+    for (const r of partyFieldValues) {
+      const t = r.value_text.trim();
+      if (r.field_id === collectiveField.id && t) s.add(t);
+    }
+    return [...s].sort();
+  }, [collectiveField, partyFieldValues]);
   const [show, setShow] = useState<Record<OptionalCol, boolean>>({
     party_type: false,
     grade: false,
@@ -686,6 +704,17 @@ export function OrdersPage() {
                 options={[{ value: "all", label: "全部" }, ...gradeOptions]}
               />
             </InlineField>
+            {collectiveField && (
+              <InlineField label="集体经济" className="w-48">
+                <Choose
+                  aria-label="集体经济"
+                  className={bareControl}
+                  value={(filters.partyField?.fieldId === collectiveField.id ? filters.partyField?.value : undefined) ?? "all"}
+                  onChange={(v) => patch({ partyField: v === ALL ? null : { fieldId: collectiveField.id, value: v } })}
+                  options={[{ value: "all", label: "全部" }, ...collectiveOptions.map((c) => ({ value: c, label: c }))]}
+                />
+              </InlineField>
+            )}
             <InlineField label="付款" className="w-40">
               <Choose
                 aria-label="付款状态"

@@ -27,7 +27,7 @@ use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::masters::{save_custom_field, CustomFieldInput, CustomFieldValue};
 use banghe_lib::orders::{
     capture, create_order, delete_party, get_party, list_orders, list_parties, list_qc, load_order_full, log_print, open_orders, save_party, save_qc, settlement_of, settle, set_price, void_order, assign_destination,
-    party_photo_view, capture_photo_view, set_party_photo, set_party_verified, set_party_phone, update_meta, set_variety, set_party, PII_ID_CARD_VIEW_REASON, party_id_card_view, CaptureInput, CreateOrderInput, OrderFilters, PartyAdjustInput, PartyDeleteInput, PartyPhotoInput, PartyPhoneInput, PartySaveInput, PartyVerifyInput, PrintLogInput, QcIndicatorInput, QcListOpts, PriceAdjustInput, SaveQcInput, SettleInput, VarietyAdjustInput, VoidOrderInput, AssignDestinationInput, UpdateOrderInput,
+    party_photo_view, capture_photo_view, set_party_photo, set_party_verified, set_party_phone, update_meta, set_variety, set_party, PII_ID_CARD_VIEW_REASON, party_id_card_view, CaptureInput, CreateOrderInput, OrderFilters, PartyAdjustInput, PartyFieldFilter, PartyDeleteInput, PartyPhotoInput, PartyPhoneInput, PartySaveInput, PartyVerifyInput, PrintLogInput, QcIndicatorInput, QcListOpts, PriceAdjustInput, SaveQcInput, SettleInput, VarietyAdjustInput, VoidOrderInput, AssignDestinationInput, UpdateOrderInput,
 };
 use banghe_lib::settlements::{credits, record_payment, RecordPaymentInput};
 
@@ -263,7 +263,7 @@ fn settle_now(conn: &Connection, no: &str, price: i64, pay_now: bool) -> banghe_
 fn filters() -> OrderFilters {
     OrderFilters {
         date_from: None, date_to: None, status: None, variety_id: None, category: None, grade: None, payment_status: None,
-        weight_source: None, party_id: None, keyword: None, page: None, page_size: None, sort: None, order: None,
+        weight_source: None, party_id: None, party_field: None, keyword: None, page: None, page_size: None, sort: None, order: None,
     }
 }
 
@@ -1376,6 +1376,33 @@ fn list_orders_summary_excludes_unsettled_and_filters() {
     assert_eq!(page.rows.len(), 2);
     assert_eq!(page.total, 4);
     assert_eq!(page.summary.count, 2, "合计跨页，不随 LIMIT 缩水");
+
+    // 「集体经济」查询项（进货台账新增）＝档案自定义字段值过滤：按 field_id 定位、value_text 等值，
+    // 同样与汇总同源。甲挂「三桥村」，乙不挂。
+    conn.execute(
+        "INSERT INTO custom_field (id,entity,label,data_type,scope_values,is_active,created_at) VALUES (77,'party','所属村集体经济组织','text','[]',1,'2026-01-01 00:00:00')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO custom_field_value (entity,entity_id,field_id,value_text,updated_at) VALUES ('party',?1,77,'三桥村','2026-01-01 00:00:00')",
+        params![p1],
+    )
+    .unwrap();
+    let mut f_cf = filters();
+    f_cf.party_field = Some(PartyFieldFilter { field_id: Some(serde_json::json!(77)), value: Some("三桥村".into()) });
+    let by_cf = list_orders(&conn, &f_cf).unwrap();
+    assert_eq!(by_cf.total, 3, "甲名下的单全留（含作废与在途——筛的是售粮人，不额外改状态口径）");
+    assert!(by_cf.rows.iter().all(|r| r.party_id == p1));
+    assert_eq!(by_cf.summary.count, 1, "汇总随字段筛选一起缩：甲只有 n1 参与汇总");
+    let mut f_cf_miss = filters();
+    f_cf_miss.party_field = Some(PartyFieldFilter { field_id: Some(serde_json::json!(77)), value: Some("石桥村".into()) });
+    let none_cf = list_orders(&conn, &f_cf_miss).unwrap();
+    assert_eq!(none_cf.total, 0, "没人填石桥村必须真的筛空，不是恒等放行");
+    assert_eq!(none_cf.summary.count, 0);
+    let mut f_cf_other = filters();
+    f_cf_other.party_field = Some(PartyFieldFilter { field_id: Some(serde_json::json!(88)), value: Some("三桥村".into()) });
+    assert_eq!(list_orders(&conn, &f_cf_other).unwrap().total, 0, "按字段 id 匹配：换个不存在的字段不能蹭到同值命中");
 
     // 在途条与看板 openOrders 同集合
     let o = open_orders(&conn).unwrap();
