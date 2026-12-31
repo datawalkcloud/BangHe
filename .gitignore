@@ -104,3 +104,4 @@ src-tauri/_cargo*.txt
 ����-�ͻ�����.html
 
 output/
+/src-tauri/target-verify
