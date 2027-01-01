@@ -174,6 +174,7 @@ import type {
   ProcessingSaveInput,
   ProcessingVoidInput,
   UserAccount,
+  BagType,
   VarietyCategory,
   VarietyGrade,
   Warehouse,
@@ -228,6 +229,7 @@ import {
   settings,
   station,
   users,
+  bagTypes,
   banks,
   varieties,
   varietyCategories,
@@ -1503,6 +1505,65 @@ export const api = {
     if (idx < 0) throw new Error("这条分类不存在");
     const [removed] = varietyCategories.splice(idx, 1);
     auditMaster("variety_category.delete", "variety_category", removed.name, input.operator_id);
+    return removed;
+  },
+
+  /* ------------------------------------------------ 袋型字典（§9.52，迁移 0067，出库按袋计量） */
+  /** 袋型整表（含停用行，档案维护页要看得到；出库表单下拉由前端按 is_active 过滤） */
+  async bagTypes(): Promise<BagType[]> {
+    await sleep(0);
+    return bagTypes.map((b) => ({ ...b }));
+  },
+
+  /** 新增 / 修改一条袋型：与真库 `master_save_bag_type` 同口径（名称必填不重名、单袋重量为正） */
+  async saveBagType(
+    input: Partial<BagType> & { name: string; weight_01kg: number; operator_id: number; id?: number | null },
+  ): Promise<BagType> {
+    await sleep(60);
+    const name = input.name.trim();
+    if (!name) throw new Error("袋型名称必填");
+    if ([...name].length > 30) throw new Error("袋型名称不得超过 30 个字，简写一下（如：吨袋、25kg小袋）");
+    if (input.weight_01kg == null || input.weight_01kg <= 0) throw new Error("单袋重量必须大于 0（kg）");
+    if (bagTypes.some((b) => b.name === name && b.id !== input.id)) {
+      throw new Error(`已有同名袋型「${name}」，换一个`);
+    }
+    const remark = input.remark?.trim() || null;
+    const idx = input.id != null ? bagTypes.findIndex((b) => b.id === input.id) : -1;
+    if (idx >= 0) {
+      const next: BagType = {
+        ...bagTypes[idx],
+        name,
+        weight_01kg: input.weight_01kg,
+        remark,
+        sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : bagTypes[idx].sort_order,
+        is_active: input.is_active ?? bagTypes[idx].is_active,
+      };
+      bagTypes[idx] = next;
+      auditMaster("bag_type.update", "bag_type", name, input.operator_id);
+      return { ...next };
+    }
+    const created: BagType = {
+      id: bagTypes.reduce((m, b) => Math.max(m, b.id), 0) + 1,
+      name,
+      weight_01kg: input.weight_01kg,
+      remark,
+      sort_order: input.sort_order && input.sort_order > 0 ? input.sort_order : bagTypes.length + 1,
+      is_active: input.is_active ?? 1,
+    };
+    bagTypes.push(created);
+    auditMaster("bag_type.create", "bag_type", name, input.operator_id);
+    return { ...created };
+  },
+
+  /** 删除一条袋型：被出库单引用过就拒绝（与真库同口径），不需要请改停用 */
+  async deleteBagType(input: { id: number; operator_id: number }): Promise<BagType> {
+    await sleep(60);
+    const idx = bagTypes.findIndex((b) => b.id === input.id);
+    if (idx < 0) throw new Error("这条袋型不存在");
+    const used = listOutbound({ page_size: 2000 }).rows.filter((r) => r.bag_type_id === input.id).length;
+    if (used > 0) throw new Error(`袋型「${bagTypes[idx].name}」已被 ${used} 张出库单引用，不能删除；不需要的话请改为停用`);
+    const [removed] = bagTypes.splice(idx, 1);
+    auditMaster("bag_type.delete", "bag_type", removed.name, input.operator_id);
     return removed;
   },
 

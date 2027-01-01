@@ -20,11 +20,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LockIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import type { Bank, GrainVariety, PriceList, VarietyCategory, VarietyGrade, Warehouse } from "@/mock/types";
+import type { BagType, Bank, GrainVariety, PriceList, VarietyCategory, VarietyGrade, Warehouse } from "@/mock/types";
 import type { Grade } from "@/lib/constants";
 import { INDICATORS } from "@/lib/constants";
 import { density, fromPercent, fromYuanPerKg, percent, price as fmtPrice, priceNumber, toYuanPerKg, todayISO, weight } from "@/lib/format";
-import { useBanks, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useVisibleFields, useWarehouses, usePrices } from "@/hooks/useLookups";
+import { useBagTypes, useBanks, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useVisibleFields, useWarehouses, usePrices } from "@/hooks/useLookups";
 import { ALL, Choose } from "@/components/business/Choose";
 import { actorId, useActor, useSession } from "@/store/session";
 import { CreatableChoose } from "@/components/business/CreatableChoose";
@@ -96,6 +96,7 @@ export function MastersPage({ section }: { section: MastersSection }) {
         {section === "varieties" && <VarietiesSection />}
         {section === "categories" && <VarietyCategoriesSection />}
         {section === "grades" && <VarietyGradesSection />}
+        {section === "bagTypes" && <BagTypesSection />}
         {section === "banks" && <BanksSection />}
         {section === "warehouses" && <WarehousesSection />}
         {section === "prices" && <PricesSection />}
@@ -1327,6 +1328,232 @@ function VarietyCategoriesSection() {
             <DialogDescription className="text-xs">
               将移除{pendingDelete ? <span className="font-medium"> {pendingDelete.name}</span> : null}。
               历史单据与票面存的是品种原来那串类别文本，删除字典行不动它们；只是以后品种「类别」下拉里不再出现这个候选。需要留档请改用「停用」。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPendingDelete(null)}>
+              取消
+            </Button>
+            <Button variant="destructive" disabled={del.isPending} onClick={() => pendingDelete && del.mutate(pendingDelete.id)}>
+              {del.isPending ? "删除中…" : "确认删除"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- 袋型 */
+
+/** 一条袋型的编辑态。重量表单里按 kg 填，提交时折成 0.1kg 定点整数。排序号留空＝排到末尾。 */
+interface BagTypeForm {
+  id: number | null;
+  name: string;
+  weightKg: string;
+  remark: string;
+  sortOrder: string;
+  active: boolean;
+}
+
+/**
+ * 袋型维护（03 §9.52，迁移 0067）：出库按袋计量的固定规格袋子（吨袋 1000kg、25kg小袋 25kg…）。
+ * 出库表单选袋型 + 填袋数即按 袋数 × 单袋重量 折净重；单袋重量以本表为准，前端改不了。
+ * 被出库单引用过的袋型不允许删除（服务端拦下并提示改停用）。
+ */
+function BagTypesSection() {
+  const { data: rows = [] } = useBagTypes();
+  const queryClient = useQueryClient();
+  const can = useSession((s) => s.can);
+  const editable = can("setting.write");
+
+  const [form, setForm] = useState<BagTypeForm | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<BagType | null>(null);
+  const patch = (p: Partial<BagTypeForm>) => setForm((f) => (f ? { ...f, ...p } : f));
+
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["bag-types"] });
+    void queryClient.invalidateQueries({ queryKey: ["audits"] });
+  };
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.saveBagType({
+        id: form?.id ?? undefined,
+        operator_id: actorId(),
+        name: (form?.name ?? "").trim(),
+        weight_01kg: Math.round(Number(form?.weightKg ?? "") * 10),
+        remark: (form?.remark ?? "").trim() || null,
+        sort_order: Number(form?.sortOrder) || 0,
+        is_active: form?.active ? 1 : 0,
+      }),
+    onSuccess: (b) => {
+      toast.success(`袋型「${b.name}」已保存`);
+      setForm(null);
+      refresh();
+    },
+    onError: (e: Error) => toast.error(`保存失败：${e.message}`),
+  });
+
+  const del = useMutation({
+    mutationFn: (id: number) => api.deleteBagType({ id, operator_id: actorId() }),
+    onSuccess: (b) => {
+      toast.success(`已删除袋型「${b.name}」`);
+      setPendingDelete(null);
+      refresh();
+    },
+    onError: (e: Error) => toast.error(`删除失败：${e.message}`),
+  });
+
+  const list = rows.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+
+  const columns: Column<BagType>[] = [
+    {
+      key: "name",
+      header: "袋型名称",
+      cell: (b) => (
+        <span className="flex items-center gap-1.5">
+          <span className="font-medium">{b.name}</span>
+          {b.is_active === 0 && <ToneBadge tone="neutral">停用</ToneBadge>}
+        </span>
+      ),
+      sortValue: (b) => b.name,
+    },
+    {
+      key: "weight",
+      header: "单袋重量",
+      align: "right",
+      cell: (b) => <span className="tnum">{weight(b.weight_01kg)}</span>,
+      sortValue: (b) => b.weight_01kg,
+    },
+    { key: "remark", header: "备注", cell: (b) => b.remark || "—" },
+    { key: "sort", header: "排序", align: "right", cell: (b) => <span className="tnum">{b.sort_order}</span>, sortValue: (b) => b.sort_order },
+    {
+      key: "op",
+      header: "操作",
+      cell: (b) => (
+        <span className="flex items-center gap-1">
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={!editable}
+            onClick={() =>
+              setForm({
+                id: b.id,
+                name: b.name,
+                weightKg: String(b.weight_01kg / 10),
+                remark: b.remark ?? "",
+                sortOrder: String(b.sort_order),
+                active: b.is_active === 1,
+              })
+            }
+          >
+            编辑
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            disabled={!editable}
+            onClick={() => setPendingDelete(b)}
+          >
+            <Trash2Icon /> 删除
+          </Button>
+        </span>
+      ),
+    },
+  ];
+
+  const nameErr = form && !form.name.trim() ? "袋型名称必填" : "";
+  const weightNum = form ? Number(form.weightKg.trim()) : NaN;
+  const weightErr = form && (!Number.isFinite(weightNum) || weightNum <= 0) ? "单袋重量必须填一个大于 0 的公斤数" : "";
+
+  return (
+    <div className="flex flex-col gap-3">
+      <SectionBar note="出库除了过磅称重，还可以按固定重量的袋子发：在这里维护袋型（如 吨袋、25kg小袋）与单袋重量，出库单选袋型填袋数即自动折算净重。被出库单引用过的袋型不能删除，不需要请改为停用。" />
+      {!editable && (
+        <CallOut tone="neutral" title="当前岗位只能查看">
+          需要站长岗位才能维护袋型。
+        </CallOut>
+      )}
+      <div className="flex items-center justify-end gap-2">
+        <span className="tnum text-xs text-muted-foreground">
+          {list.filter((b) => b.is_active === 1).length}/{list.length} 条启用
+        </span>
+        <Button
+          size="sm"
+          disabled={!editable}
+          onClick={() => setForm({ id: null, name: "", weightKg: "", remark: "", sortOrder: "", active: true })}
+        >
+          {editable ? <PlusIcon /> : <LockIcon />}
+          新增袋型
+        </Button>
+      </div>
+      <DataTable
+        columns={columns}
+        rows={list}
+        rowKey={(b) => b.id}
+        rowClassName={(b) => (b.is_active === 1 ? undefined : "text-muted-foreground")}
+        empty={<EmptyState title="还没有袋型" description="新增一个固定重量的袋子（如 吨袋 1000kg、25kg小袋 25kg），出库时就能按袋计量。" />}
+      />
+
+      <Dialog open={form !== null} onOpenChange={(v) => !v && setForm(null)}>
+        <DialogContent className="max-w-[480px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm">{form?.id == null ? "新增袋型" : `编辑袋型「${form?.name}」`}</DialogTitle>
+            <DialogDescription className="text-xs">
+              袋型名与单袋固定重量都可在现场调整；出库单选中袋型后按这里的重量折算净重，并保留保存当时的袋型名快照。
+            </DialogDescription>
+          </DialogHeader>
+          {form && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="袋型名称 *" error={nameErr || undefined}>
+                <Input
+                  value={form.name}
+                  onChange={(e) => patch({ name: e.target.value })}
+                  aria-invalid={nameErr ? true : undefined}
+                  placeholder="如 吨袋 / 25kg小袋"
+                  className="text-sm"
+                />
+              </Field>
+              <Field label="单袋重量（kg）*" error={weightErr || undefined}>
+                <Input
+                  inputMode="decimal"
+                  className="tnum text-sm"
+                  value={form.weightKg}
+                  onChange={(e) => patch({ weightKg: e.target.value })}
+                  aria-invalid={weightErr ? true : undefined}
+                  placeholder="如 25 或 1000"
+                />
+              </Field>
+              <Field label="备注（选填）" className="sm:col-span-2">
+                <Input value={form.remark} onChange={(e) => patch({ remark: e.target.value })} placeholder="如：装 80 斤的编织袋" className="text-sm" />
+              </Field>
+              <DecimalField label="排序号" value={form.sortOrder} onChange={(v) => patch({ sortOrder: v })} placeholder="留空排到末尾" />
+              <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
+                <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="启用袋型" />
+                启用（停用后不再出现在出库表单的袋型下拉里，不影响历史单据）
+              </Label>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setForm(null)}>
+              取消
+            </Button>
+            <Button disabled={!!nameErr || !!weightErr || save.isPending} onClick={() => save.mutate()}>
+              {save.isPending ? "保存中…" : "保存"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pendingDelete !== null} onOpenChange={(v) => !v && setPendingDelete(null)}>
+        <DialogContent className="max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle className="text-sm">删除袋型</DialogTitle>
+            <DialogDescription className="text-xs">
+              将移除{pendingDelete ? <span className="font-medium"> {pendingDelete.name}</span> : null}。
+              已被出库单引用过的袋型不能删除（历史单据要认得出这袋是什么），请改用「停用」；未引用过的删除不影响任何单据。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

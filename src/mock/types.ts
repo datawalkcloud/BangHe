@@ -263,6 +263,22 @@ export interface VarietyCategory {
 }
 
 /**
+ * 袋型字典（03 §9.52，迁移 0067）：出库按袋计量的固定规格袋子。
+ * 站长在「基础档案 › 袋型」增删改停用；出库单存 `bag_type_id` 与当时的 `bag_type_name` 快照，
+ * 单袋固定重量（`weight_01kg`，0.1kg）由服务端按本表取，前端传的重量不作数。
+ * DTO 字段与 Rust `masters::BagType` 逐字一致。
+ */
+export interface BagType {
+  id: ID;
+  name: string;
+  /** 单袋固定重量（0.1kg）：25kg 袋 = 250，1 吨袋 = 10000 */
+  weight_01kg: number;
+  remark: string | null;
+  sort_order: number;
+  is_active: 0 | 1;
+}
+
+/**
  * 开户银行字典（03 §9.33，迁移 0046）。两级级联：`parent_id` 为空是总行（如 中国农业银行），
  * 非空是其下属网点（如 中国农业银行西华县支行）——只此两级。站长在「基础档案 › 开户银行」
  * 增删改停用，农户档案的 `bank_name` 文本就从这里选。DTO 字段与 Rust `masters::Bank` 逐字一致。
@@ -1176,6 +1192,10 @@ export interface OutboundOrder {
   price_fen_per_piece: number | null;
   /** 按件销售：每件折算净重（0.1kg）。称重档恒 null */
   piece_weight_01kg: number | null;
+  /** 按袋计量（0067）：所选袋型 id；非按袋档恒 null */
+  bag_type_id: number | null;
+  /** 袋型名称快照（0067）：保存当时的袋型名，之后改名/停用不动历史票面 */
+  bag_type_name: string | null;
 }
 
 /** 一条库存流水。字段与 `src-tauri/src/stock.rs::MovementRow` 逐字一致。 */
@@ -1278,11 +1298,13 @@ export interface OutboundSaveInput {
   driver_name?: string | null;
   net_weight_01kg?: number | null;
   price_fen_per_ton?: number | null;
-  /** 计价方式（0066）：缺省 weight；`piece` 时三件套必须齐，公斤单价必须为空 */
+  /** 计量方式（0066/0067）：缺省 weight；`piece` 为按件/按袋，数量×单件（袋）重量折净重，销售可按件[袋]价或按公斤价二选一 */
   sale_mode?: OutboundSaleMode;
   piece_count?: number | null;
   price_fen_per_piece?: number | null;
   piece_weight_01kg?: number | null;
+  /** 按袋计量（0067）：所选袋型 id；仅 `sale_mode='piece'` 时允许 */
+  bag_type_id?: number | null;
   remark?: string | null;
   /** 建单必填费用项目的选择（收款对象或免收）；仅新建/改草稿时生效 */
   fees?: { fee_item_id: number; exempt?: boolean; provider_id?: number | null }[];

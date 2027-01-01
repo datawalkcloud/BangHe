@@ -207,6 +207,13 @@ export function useCategoryOptions() {
 /* ------------------------------------------------------ 品种等级字典（§9.29） */
 
 /** 某品种的等级整表（含停用行，档案维护页要看得到；下拉按 is_active 过滤） */
+/* ------------------------------------------------------ 袋型字典（§9.52，迁移 0067）*/
+
+/** 袋型整表（含停用行，档案维护页要看得到；出库表单下拉按 is_active 过滤） */
+export function useBagTypes() {
+  return useQuery({ queryKey: ["bag-types"], queryFn: () => api.bagTypes(), staleTime: 300_000 });
+}
+
 export function useVarietyGrades(varietyId: number | null | undefined) {
   return useQuery({
     queryKey: ["variety-grades", varietyId],

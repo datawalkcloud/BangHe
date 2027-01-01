@@ -20,6 +20,7 @@ export type MastersSection =
   | "varieties"
   | "categories"
   | "grades"
+  | "bagTypes"
   | "banks"
   | "warehouses"
   | "prices"
@@ -35,6 +36,7 @@ export const MASTERS_TABS: { key: MastersSection; label: string; desc?: string }
   { key: "varieties", label: "品种与指标", desc: "按品种挂水分、杂质等指标" },
   { key: "categories", label: "品种分类" },
   { key: "grades", label: "品种等级" },
+  { key: "bagTypes", label: "袋型", desc: "出库按袋计量的固定重量包装袋（吨袋、25kg小袋…）" },
   { key: "banks", label: "开户银行", desc: "结算付款的银行名单" },
   { key: "warehouses", label: "仓房与货位", desc: "仓房、货位与核定容量" },
   { key: "prices", label: "收购价目表", desc: "分品种分等级的挂牌收购价" },

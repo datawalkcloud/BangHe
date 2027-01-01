@@ -260,13 +260,17 @@ export function OutboundWeighPanel({
             这一块整段换成说明，读数与切磅留给别的单用。
           */
           <div className="border bg-muted/20 p-3 text-xs">
-            <p className="font-medium text-foreground">按件出库，不走地磅</p>
+            <p className="font-medium text-foreground">
+              {order.bag_type_name ? `按袋出库（${order.bag_type_name}），不走地磅` : "按件出库，不走地磅"}
+            </p>
             <p className="mt-1 text-muted-foreground">
-              本单按件计价：净重由 件数 × 每件折算重量 折算
+              {order.bag_type_name
+                ? "本单按袋计量：净重由 袋数 × 单袋固定重量 折算"
+                : "本单按件计量：净重由 件数 × 每件折算重量 折算"}
               {order.piece_count != null && order.piece_weight_01kg != null && order.net_weight_01kg != null
-                ? `（${order.piece_count} 件 × 每件 ${weight(order.piece_weight_01kg)} = ${weight(order.net_weight_01kg)}）`
+                ? `（${order.piece_count} ${order.bag_type_name ? "袋" : "件"} × 每${order.bag_type_name ? "袋" : "件"} ${weight(order.piece_weight_01kg)} = ${weight(order.net_weight_01kg)}）`
                 : ""}
-              ，库存照折算重量扣账。要改数请回表单改件数或每件重量，服务端会按件整体复算。
+              ，库存照折算重量扣账。要改数请回表单改{order.bag_type_name ? "袋数或袋型" : "件数或每件重量"}，服务端会按{order.bag_type_name ? "袋" : "件"}整体复算。
             </p>
           </div>
         ) : (

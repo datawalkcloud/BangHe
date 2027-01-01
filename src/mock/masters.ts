@@ -4,6 +4,7 @@
  */
 import type {
   AppSetting,
+  BagType,
   Bank,
   DeviceConfig,
   GrainVariety,
@@ -186,6 +187,15 @@ export const varieties: GrainVariety[] = VARIETY_SPECS.map((v, i) => ({
 export const varietyCategories: VarietyCategory[] = [
   ...new Set(varieties.map((v) => v.category).filter((c) => c !== "")),
 ].map((name, i) => ({ id: i + 1, name, sort_order: (i + 1) * 10, is_active: 1 as const }));
+
+/**
+ * 袋型字典（浏览器预览常驻小表；桌面端读 bag_type 表、种子见迁移 0067）。
+ * 出库按袋计量的固定规格袋子：名称 + 单袋固定重量（0.1kg），可在「基础档案 › 袋型」维护。
+ */
+export const bagTypes: BagType[] = [
+  { id: 1, name: "吨袋", weight_01kg: 10000, remark: "约 1 吨/袋，实际重量可在「基础档案 › 袋型」里改", sort_order: 1, is_active: 1 },
+  { id: 2, name: "25kg小袋", weight_01kg: 250, remark: "25kg/袋", sort_order: 2, is_active: 1 },
+];
 
 /**
  * 开户银行两级级联字典（浏览器预览常驻小表；桌面端读 bank 表、种子见迁移 0046）。

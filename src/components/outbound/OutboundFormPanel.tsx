@@ -32,7 +32,7 @@ import {
   outboundWeighed,
   type OutboundDraft,
 } from "@/lib/outbound-form";
-import { useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
+import { useBagTypes, useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
 import { actorId } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { NewPartyButton } from "@/components/outbound/NewPartyButton";
@@ -84,6 +84,7 @@ export function OutboundFormPanel({
   const { data: varieties = [] } = useVarieties();
   const { data: warehouses = [] } = useWarehouses();
   const { data: slots = [] } = useSlots();
+  const { data: bagTypes = [] } = useBagTypes();
   /**
    * 领出方候选：与弹窗那份同口径——**不限类型**，别传 `"all"` 之类的界面兜底值，
    * 真库侧会拿它去比对 `party_type`，查出来就是一张空表。
@@ -233,6 +234,16 @@ export function OutboundFormPanel({
   }, [savable, dirty, fp, d, boundNo, feeKey]);
 
   const goods = outboundGoodsFen(d);
+  const pieceMode = d.sale_mode === "piece";
+  const bag = bagTypes.find((b) => String(b.id) === d.bag_type_id) ?? null;
+  const unit = bag ? "袋" : "件";
+  const bagOptions = useMemo(
+    () =>
+      bagTypes
+        .filter((b) => b.is_active === 1 || String(b.id) === d.bag_type_id)
+        .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
+    [bagTypes, d.bag_type_id],
+  );
   const whId = Number(d.warehouse_id) || null;
   const varId = Number(d.variety_id) || null;
   const balanceQ = useQuery({ queryKey: ["stock-balance"], queryFn: () => api.stockBalance(), enabled: whId != null && varId != null });
@@ -299,30 +310,31 @@ export function OutboundFormPanel({
                 value={d.kind}
                 onChange={(v) => {
                   const kind = v as OutboundKind;
-                  // 切到登记出库就清掉单价与件价三件套：留着数字只会让「完成出库」被后端打回
-                  patch(kind === "record" ? { kind, price_yuan_kg: "", piece_count: "", piece_weight_kg: "", price_yuan_piece: "" } : { kind });
+                  // 切到登记出库就清掉单价（含按件/按袋价）：登记出库不计价，留价会被后端打回；袋数/单重照留（登记出库也能按袋）
+                  patch(kind === "record" ? { kind, price_yuan_kg: "", price_yuan_piece: "", piece_price_mode: "piece" } : { kind });
                 }}
                 options={(Object.keys(OUTBOUND_KIND) as OutboundKind[]).map((k) => ({ value: k, label: OUTBOUND_KIND[k].label }))}
               />
             </Row>
-            {/* 计价方式（0066）：只在销售单上出现。称重档沿用净重×元/公斤；按件档件数×元/件，
-                净重由 件数 × 每件折算重量 折算（库存账仍按重量扣，口径不分叉） */}
-            {d.kind === "sale" && (
-              <Row label="计价方式">
-                <Choose
-                  aria-label="计价方式"
-                  size="sm"
-                  disabled={locked}
-                  value={d.sale_mode}
-                  onChange={(v) => {
-                    const mode = v as OutboundSaleMode;
-                    // 换档清掉另一档的价格格：送上去前 saveInput 会各自置空，这里只管屏幕别留残值
-                    patch(mode === "piece" ? { sale_mode: mode, price_yuan_kg: "" } : { sale_mode: mode, piece_count: "", piece_weight_kg: "", price_yuan_piece: "" });
-                  }}
-                  options={(Object.keys(OUTBOUND_SALE_MODE) as OutboundSaleMode[]).map((m) => ({ value: m, label: OUTBOUND_SALE_MODE[m].label }))}
-                />
-              </Row>
-            )}
+            {/* 计量方式（0066 按件，0067 按袋与登记出库）：称重，或 按件/按袋（数量 × 单重折净重） */}
+            <Row label="计量方式">
+              <Choose
+                aria-label="计量方式"
+                size="sm"
+                disabled={locked}
+                value={d.sale_mode}
+                onChange={(v) => {
+                  const mode = v as OutboundSaleMode;
+                  // 换档清掉另一档的格子：送上去前 saveInput 会各自置空，这里只管屏幕别留残值
+                  patch(
+                    mode === "piece"
+                      ? { sale_mode: mode, price_yuan_kg: "", piece_price_mode: "piece" }
+                      : { sale_mode: mode, bag_type_id: "", piece_count: "", piece_weight_kg: "", price_yuan_piece: "", piece_price_mode: "piece" },
+                  );
+                }}
+                options={(Object.keys(OUTBOUND_SALE_MODE) as OutboundSaleMode[]).map((m) => ({ value: m, label: OUTBOUND_SALE_MODE[m].label }))}
+              />
+            </Row>
             <Row label="业务日期">
               <DatePicker aria-label="业务日期" disabled={locked} value={d.business_date} onChange={(v) => patch({ business_date: v })} className="h-7 min-w-0 flex-1 text-xs" />
             </Row>
@@ -435,11 +447,11 @@ export function OutboundFormPanel({
               />
             </Row>
             <Row label="净重 kg">
-              {d.kind === "sale" && d.sale_mode === "piece" ? (
-                // 按件档不称重：净重 = 件数 × 每件折算重量，只读回显，改数去上面两格
-                <span className="tnum text-xs font-medium" title="按件出库不走地磅：净重由 件数 × 每件折算重量 折算，库存照此扣账">
+              {pieceMode ? (
+                // 按件/按袋档不称重：净重 = 数量 × 单重，只读回显，改数去下面两格
+                <span className="tnum text-xs font-medium" title={`按${unit}出库不走地磅：净重由 ${unit}数 × 每${unit}折算重量 折算，库存照此扣账`}>
                   {nums.net01 == null ? "—" : weight(nums.net01)}
-                  <span className="ml-1 text-[10px] font-normal text-muted-foreground">件数 × 每件折算</span>
+                  <span className="ml-1 text-[10px] font-normal text-muted-foreground">{unit}数 × 每{unit}折算</span>
                 </span>
               ) : outboundWeighed(doc) ? (
                 <span className="tnum flex min-w-0 items-center gap-1 text-xs font-medium" title="已过地磅：净重由毛重减皮重得出，要改请到称重那块">
@@ -461,41 +473,93 @@ export function OutboundFormPanel({
                 />
               )}
             </Row>
-            {d.kind === "sale" && d.sale_mode === "piece" ? (
+            {pieceMode ? (
               <>
-                <Row label="件数">
+                <Row label="袋型">
+                  <Choose
+                    aria-label="袋型"
+                    size="sm"
+                    disabled={locked}
+                    className="w-auto min-w-0 flex-1"
+                    value={d.bag_type_id}
+                    onChange={(v) => {
+                      const picked = bagTypes.find((b) => String(b.id) === v);
+                      patch({ bag_type_id: v, ...(picked ? { piece_weight_kg: String(picked.weight_01kg / 10) } : {}) });
+                    }}
+                    options={[
+                      { value: "", label: "不选（自定义按件）" },
+                      ...bagOptions.map((b) => ({ value: String(b.id), label: `${b.name}（${weight(b.weight_01kg)}/袋）` })),
+                    ]}
+                  />
+                </Row>
+                <Row label={`${unit}数`}>
                   <Input
-                    aria-label="件数"
+                    aria-label={`${unit}数`}
                     inputMode="numeric"
                     className="tnum h-7 min-w-0 text-xs"
                     disabled={locked}
                     value={d.piece_count}
                     onChange={(e) => patch({ piece_count: e.target.value })}
-                    placeholder="如 120"
+                    placeholder={bag ? "如 20" : "如 120"}
                   />
                 </Row>
-                <Row label="每件 kg">
+                <Row label={`每${unit} kg`}>
                   <Input
-                    aria-label="每件折算重量（kg）"
+                    aria-label={`每${unit}重量（kg）`}
                     inputMode="decimal"
                     className="tnum h-7 min-w-0 text-xs"
-                    disabled={locked}
+                    disabled={locked || !!bag}
                     value={d.piece_weight_kg}
                     onChange={(e) => patch({ piece_weight_kg: e.target.value })}
-                    placeholder="照包装标注或抽样称量，如 10"
+                    placeholder={bag ? weight(bag.weight_01kg) : "照包装标注或抽样称量，如 10"}
                   />
                 </Row>
-                <Row label="单价 元/件">
-                  <Input
-                    aria-label="单价（元/件）"
-                    inputMode="decimal"
-                    className="tnum h-7 min-w-0 text-xs"
-                    disabled={locked}
-                    value={d.price_yuan_piece}
-                    onChange={(e) => patch({ price_yuan_piece: e.target.value })}
-                    placeholder="如 30.00"
-                  />
-                </Row>
+                {d.kind === "sale" ? (
+                  <>
+                    <Row label="计价">
+                      <Choose
+                        aria-label="按件按袋计价方式"
+                        size="sm"
+                        disabled={locked}
+                        className="w-auto min-w-0 flex-1"
+                        value={d.piece_price_mode}
+                        onChange={(v) => {
+                          const pm = v as "piece" | "weight";
+                          patch(pm === "weight" ? { piece_price_mode: pm, price_yuan_piece: "" } : { piece_price_mode: pm, price_yuan_kg: "" });
+                        }}
+                        options={[
+                          { value: "piece", label: `按${unit}（元/${unit}）` },
+                          { value: "weight", label: "按公斤" },
+                        ]}
+                      />
+                    </Row>
+                    {d.piece_price_mode === "weight" ? (
+                      <Row label="单价 元/kg">
+                        <Input
+                          aria-label="单价（元/公斤）"
+                          inputMode="decimal"
+                          className="tnum h-7 min-w-0 text-xs"
+                          disabled={locked}
+                          value={d.price_yuan_kg}
+                          onChange={(e) => patch({ price_yuan_kg: e.target.value })}
+                          placeholder="如 2.60"
+                        />
+                      </Row>
+                    ) : (
+                      <Row label={`单价 元/${unit}`}>
+                        <Input
+                          aria-label={`单价（元/${unit}）`}
+                          inputMode="decimal"
+                          className="tnum h-7 min-w-0 text-xs"
+                          disabled={locked}
+                          value={d.price_yuan_piece}
+                          onChange={(e) => patch({ price_yuan_piece: e.target.value })}
+                          placeholder={bag ? "如 125.00" : "如 30.00"}
+                        />
+                      </Row>
+                    )}
+                  </>
+                ) : null}
               </>
             ) : (
               <Row label="单价 元/kg">
@@ -627,7 +691,10 @@ function ReadOnly({ doc }: { doc: OutboundDetail | null }) {
         cols={2}
         items={[
           { label: "单据类型", value: OUTBOUND_KIND[doc.kind].label },
-          ...(doc.kind === "sale" ? [{ label: "计价方式", value: OUTBOUND_SALE_MODE[doc.sale_mode].label }] : []),
+          { label: "计量方式", value: OUTBOUND_SALE_MODE[doc.sale_mode].label },
+          ...(doc.sale_mode === "piece" && doc.bag_type_name
+            ? [{ label: "袋型", value: `${doc.bag_type_name}${doc.piece_count != null ? ` × ${doc.piece_count} 袋` : ""}` }]
+            : []),
           { label: "业务日期", value: <span className="tnum">{doc.business_date}</span> },
           { label: doc.kind === "sale" ? "客户" : "领出方", value: orDash(doc.party_name ?? doc.counterparty_label) },
           { label: "品种 / 等级", value: `${orDash(doc.variety_name)}${doc.grade ? ` · ${doc.grade}` : ""}` },
@@ -638,7 +705,7 @@ function ReadOnly({ doc }: { doc: OutboundDetail | null }) {
             value: (
               <span className="tnum">
                 {doc.sale_mode === "piece" && doc.price_fen_per_piece != null
-                  ? `${money(doc.price_fen_per_piece)}/件${doc.piece_count != null ? ` × ${doc.piece_count} 件` : ""}`
+                  ? `${money(doc.price_fen_per_piece)}/${doc.bag_type_name ? "袋" : "件"}${doc.piece_count != null ? ` × ${doc.piece_count} ${doc.bag_type_name ? "袋" : "件"}` : ""}`
                   : price(doc.price_fen_per_ton)}
               </span>
             ),
@@ -649,7 +716,10 @@ function ReadOnly({ doc }: { doc: OutboundDetail | null }) {
               <span className="tnum font-medium">
                 {doc.net_weight_01kg == null ? "—" : weight(doc.net_weight_01kg)}
                 {doc.sale_mode === "piece" && doc.piece_weight_01kg != null ? (
-                  <span className="ml-1 text-[10px] font-normal text-muted-foreground">每件 {weight(doc.piece_weight_01kg)}</span>
+                  <span className="ml-1 text-[10px] font-normal text-muted-foreground">
+                    每{doc.bag_type_name ? "袋" : "件"} {weight(doc.piece_weight_01kg)}
+                    {doc.piece_count != null ? ` × ${doc.piece_count} ${doc.bag_type_name ? "袋" : "件"}` : ""}
+                  </span>
                 ) : null}
               </span>
             ),

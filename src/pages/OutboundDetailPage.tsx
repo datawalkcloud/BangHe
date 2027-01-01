@@ -333,6 +333,15 @@ export function OutboundDetailBody({
                 cols={4}
                 items={[
                   { label: "单据类型", value: OUTBOUND_KIND[doc.kind].label },
+                  {
+                    label: "计量方式",
+                    value:
+                      doc.sale_mode === "piece"
+                        ? doc.bag_type_name
+                          ? `按袋 · ${doc.bag_type_name}${doc.piece_count != null ? ` × ${doc.piece_count} 袋` : ""}`
+                          : `按件${doc.piece_count != null ? ` × ${doc.piece_count} 件` : ""}`
+                        : "称重",
+                  },
                   { label: "业务日期", value: <span className="tnum">{doc.business_date}</span> },
                   { label: doc.kind === "sale" ? "客户" : "领出方", value: orDash(doc.party_name ?? doc.counterparty_label) },
                   { label: "车牌", value: <span className="tnum">{orDash(doc.vehicle_no)}</span> },
@@ -355,7 +364,10 @@ export function OutboundDetailBody({
                       <span className="tnum font-medium">
                         {doc.net_weight_01kg == null ? "—" : weight(doc.net_weight_01kg)}
                         {doc.sale_mode === "piece" && doc.piece_weight_01kg != null ? (
-                          <span className="ml-1 text-[10px] font-normal text-muted-foreground">每件 {weight(doc.piece_weight_01kg)}</span>
+                          <span className="ml-1 text-[10px] font-normal text-muted-foreground">
+                            {doc.piece_count != null ? `${doc.piece_count} ${doc.bag_type_name ? "袋" : "件"} × ` : ""}
+                            每{doc.bag_type_name ? "袋" : "件"} {weight(doc.piece_weight_01kg)}
+                          </span>
                         ) : null}
                       </span>
                     ),
@@ -365,7 +377,7 @@ export function OutboundDetailBody({
                     value: (
                       <span className="tnum">
                         {doc.sale_mode === "piece" && doc.price_fen_per_piece != null
-                          ? `${money(doc.price_fen_per_piece)}/件${doc.piece_count != null ? ` × ${doc.piece_count} 件` : ""}`
+                          ? `${money(doc.price_fen_per_piece)}/${doc.bag_type_name ? "袋" : "件"}${doc.piece_count != null ? ` × ${doc.piece_count} ${doc.bag_type_name ? "袋" : "件"}` : ""}`
                           : price(doc.price_fen_per_ton)}
                       </span>
                     ),

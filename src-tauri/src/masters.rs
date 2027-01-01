@@ -2134,6 +2134,220 @@ pub async fn master_delete_variety_category(
         .map_err(|e| format!("品种分类删除任务失败：{e}"))?
 }
 
+// ============================================================ §9.52 袋型字典
+// 出库按袋计量的固定规格袋子（03 §9.52、迁移 0067）：袋型名 + 单袋固定重量。
+// 与品种分类字典同构的软字典纪律：出库单存 `bag_type_id` 供追溯、同时把当时的
+// 袋型名快照写进 `bag_type_name`（改名/停用不动历史票面），单袋重量由服务端按本表
+// 取值写进 `piece_weight_01kg`——前端传的重量不作数，固定规格才不会被敲成另一个数。
+// 删除有引用的袋型一律拦下并提示改用停用（外键也不是 ON DELETE SET NULL，保留留痕）。
+
+/// 一条袋型。DTO 字段与 `src/mock/types.ts::BagType` 逐字一致。
+#[derive(Debug, Clone, Serialize)]
+pub struct BagType {
+    pub id: i64,
+    pub name: String,
+    /// 单袋固定重量（0.1kg）：25kg 袋落 250，1 吨袋落 10000
+    pub weight_01kg: i64,
+    pub remark: Option<String>,
+    pub sort_order: i64,
+    pub is_active: i64,
+}
+
+const BAG_TYPE_COLS: &str = "id, name, weight_01kg, remark, sort_order, is_active";
+
+fn map_bag_type(r: &rusqlite::Row<'_>) -> rusqlite::Result<BagType> {
+    Ok(BagType {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        weight_01kg: r.get(2)?,
+        remark: r.get(3)?,
+        sort_order: r.get(4)?,
+        is_active: r.get(5)?,
+    })
+}
+
+/// 袋型整表（含停用行，维护页要看得到；出库表单下拉由前端按 is_active 过滤）。
+pub fn list_bag_types(conn: &Connection) -> Result<Vec<BagType>, String> {
+    let sql = format!("SELECT {BAG_TYPE_COLS} FROM bag_type ORDER BY sort_order, name");
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("读取袋型失败：{e}"))?;
+    let rows = stmt
+        .query_map([], map_bag_type)
+        .map_err(|e| format!("读取袋型失败：{e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("读取袋型失败：{e}"))?;
+    Ok(rows)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BagTypeInput {
+    #[serde(default)]
+    pub id: Option<i64>,
+    pub name: String,
+    /// 单袋固定重量（0.1kg）
+    pub weight_01kg: i64,
+    #[serde(default)]
+    pub remark: Option<String>,
+    /// 0＝没给排序号，保存时自动排到末尾
+    #[serde(default)]
+    pub sort_order: i64,
+    #[serde(default = "enabled")]
+    pub is_active: i64,
+    /// 前端透传，后端以会话为准忽略
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub operator_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteBagTypeInput {
+    pub id: i64,
+    /// 前端透传，后端以会话为准忽略
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub operator_id: Option<i64>,
+}
+
+fn bag_type_by_id(conn: &Connection, id: i64) -> Result<BagType, String> {
+    conn.query_row(
+        &format!("SELECT {BAG_TYPE_COLS} FROM bag_type WHERE id = ?1"),
+        params![id],
+        map_bag_type,
+    )
+    .map_err(|e| format!("袋型保存后读取失败：{e}"))
+}
+
+/// 新增 / 修改一条袋型。名称必填且全局唯一（`uk_bag_type_name`），
+/// 单袋重量必须为正（0.1kg）——库存按 袋数 × 单袋重量 扣账，0 或负数算不出净重。
+pub fn save_bag_type(conn: &Connection, actor: &AuthProfile, input: BagTypeInput) -> Result<BagType, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("袋型名称必填".into());
+    }
+    if name.chars().count() > 30 {
+        return Err("袋型名称不得超过 30 个字，简写一下（如：吨袋、25kg小袋）".into());
+    }
+    if input.weight_01kg <= 0 {
+        return Err("单袋重量必须大于 0（kg）".into());
+    }
+    if input.weight_01kg > 100_000_000 {
+        return Err("单袋重量超过 10000 吨，请核对单位是否填成了公斤的 10 倍".into());
+    }
+    let remark = input
+        .remark
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let sort_order = if input.sort_order > 0 {
+        input.sort_order
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM bag_type",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(1)
+    };
+
+    match input.id {
+        Some(id) => {
+            if name != bag_type_by_id(conn, id)?.name {
+                let dup: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM bag_type WHERE name = ?1 AND id <> ?2",
+                        params![name, id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("检查袋型重名失败：{e}"))?;
+                if dup > 0 {
+                    return Err(format!("已有同名袋型「{name}」，换一个"));
+                }
+            }
+            conn.execute(
+                "UPDATE bag_type SET name = ?1, weight_01kg = ?2, remark = ?3, sort_order = ?4, is_active = ?5 WHERE id = ?6",
+                params![name, input.weight_01kg, remark, sort_order, input.is_active, id],
+            )
+            .map_err(|e| {
+                if is_unique_conflict(&e) {
+                    format!("已有同名袋型「{name}」，换一个")
+                } else {
+                    format!("袋型保存失败：{e}")
+                }
+            })?;
+            let row = bag_type_by_id(conn, id)?;
+            audit(conn, actor, "bag_type.update", "bag_type", &name, None);
+            Ok(row)
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO bag_type (name, weight_01kg, remark, sort_order, is_active, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![name, input.weight_01kg, remark, sort_order, input.is_active, now_iso()],
+            )
+            .map_err(|e| {
+                if is_unique_conflict(&e) {
+                    format!("已有同名袋型「{name}」，换一个")
+                } else {
+                    format!("袋型保存失败：{e}")
+                }
+            })?;
+            let row = bag_type_by_id(conn, conn.last_insert_rowid())?;
+            audit(conn, actor, "bag_type.create", "bag_type", &name, None);
+            Ok(row)
+        }
+    }
+}
+
+/// 删除一条袋型：被出库单引用过就拒绝（历史票面与审计要认得出这袋是什么），
+/// 不需要了请改「停用」——停用只挡住下拉，不删历史引用。
+pub fn delete_bag_type(conn: &Connection, actor: &AuthProfile, id: i64) -> Result<BagType, String> {
+    let row = bag_type_by_id(conn, id)?;
+    let used: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM outbound_order WHERE bag_type_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("检查袋型引用失败：{e}"))?;
+    if used > 0 {
+        return Err(format!(
+            "袋型「{}」已被 {used} 张出库单引用，不能删除；不需要的话请改为停用",
+            row.name
+        ));
+    }
+    conn.execute("DELETE FROM bag_type WHERE id = ?1", params![id])
+        .map_err(|e| format!("袋型删除失败：{e}"))?;
+    audit(conn, actor, "bag_type.delete", "bag_type", &row.name, None);
+    Ok(row)
+}
+
+#[tauri::command]
+pub async fn master_bag_types(app: AppHandle) -> Result<Vec<BagType>, String> {
+    let pool = pool_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| list_bag_types(conn)))
+        .await
+        .map_err(|e| format!("袋型读取任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_save_bag_type(app: AppHandle, input: BagTypeInput) -> Result<BagType, String> {
+    let pool = pool_of(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| save_bag_type(conn, &actor, input)))
+        .await
+        .map_err(|e| format!("袋型保存任务失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn master_delete_bag_type(app: AppHandle, input: DeleteBagTypeInput) -> Result<BagType, String> {
+    let pool = pool_of(&app)?;
+    let actor = operator(&app, "setting.write", "修改基础档案或系统设置")?;
+    tauri::async_runtime::spawn_blocking(move || locked(&pool, |conn| delete_bag_type(conn, &actor, input.id)))
+        .await
+        .map_err(|e| format!("袋型删除任务失败：{e}"))?
+}
+
 // ============================================================ §9.31 自定义字段字典
 //
 // 按对象分的字段字典（03 §9.31、§9.32，迁移 0045 把 0043/0044 的 party 专属表泛化过来）。

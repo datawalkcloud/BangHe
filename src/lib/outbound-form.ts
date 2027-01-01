@@ -10,7 +10,7 @@
  * 这里只做「一眼能看出没填」的即时提示与超库存参考数，不另立一套判据。
  */
 import { amountFen } from "@/lib/calc";
-import type { OutboundKind, OutboundSaleMode } from "@/lib/constants";
+import type { OutboundKind, OutboundPiecePriceMode, OutboundSaleMode } from "@/lib/constants";
 import { saleModeOf } from "@/lib/constants";
 import { fromKg, fromYuanPerKg, toYuanPerKg, todayISO } from "@/lib/format";
 import type { OutboundOrder, OutboundSaveInput } from "@/mock/types";
@@ -31,10 +31,14 @@ export interface OutboundDraft {
   driver_name: string;
   net_kg: string;
   price_yuan_kg: string;
-  /** 按件销售三件套：件数 / 每件折算重量（kg）/ 单价（元/件）。称重档不读不写这三格 */
+  /** 按件/按袋三件套：件数（袋数）/ 每件（袋）折算重量（kg）/ 单价（元/件、元/袋）。称重档不读不写这三格 */
   piece_count: string;
   piece_weight_kg: string;
   price_yuan_piece: string;
+  /** 按袋计量（0067）：选中的袋型 id，空＝不选袋型（按件手填单件重量） */
+  bag_type_id: string;
+  /** 按件/按袋档的销售计价口径（仅销售单用）：按件[袋]价 或 按公斤价，二选一 */
+  piece_price_mode: OutboundPiecePriceMode;
   remark: string;
 }
 
@@ -55,14 +59,17 @@ export const EMPTY_OUTBOUND_DRAFT: OutboundDraft = {
   piece_count: "",
   piece_weight_kg: "",
   price_yuan_piece: "",
+  bag_type_id: "",
+  piece_price_mode: "piece",
   remark: "",
 };
 
 export function outboundDraftOf(o: OutboundOrder | null): OutboundDraft {
   if (!o) return { ...EMPTY_OUTBOUND_DRAFT, business_date: todayISO() };
+  const mode = saleModeOf(o.sale_mode);
   return {
     kind: o.kind,
-    sale_mode: o.kind === "sale" ? saleModeOf(o.sale_mode) : "weight",
+    sale_mode: mode,
     business_date: o.business_date,
     party_id: o.party_id == null ? "" : String(o.party_id),
     counterparty_label: o.counterparty_label ?? "",
@@ -77,6 +84,9 @@ export function outboundDraftOf(o: OutboundOrder | null): OutboundDraft {
     piece_count: o.piece_count == null ? "" : String(o.piece_count),
     piece_weight_kg: o.piece_weight_01kg == null ? "" : String(o.piece_weight_01kg / 10),
     price_yuan_piece: o.price_fen_per_piece == null ? "" : String(o.price_fen_per_piece / 100),
+    bag_type_id: o.bag_type_id == null ? "" : String(o.bag_type_id),
+    // 按件/按袋老单只有件价；按公斤价的（price_fen_per_piece 为空）回显为按公斤
+    piece_price_mode: mode === "piece" && o.price_fen_per_piece == null && o.price_fen_per_ton != null ? "weight" : "piece",
     remark: o.remark ?? "",
   };
 }
@@ -86,10 +96,17 @@ export function outboundDraftOf(o: OutboundOrder | null): OutboundDraft {
  * 按件档再加件数三件套）。灰按钮不解释自己只会让人反复点，所以两边都把缺的项念出来。
  */
 export function missingOutboundFields(d: OutboundDraft): string[] {
-  const pieceMissing =
-    d.kind === "sale" && d.sale_mode === "piece"
-      ? [d.piece_count.trim() === "" && "件数", d.piece_weight_kg.trim() === "" && "每件折算重量", d.price_yuan_piece.trim() === "" && "件价（元/件）"]
-      : [];
+  const pieceMode = d.sale_mode === "piece";
+  const isBag = d.bag_type_id !== "";
+  const unit = isBag ? "袋" : "件";
+  const pieceMissing = pieceMode
+    ? [
+        d.piece_count.trim() === "" && (isBag ? "袋数" : "件数"),
+        d.piece_weight_kg.trim() === "" && (isBag ? "每袋重量" : "每件折算重量"),
+        d.kind === "sale" && d.piece_price_mode === "weight" && d.price_yuan_kg.trim() === "" && "单价（元/公斤）",
+        d.kind === "sale" && d.piece_price_mode === "piece" && d.price_yuan_piece.trim() === "" && `单价（元/${unit}）`,
+      ]
+    : [];
   return [
     d.warehouse_id === "" && "出仓仓房",
     d.variety_id === "" && "品种",
@@ -115,13 +132,13 @@ export function outboundNumbers(d: OutboundDraft): {
   };
   const net = num(d.net_kg, "出库净重");
   const price = num(d.price_yuan_kg, "单价");
-  const pieceCount = num(d.piece_count, "件数");
-  const pieceWeight = num(d.piece_weight_kg, "每件折算重量");
-  const pricePiece = num(d.price_yuan_piece, "件价");
+  const pieceCount = num(d.piece_count, d.bag_type_id !== "" ? "袋数" : "件数");
+  const pieceWeight = num(d.piece_weight_kg, d.bag_type_id !== "" ? "每袋重量" : "每件折算重量");
+  const pricePiece = num(d.price_yuan_piece, d.bag_type_id !== "" ? "袋价" : "件价");
   const pieceWeight01 = pieceWeight.v == null ? null : Math.round(fromKg(pieceWeight.v));
-  // 按件档的净重不是手填的：件数 × 每件折算重量（后端 save 会按同一口径整体复算落库）
+  // 按件/按袋档的净重不是手填的：件数（袋数） × 每件（袋）折算重量（后端 save 按同一口径整体复算落库）
   const net01 =
-    d.kind === "sale" && d.sale_mode === "piece"
+    d.sale_mode === "piece"
       ? pieceCount.v != null && pieceWeight01 != null
         ? Math.round(pieceCount.v * pieceWeight01)
         : null
@@ -142,7 +159,10 @@ export function outboundNumbers(d: OutboundDraft): {
 export function outboundGoodsFen(d: OutboundDraft): number | null {
   const { net01, priceFen, pieceCount, priceFenPiece } = outboundNumbers(d);
   if (d.kind !== "sale") return null;
-  if (d.sale_mode === "piece") return pieceCount != null && priceFenPiece != null ? pieceCount * priceFenPiece : null;
+  if (d.sale_mode === "piece") {
+    if (d.piece_price_mode === "weight") return net01 != null && priceFen != null ? amountFen(net01, priceFen) : null;
+    return pieceCount != null && priceFenPiece != null ? pieceCount * priceFenPiece : null;
+  }
   return net01 != null && priceFen != null ? amountFen(net01, priceFen) : null;
 }
 
@@ -164,7 +184,9 @@ export function outboundSaveInput(
   feeChoices: Record<string, string> = {},
 ): OutboundSaveInput {
   const isSale = d.kind === "sale";
-  const pieceMode = isSale && d.sale_mode === "piece";
+  const pieceMode = d.sale_mode === "piece";
+  const pieceByWeight = pieceMode && isSale && d.piece_price_mode === "weight";
+  const pieceByPiece = pieceMode && isSale && d.piece_price_mode === "piece";
   const { net01, priceFen, pieceCount, pieceWeight01, priceFenPiece } = outboundNumbers(d);
   return {
     order_no: orderNo,
@@ -179,11 +201,12 @@ export function outboundSaveInput(
     vehicle_no: d.vehicle_no.trim() || null,
     driver_name: d.driver_name.trim() || null,
     net_weight_01kg: pieceMode ? null : net01,
-    price_fen_per_ton: isSale && !pieceMode ? priceFen : null,
-    sale_mode: isSale ? d.sale_mode : "weight",
+    price_fen_per_ton: isSale && (!pieceMode || pieceByWeight) ? priceFen : null,
+    sale_mode: pieceMode ? "piece" : "weight",
     piece_count: pieceMode ? pieceCount : null,
-    price_fen_per_piece: pieceMode ? priceFenPiece : null,
+    price_fen_per_piece: pieceByPiece ? priceFenPiece : null,
     piece_weight_01kg: pieceMode ? pieceWeight01 : null,
+    bag_type_id: pieceMode && d.bag_type_id !== "" ? Number(d.bag_type_id) : null,
     remark: d.remark.trim() || null,
     fees: Object.entries(feeChoices)
       .filter(([, v]) => v)

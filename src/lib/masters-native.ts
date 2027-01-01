@@ -31,6 +31,7 @@ import type {
   StorageSlot,
   Station,
   UserAccount,
+  BagType,
   VarietyCategory,
   Bank,
   VarietyGrade,
@@ -93,6 +94,9 @@ export type DeleteVarietyGradeInput = { id: number; operator_id: number };
 
 export type VarietyCategoryInput = Parameters<typeof mock.saveVarietyCategory>[0];
 export type DeleteVarietyCategoryInput = { id: number; operator_id: number };
+/** 袋型字典（§9.52，迁移 0067）入参与删除入参，签名跟着 mock 走，页面零改动 */
+export type BagTypeInput = Parameters<typeof mock.saveBagType>[0];
+export type DeleteBagTypeInput = { id: number; operator_id: number };
 /** 开户银行字典（§9.33，两级级联）入参，与 Rust `BankInput` / `DeleteBankInput` 逐字段同名 */
 export type BankInput = Parameters<typeof mock.saveBank>[0];
 export type DeleteBankInput = { id: number; operator_id: number };
@@ -150,6 +154,11 @@ export const mastersApi = {
   ),
 
   /** 开户银行字典（§9.33，迁移 0046）：总行/网点两级级联整表；写走 input，返回后端重读的那一行 */
+  /** 袋型字典（§9.52，迁移 0067）：出库按袋计量的固定规格袋子；写入走 input，返回后端重读的那一行 */
+  bagTypes: route<BagType[]>("master_bag_types", () => mock.bagTypes()),
+  saveBagType: routeSave<BagType, BagTypeInput>("master_save_bag_type", (i) => mock.saveBagType(i)),
+  deleteBagType: routeSave<BagType, DeleteBagTypeInput>("master_delete_bag_type", (i) => mock.deleteBagType(i)),
+
   banks: route<Bank[]>("master_banks", () => mock.banks()),
   saveBank: routeSave<Bank, BankInput>("master_save_bank", (i) => mock.saveBank(i)),
   deleteBank: routeSave<Bank, DeleteBankInput>("master_delete_bank", (i) => mock.deleteBank(i)),

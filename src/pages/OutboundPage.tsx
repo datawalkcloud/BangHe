@@ -111,7 +111,17 @@ export function OutboundPage() {
         key: "net",
         header: "出库净重",
         align: "right",
-        cell: (r) => <span className="tnum">{r.net_weight_01kg == null ? "—" : weight(r.net_weight_01kg)}</span>,
+        cell: (r) => (
+          <span className="tnum">
+            {r.net_weight_01kg == null ? "—" : weight(r.net_weight_01kg)}
+            {r.sale_mode === "piece" && r.piece_count != null ? (
+              <span className="ml-1 text-[10px] text-muted-foreground">
+                {r.piece_count} {r.bag_type_name ? "袋" : "件"}
+                {r.bag_type_name ? ` · ${r.bag_type_name}` : ""}
+              </span>
+            ) : null}
+          </span>
+        ),
         sortValue: (r) => r.net_weight_01kg,
         footer: (rs) => <span className="tnum">{ton(rs.reduce((s, r) => s + (r.net_weight_01kg ?? 0), 0))}</span>,
       },
@@ -125,11 +135,11 @@ export function OutboundPage() {
         key: "price",
         header: "单价",
         align: "right",
-        // 按件档（0066）印 元/件 × 件数，称重档维持 元/公斤：一格两口径，别让人对着空格犯疑
+        // 按件/按袋档（0066/0067）印 元/件[袋] × 件[袋]数，按公斤价与称重档维持 元/公斤
         cell: (r) => (
           <span className="tnum">
             {r.sale_mode === "piece" && r.price_fen_per_piece != null
-              ? `${money(r.price_fen_per_piece)}/件${r.piece_count != null ? ` × ${r.piece_count}` : ""}`
+              ? `${money(r.price_fen_per_piece)}/${r.bag_type_name ? "袋" : "件"}${r.piece_count != null ? ` × ${r.piece_count}` : ""}`
               : price(r.price_fen_per_ton)}
           </span>
         ),

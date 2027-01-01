@@ -142,6 +142,12 @@ pub struct OutboundOrder {
     pub price_fen_per_piece: Option<i64>,
     /// 按件销售：每件折算净重（0.1kg）——库存账按 件数 × 它 扣吨，一列都不多
     pub piece_weight_01kg: Option<i64>,
+    /// 按袋计量（0067）：所选袋型 id；非按袋档恒 NULL。服务端按它取固定单袋重量写进
+    /// `piece_weight_01kg`，袋数仍记 `piece_count`（与按件同构，库存账不分叉）。
+    /// 追加在尾，[`OUT_SELECT`] 已有下标一个不动。
+    pub bag_type_id: Option<i64>,
+    /// 袋型名称快照（0067）：保存当时选中的袋型名，之后改名/停用不动历史票面
+    pub bag_type_name: Option<String>,
 }
 
 /// 详情页带的东西：这张单在库存账上留下的流水（出库那条 + 红冲补的对称入库那条），
@@ -175,7 +181,8 @@ const OUT_SELECT: &str = "SELECT o.id, o.order_no, o.business_date, o.kind, o.st
        o.created_at, o.created_by, COALESCE(cu.display_name, '—'),
        o.completed_at, o.completed_by, COALESCE(bu.display_name, '—'), o.updated_at,
         o.gross_weight_01kg, o.tare_weight_01kg, o.driver_name,
-        o.sale_mode, o.piece_count, o.price_fen_per_piece, o.piece_weight_01kg
+         o.sale_mode, o.piece_count, o.price_fen_per_piece, o.piece_weight_01kg,
+         o.bag_type_id, o.bag_type_name
    FROM outbound_order o
   LEFT JOIN party p ON p.id = o.party_id
   LEFT JOIN grain_variety v ON v.id = o.variety_id
@@ -224,6 +231,8 @@ fn map_row(r: &rusqlite::Row) -> rusqlite::Result<OutboundOrder> {
         piece_count: r.get(35)?,
         price_fen_per_piece: r.get(36)?,
         piece_weight_01kg: r.get(37)?,
+        bag_type_id: r.get(38)?,
+        bag_type_name: r.get(39)?,
     })
 }
 
@@ -276,6 +285,10 @@ pub struct OutboundSaveInput {
     /// 按件销售：每件折算净重（0.1kg）
     #[serde(default)]
     pub piece_weight_01kg: Option<i64>,
+    /// 按袋计量（0067）：所选袋型 id。仅 `sale_mode='piece'` 时允许；
+    /// 单袋固定重量与袋型名由服务端按本表取，不信前端传来的重量/名字
+    #[serde(default)]
+    pub bag_type_id: Option<i64>,
     #[serde(default)]
     pub remark: Option<String>,
     /// 制单时对各「建单必填」费用项目的选择（仅新建/改草稿时生效；
@@ -329,6 +342,9 @@ struct Validated {
     piece_count: Option<i64>,
     price_fen_per_piece: Option<i64>,
     piece_weight_01kg: Option<i64>,
+    /// 按袋计量（0067）：所选袋型与名称快照；非按袋档恒 None
+    bag_type_id: Option<i64>,
+    bag_type_name: Option<String>,
 }
 
 /// 乘积用 i128 复核再收回 i64：件数与件价都是前端传来的 i64，
@@ -381,46 +397,91 @@ fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<Validated, 
         }
     }
 
-    // ── 计价模式（0066）──────────────────────────────────────────────
+    // ── 计量/计价模式（0066 按件；0067 扩展袋型与登记出库）──────────────
     // 空缺省＝weight：老前端不带这个字段，语义一字不变。
+    // piece 一档现在对销售与登记出库都开放：销售可 按件[袋]价 或 按公斤计价（二选一），
+    // 登记出库只按 件数（袋数） × 单件（袋）重量 折净重扣库存，不收任何价。
     let sale_mode: &'static str = match clean(&i.sale_mode).as_deref() {
         None | Some("weight") => "weight",
         Some("piece") => "piece",
-        Some(other) => return Err(format!("计价模式「{other}」不在值域内（weight 称重 / piece 按件）")),
+        Some(other) => return Err(format!("计量方式「{other}」不在值域内（weight 称重 / piece 按件按袋）")),
     };
-    let piece_filled = i.piece_count.is_some() || i.price_fen_per_piece.is_some() || i.piece_weight_01kg.is_some();
-    if i.kind != "sale" && (sale_mode == "piece" || piece_filled) {
-        return Err("登记出库不计价，没有按件这一档，件数与件价请留空；如需计价，请将单据类型改为销售单".into());
+    let piece_filled = i.piece_count.is_some()
+        || i.price_fen_per_piece.is_some()
+        || i.piece_weight_01kg.is_some()
+        || i.bag_type_id.is_some();
+    if sale_mode == "weight" && piece_filled {
+        return Err("称重计量不按件/按袋，件数（袋数）、袋型与件价请留空；要按件/按袋请在「计量方式」里选按件/按袋".into());
     }
-    let (piece_count, price_fen_per_piece, piece_weight_01kg) = if sale_mode == "piece" {
+
+    // 袋型（0067）：选了就从字典取固定单袋重量与名称快照，前端传的 `piece_weight_01kg`
+    // 不作数——固定规格的袋子若能被前端改成任意重量，就不是固定规格了。
+    let (bag_type_id, bag_type_name, bag_weight_01kg) = match i.bag_type_id {
+        None => (None, None, None),
+        Some(id) => {
+            let row: Option<(String, i64)> = conn
+                .query_row(
+                    "SELECT name, weight_01kg FROM bag_type WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| format!("读取袋型失败：{e}"))?;
+            let (name, w) = row
+                .ok_or_else(|| "所选袋型不存在，请到「基础档案 › 袋型」新增或改选".to_string())?;
+            (Some(id), Some(name), Some(w))
+        }
+    };
+
+    let (piece_count, price_fen_per_piece, piece_weight_01kg, price_fen_per_ton) = if sale_mode == "piece" {
         let n = i
             .piece_count
-            .ok_or_else(|| "按件销售必须填写件数；拿不准多少件就走称重档过磅".to_string())?;
+            .ok_or_else(|| "按件/按袋出库必须填写件数（袋数）；拿不准多少件就走称重档过磅".to_string())?;
         if n <= 0 {
-            return Err("件数必须大于 0；一件没出就不要开单".into());
+            return Err("件数（袋数）必须大于 0；一件（袋）没出就不要开单".into());
         }
-        let pp = i
-            .price_fen_per_piece
-            .ok_or_else(|| "按件销售必须填写件价（元/件），否则货款算不出来".to_string())?;
-        if pp <= 0 {
-            return Err("件价必须大于 0；不收钱的出库请将单据类型改为登记出库单".into());
+        let pw = match bag_weight_01kg {
+            Some(w) => w,
+            None => {
+                let pw = i.piece_weight_01kg.ok_or_else(|| {
+                    "按件/按袋出库必须填写每件（每袋）折算重量：库存账按 0.1kg 扣，没有折算重量就对不上账"
+                        .to_string()
+                })?;
+                if pw <= 0 {
+                    return Err("每件（每袋）折算重量必须大于 0；照包装标注或抽样称量的数填".into());
+                }
+                pw
+            }
+        };
+        if i.kind == "sale" {
+            match (i.price_fen_per_piece, i.price_fen_per_ton) {
+                (Some(pp), None) => {
+                    if pp <= 0 {
+                        return Err("件价（元/件、元/袋）必须大于 0；不收钱的出库请将单据类型改为登记出库单".into());
+                    }
+                    (Some(n), Some(pp), Some(pw), None)
+                }
+                (None, Some(pt)) => {
+                    if pt <= 0 {
+                        return Err("单价必须大于 0；不收钱的出库请将单据类型改为登记出库单并清空单价".into());
+                    }
+                    (Some(n), None, Some(pw), Some(pt))
+                }
+                (Some(_), Some(_)) => {
+                    return Err("按件/按袋销售只能选一种计价方式：按件（元/件、元/袋）或按公斤，请清空另一格".into());
+                }
+                (None, None) => {
+                    return Err("按件/按袋销售必须填写单价（按件/袋 或 按公斤），否则货款算不出来".into());
+                }
+            }
+        } else {
+            if i.price_fen_per_piece.is_some() || i.price_fen_per_ton.is_some() {
+                return Err("登记出库不计价，单价请留空；如需计价，请将单据类型改为销售单".into());
+            }
+            (Some(n), None, Some(pw), None)
         }
-        let pw = i
-            .piece_weight_01kg
-            .ok_or_else(|| "按件销售必须填写每件折算重量：库存账按 0.1kg 扣，没有折算重量就对不上账".to_string())?;
-        if pw <= 0 {
-            return Err("每件折算重量必须大于 0；照包装标注或抽样称量的数填".into());
-        }
-        if i.price_fen_per_ton.is_some() {
-            return Err("按件销售不走公斤单价，请清空「单价 元/kg」那一格".into());
-        }
-        (Some(n), Some(pp), Some(pw))
     } else {
-        // 称重档拒绝残值：宁可当场打回，也不悄悄把件数丢掉——与登记出库那格单价同一套纪律。
-        if piece_filled {
-            return Err("称重计价不按件，件数与件价请留空；要按件卖请在「计价方式」里选按件".into());
-        }
-        (None, None, None)
+        (None, None, None, i.price_fen_per_ton)
     };
 
     match i.kind.as_str() {
@@ -469,8 +530,8 @@ fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<Validated, 
         }
     }
 
-    // 落库净重与货款。按件档的净重由服务端现算，**不信任前端折好的数**——
-    // 前端算错或传了别的值，库存账就扣在别人的数上。
+    // 落库净重与货款。按件/按袋档的净重由服务端现算，**不信任前端折好的数**——
+    // 前端算错或传了别的值，库存账就扣在别人的数上。选了袋型则单袋重量也以字典为准。
     let (net_weight_01kg, goods_amount_fen) = if sale_mode == "piece" {
         let n = piece_count.unwrap();
         let pw = piece_weight_01kg.unwrap();
@@ -479,7 +540,11 @@ fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<Validated, 
             return Err("出库净重必须大于 0；这一车什么都没出就直接作废本单".into());
         }
         let g = if i.kind == "sale" {
-            Some(mul_i64(n, price_fen_per_piece.unwrap(), "货款")?)
+            Some(match (price_fen_per_piece, price_fen_per_ton) {
+                (Some(pp), None) => mul_i64(n, pp, "货款")?,
+                (None, Some(pt)) => amount_fen(w, pt),
+                _ => unreachable!("按件/按袋档在上面已保证价格二选一"),
+            })
         } else {
             None
         };
@@ -490,7 +555,7 @@ fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<Validated, 
                 return Err("出库净重必须大于 0；这一车什么都没出就直接作废本单".into());
             }
         }
-        let g = match (i.net_weight_01kg, i.price_fen_per_ton) {
+        let g = match (i.net_weight_01kg, price_fen_per_ton) {
             (Some(w), Some(pp)) if i.kind == "sale" => Some(amount_fen(w, pp)),
             _ => None,
         };
@@ -502,12 +567,14 @@ fn validate_save(conn: &Connection, i: &OutboundSaveInput) -> Result<Validated, 
         slot_id: dest.slot_id,
         grade,
         net_weight_01kg,
-        price_fen_per_ton: i.price_fen_per_ton,
+        price_fen_per_ton,
         goods_amount_fen,
         sale_mode,
         piece_count,
         price_fen_per_piece,
         piece_weight_01kg,
+        bag_type_id,
+        bag_type_name,
     })
 }
 
@@ -536,10 +603,11 @@ pub fn save(conn: &Connection, actor: &AuthProfile, input: OutboundSaveInput) ->
                         party_id, counterparty_label, variety_id, grade, warehouse_id, slot_id,
                         vehicle_no, driver_name, net_weight_01kg, weight_source, price_fen_per_ton, goods_amount_fen,
                         sale_mode, piece_count, price_fen_per_piece, piece_weight_01kg,
+                        bag_type_id, bag_type_name,
                         payment_status, remark, created_at, created_by)
                  VALUES (?1, (SELECT id FROM station WHERE is_active = 1 ORDER BY id LIMIT 1),
                         ?2, ?3, 'draft', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'manual', ?13, ?14,
-                        ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                        ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                 params![
                     order_no, business_date, input.kind,
                     input.party_id, clean(&input.counterparty_label), input.variety_id, v.grade,
@@ -547,6 +615,7 @@ pub fn save(conn: &Connection, actor: &AuthProfile, input: OutboundSaveInput) ->
                     v.net_weight_01kg,
                     v.price_fen_per_ton, v.goods_amount_fen,
                     v.sale_mode, v.piece_count, v.price_fen_per_piece, v.piece_weight_01kg,
+                    v.bag_type_id, v.bag_type_name,
                     // 草稿期一律 not_required：销售出库「成为一笔应收」这个动作发生在
                     // 完成出库那一刻（见 [`complete`]）。提前落 unpaid，会让一张还没出仓的
                     // 草稿凭空出现在挂账口径里。
@@ -593,7 +662,8 @@ pub fn save(conn: &Connection, actor: &AuthProfile, input: OutboundSaveInput) ->
                         slot_id = ?9, vehicle_no = ?10, driver_name = ?11, net_weight_01kg = ?12,
                         price_fen_per_ton = ?13, goods_amount_fen = ?14,
                         sale_mode = ?15, piece_count = ?16, price_fen_per_piece = ?17, piece_weight_01kg = ?18,
-                        remark = ?19, updated_at = ?20, updated_by = ?21
+                        bag_type_id = ?19, bag_type_name = ?20,
+                        remark = ?21, updated_at = ?22, updated_by = ?23
                   WHERE order_no = ?1",
                 params![
                     order_no, business_date, input.kind, input.party_id,
@@ -601,6 +671,7 @@ pub fn save(conn: &Connection, actor: &AuthProfile, input: OutboundSaveInput) ->
                     clean(&input.vehicle_no), clean(&input.driver_name), v.net_weight_01kg,
                     v.price_fen_per_ton, v.goods_amount_fen,
                     v.sale_mode, v.piece_count, v.price_fen_per_piece, v.piece_weight_01kg,
+                    v.bag_type_id, v.bag_type_name,
                     clean(&input.remark), now, actor.id,
                 ],
             )
@@ -664,7 +735,11 @@ pub fn complete(conn: &Connection, actor: &AuthProfile, input: OutboundCompleteI
         // 两种计价模式各查各的那一格（0066）：校验口径与 [`validate_save`] 一致，
         // 这里是过账前的最后一道闸——草稿改过的话货款必须还能算出来。
         let goods_ok = match cur.sale_mode.as_str() {
-            "piece" => cur.piece_count.unwrap_or(0) > 0 && cur.price_fen_per_piece.unwrap_or(0) > 0,
+            // 按件/按袋：可 按件[袋]价 或 按公斤价，二选一（与 validate_save 同口径）
+            "piece" => {
+                cur.piece_count.unwrap_or(0) > 0
+                    && (cur.price_fen_per_piece.unwrap_or(0) > 0 || cur.price_fen_per_ton.unwrap_or(0) > 0)
+            }
             _ => cur.price_fen_per_ton.unwrap_or(0) > 0,
         };
         if !goods_ok {
@@ -676,7 +751,13 @@ pub fn complete(conn: &Connection, actor: &AuthProfile, input: OutboundCompleteI
     // 净重两档同格（按件档在制单时已折算落库），所以库存扣减、人工费用这些下游一行不改。
     let goods = if cur.kind == "sale" {
         Some(match cur.sale_mode.as_str() {
-            "piece" => mul_i64(cur.piece_count.unwrap_or(0), cur.price_fen_per_piece.unwrap_or(0), "货款")?,
+            "piece" => {
+                if let Some(pp) = cur.price_fen_per_piece.filter(|p| *p > 0) {
+                    mul_i64(cur.piece_count.unwrap_or(0), pp, "货款")?
+                } else {
+                    amount_fen(weight, cur.price_fen_per_ton.unwrap_or(0))
+                }
+            }
             _ => amount_fen(weight, cur.price_fen_per_ton.unwrap_or(0)),
         })
     } else {
@@ -736,8 +817,21 @@ pub fn complete(conn: &Connection, actor: &AuthProfile, input: OutboundCompleteI
         cur.variety_name.as_deref().unwrap_or("未定品种"),
         weight as f64 / 10000.0
     );
-    if cur.kind == "sale" && cur.sale_mode == "piece" {
-        detail.push_str(&format!("（按件 {} 件 × 每件 {:.1}kg）", cur.piece_count.unwrap_or(0), cur.piece_weight_01kg.unwrap_or(0) as f64 / 10.0));
+    if cur.sale_mode == "piece" {
+        if let Some(bag) = &cur.bag_type_name {
+            detail.push_str(&format!(
+                "（按袋 {} {} 袋 × 每袋 {:.1}kg）",
+                bag,
+                cur.piece_count.unwrap_or(0),
+                cur.piece_weight_01kg.unwrap_or(0) as f64 / 10.0
+            ));
+        } else {
+            detail.push_str(&format!(
+                "（按件 {} 件 × 每件 {:.1}kg）",
+                cur.piece_count.unwrap_or(0),
+                cur.piece_weight_01kg.unwrap_or(0) as f64 / 10.0
+            ));
+        }
     }
     if let Some(g) = goods {
         detail.push_str(&format!("，货款 {:.2} 元", g as f64 / 100.0));
@@ -843,12 +937,22 @@ pub fn delete(conn: &Connection, actor: &AuthProfile, input: OutboundCloseInput)
     );
     if let Some(w) = cur.net_weight_01kg {
         if cur.sale_mode == "piece" {
-            snapshot.push_str(&format!(
-                "；按件 {} 件 × 每件 {:.1}kg，折净重 {:.1} kg",
-                cur.piece_count.unwrap_or(0),
-                cur.piece_weight_01kg.unwrap_or(0) as f64 / 10.0,
-                w as f64 / 10.0
-            ));
+            if let Some(bag) = &cur.bag_type_name {
+                snapshot.push_str(&format!(
+                    "；按袋 {} {} 袋 × 每袋 {:.1}kg，折净重 {:.1} kg",
+                    bag,
+                    cur.piece_count.unwrap_or(0),
+                    cur.piece_weight_01kg.unwrap_or(0) as f64 / 10.0,
+                    w as f64 / 10.0
+                ));
+            } else {
+                snapshot.push_str(&format!(
+                    "；按件 {} 件 × 每件 {:.1}kg，折净重 {:.1} kg",
+                    cur.piece_count.unwrap_or(0),
+                    cur.piece_weight_01kg.unwrap_or(0) as f64 / 10.0,
+                    w as f64 / 10.0
+                ));
+            }
         } else {
             snapshot.push_str(&format!("；手填净重 {:.1} kg", w as f64 / 10.0));
         }
@@ -1048,7 +1152,7 @@ pub fn capture(conn: &Connection, actor: &AuthProfile, input: OutboundCaptureInp
     // 称重只会把两套口径洗成一套——毛皮减出来的净重盖掉折算值，货款与库存就对不上了。
     // 要改数请回表单改件数或每件重量，服务端会按件整体复算。
     if cur.sale_mode == "piece" {
-        return Err("按件出库不走地磅：净重由 件数 × 每件折算重量 得出，要改请回表单改件数或每件重量".into());
+        return Err("按件/按袋出库不走地磅：净重由 件数（袋数） × 每件（每袋）折算重量 得出，要改请回表单改件数或每件重量".into());
     }
     let (gross, tare, net) = adopted_after(&cur, &input.weigh_type, input.weight_01kg)?;
 

@@ -61,7 +61,7 @@ import type {
 import type { ProcessingOutputRole, StockLossCalcMode, StockLossType } from "@/lib/constants";
 import { amountFen } from "@/lib/calc";
 import type { Tone } from "@/lib/constants";
-import { parties, users, varieties, warehouses, TODAY, int, pick, gradesForVariety, DEMO_ALIGN } from "./masters";
+import { bagTypes, parties, users, varieties, warehouses, TODAY, int, pick, gradesForVariety, DEMO_ALIGN } from "./masters";
 import { applyAlign } from "@/lib/scale-align";
 import { orders, printLogs, captureCameras, auditLogs } from "./orders";
 import { dateKey, isoOf, pad } from "./rng";
@@ -1417,7 +1417,10 @@ function validate(i: OutboundSaveInput): {
   sale_mode: "weight" | "piece";
   piece_count: number | null;
   price_fen_per_piece: number | null;
+  price_fen_per_ton: number | null;
   piece_weight_01kg: number | null;
+  bag_type_id: number | null;
+  bag_type_name: string | null;
 } {
   if (!["sale", "record"].includes(i.kind)) {
     throw new Error(`单据类型「${i.kind}」不在值域内（sale 销售单 / record 登记出库单）`);
@@ -1448,62 +1451,96 @@ function validate(i: OutboundSaveInput): {
     if (p.status !== "active") {
       throw new Error(`客户「${p.name}」档案已停用，不能开新销售单；确需出货请先启用该档案`);
     }
-  } else {
-    if (i.price_fen_per_ton != null) {
-      throw new Error("登记出库不计价，单价请留空；如需计价，请将单据类型改为销售单");
-    }
   }
-  // 计价模式（0066），值域与 `outbound.rs::validate_save` 一致：weight 称重（缺省）| piece 按件。
-  // 按件档三件套必须齐，公斤单价必须空；称重档反之。缺省落 weight，与后端 clean 同口径。
+  // 计量/计价模式（0066；0067 扩展袋型与登记出库）：weight 称重（缺省）| piece 按件/按袋。
   const sale_mode: "weight" | "piece" = i.sale_mode === "piece" ? "piece" : "weight";
-  if (i.kind !== "sale") {
-    if (sale_mode === "piece") {
-      throw new Error("登记出库不计价，没有按件这一档；如需计价，请将单据类型改为销售单");
-    }
-    if (i.piece_count != null || i.price_fen_per_piece != null || i.piece_weight_01kg != null) {
-      throw new Error("登记出库不计价，件数与件价请留空；如需计价，请将单据类型改为销售单");
-    }
+  const piece_filled =
+    i.piece_count != null || i.price_fen_per_piece != null || i.piece_weight_01kg != null || i.bag_type_id != null;
+  if (sale_mode === "weight" && piece_filled) {
+    throw new Error("称重计量不按件/按袋，件数（袋数）、袋型与件价请留空；要按件/按袋请在「计量方式」里选按件/按袋");
+  }
+  // 袋型：选了就按字典的固定单袋重量折算，前端传的 piece_weight_01kg 不作数
+  const bag = i.bag_type_id != null ? bagTypes.find((b) => b.id === i.bag_type_id) : null;
+  if (i.bag_type_id != null && !bag) {
+    throw new Error("所选袋型不存在，请到「基础档案 › 袋型」新增或改选");
   }
   let piece_count: number | null = null;
   let price_fen_per_piece: number | null = null;
+  let price_fen_per_ton: number | null = null;
   let piece_weight_01kg: number | null = null;
   if (sale_mode === "piece") {
     if (i.piece_count == null || i.piece_count <= 0) {
-      throw new Error("按件销售必须填写件数；不知道出了多少件就走称重档");
-    }
-    if (i.price_fen_per_piece == null || i.price_fen_per_piece <= 0) {
-      throw new Error("按件销售必须填写件价（元/件）；不收钱的出库请将单据类型改为登记出库单");
-    }
-    if (i.piece_weight_01kg == null || i.piece_weight_01kg <= 0) {
-      throw new Error("按件销售必须填写每件折算重量：库存账按 0.1kg 扣，没有折算重量就对不上账");
-    }
-    if (i.price_fen_per_ton != null) {
-      throw new Error("按件销售不走公斤单价，请清空「单价 元/kg」那一格");
+      throw new Error("按件/按袋出库必须填写件数（袋数）；拿不准多少件就走称重档过磅");
     }
     piece_count = i.piece_count;
-    price_fen_per_piece = i.price_fen_per_piece;
-    piece_weight_01kg = i.piece_weight_01kg;
-  } else if (i.piece_count != null || i.price_fen_per_piece != null || i.piece_weight_01kg != null) {
-    throw new Error("称重计价不按件，件数与件价请留空；要按件卖请在「计价方式」里选按件");
+    piece_weight_01kg = bag ? bag.weight_01kg : (i.piece_weight_01kg ?? null);
+    if (piece_weight_01kg == null) {
+      throw new Error("按件/按袋出库必须填写每件（每袋）折算重量：库存账按 0.1kg 扣，没有折算重量就对不上账");
+    }
+    if (piece_weight_01kg <= 0) {
+      throw new Error("每件（每袋）折算重量必须大于 0；照包装标注或抽样称量的数填");
+    }
+    if (i.kind === "sale") {
+      const hasP = i.price_fen_per_piece != null;
+      const hasT = i.price_fen_per_ton != null;
+      if (hasP && hasT) {
+        throw new Error("按件/按袋销售只能选一种计价方式：按件（元/件、元/袋）或按公斤，请清空另一格");
+      }
+      if (!hasP && !hasT) {
+        throw new Error("按件/按袋销售必须填写单价（按件/袋 或 按公斤），否则货款算不出来");
+      }
+      if (hasP) {
+        if (i.price_fen_per_piece! <= 0) {
+          throw new Error("件价（元/件、元/袋）必须大于 0；不收钱的出库请将单据类型改为登记出库单");
+        }
+        price_fen_per_piece = i.price_fen_per_piece!;
+      } else {
+        if (i.price_fen_per_ton! <= 0) {
+          throw new Error("单价必须大于 0；不收钱的出库请将单据类型改为登记出库单并清空单价");
+        }
+        price_fen_per_ton = i.price_fen_per_ton!;
+      }
+    } else if (i.price_fen_per_piece != null || i.price_fen_per_ton != null) {
+      throw new Error("登记出库不计价，单价请留空；如需计价，请将单据类型改为销售单");
+    }
+  } else {
+    if (i.kind !== "sale" && i.price_fen_per_ton != null) {
+      throw new Error("登记出库不计价，单价请留空；如需计价，请将单据类型改为销售单");
+    }
+    price_fen_per_ton = i.price_fen_per_ton ?? null;
   }
-  // 按件档净重不收手填：由 件数 × 每件折算重量 折算（后端同一段复算），库存账不分叉
+  // 按件/按袋档净重不收手填：由 件数（袋数） × 每件（每袋）折算重量 折算（后端同一段复算），库存账不分叉
   const net_weight_01kg =
     sale_mode === "piece" ? (piece_count as number) * (piece_weight_01kg as number) : (i.net_weight_01kg ?? null);
   if (net_weight_01kg != null && net_weight_01kg <= 0) {
     throw new Error("出库净重必须大于 0；这一车什么都没出就直接作废本单");
   }
-  if (i.price_fen_per_ton != null && i.price_fen_per_ton <= 0) {
+  if (price_fen_per_ton != null && price_fen_per_ton <= 0) {
     throw new Error("单价必须大于 0；不收钱的出库请将单据类型改为登记出库单并清空单价");
   }
   const goods =
     i.kind === "sale"
       ? sale_mode === "piece"
-        ? (piece_count as number) * (price_fen_per_piece as number)
-        : net_weight_01kg != null && i.price_fen_per_ton != null
-          ? amountFen(net_weight_01kg, i.price_fen_per_ton)
+        ? price_fen_per_piece != null
+          ? (piece_count as number) * price_fen_per_piece
+          : amountFen(net_weight_01kg as number, price_fen_per_ton as number)
+        : net_weight_01kg != null && price_fen_per_ton != null
+          ? amountFen(net_weight_01kg, price_fen_per_ton)
           : null
       : null;
-  return { slot_id: slotId, grade, goods, net_weight_01kg, sale_mode, piece_count, price_fen_per_piece, piece_weight_01kg };
+  return {
+    slot_id: slotId,
+    grade,
+    goods,
+    net_weight_01kg,
+    sale_mode,
+    piece_count,
+    price_fen_per_piece,
+    price_fen_per_ton,
+    piece_weight_01kg,
+    bag_type_id: bag?.id ?? null,
+    bag_type_name: bag?.name ?? null,
+  };
 }
 
 /** 库存侧警示：账面不够也放行，只把算给你看的那句话留下。 */
@@ -1514,7 +1551,19 @@ function warningOf(warehouseId: number, varietyId: number | null, weight: number
 }
 
 export function saveOutbound(i: OutboundSaveInput): OutboundOrder {
-  const { slot_id, grade, goods, net_weight_01kg, sale_mode, piece_count, price_fen_per_piece, piece_weight_01kg } = validate(i);
+  const {
+    slot_id,
+    grade,
+    goods,
+    net_weight_01kg,
+    sale_mode,
+    piece_count,
+    price_fen_per_piece,
+    price_fen_per_ton,
+    piece_weight_01kg,
+    bag_type_id,
+    bag_type_name,
+  } = validate(i);
   const businessDate = i.business_date?.trim() || dateKey(TODAY);
   if (businessDate > dateKey(TODAY)) throw new Error(`业务日期 ${businessDate} 晚于今天，不能往未来记账`);
   const now = isoOf(new Date());
@@ -1544,11 +1593,13 @@ export function saveOutbound(i: OutboundSaveInput): OutboundOrder {
       piece_count,
       price_fen_per_piece,
       piece_weight_01kg,
+      bag_type_id,
+      bag_type_name,
       weight_source: "manual",
       // 新建一律没上过磅：这两个字段只有称重捕获那条路会写（见 `captureOutbound`）
       gross_weight_01kg: null,
       tare_weight_01kg: null,
-      price_fen_per_ton: i.price_fen_per_ton ?? null,
+      price_fen_per_ton,
       goods_amount_fen: goods,
       // 草稿期一律 not_required：成为一笔应收发生在完成出库那一刻
       payment_status: "not_required",
@@ -1591,7 +1642,9 @@ export function saveOutbound(i: OutboundSaveInput): OutboundOrder {
     piece_count,
     price_fen_per_piece,
     piece_weight_01kg,
-    price_fen_per_ton: i.price_fen_per_ton ?? null,
+    bag_type_id,
+    bag_type_name,
+    price_fen_per_ton,
     goods_amount_fen: goods,
     remark: i.remark?.trim() || null,
     updated_at: now,
@@ -1624,18 +1677,20 @@ export function completeOutbound(i: OutboundCompleteInput): OutboundOrder {
   if (cur.variety_id == null) throw new Error("本单还没有品种，无法按 仓房 × 品种 扣库存");
   if (cur.kind === "sale") {
     if (cur.party_id == null) throw new Error("销售单必须选择客户，请先修改本单");
-    // 两种计价模式各查各的那一格（0066），与 `outbound.rs::complete` 同判据
+    // 按件/按袋可 按件[袋]价 或 按公斤价（二选一），与 `outbound.rs::complete` 同判据
     const goodsOk =
       cur.sale_mode === "piece"
-        ? (cur.piece_count ?? 0) > 0 && (cur.price_fen_per_piece ?? 0) > 0
+        ? (cur.piece_count ?? 0) > 0 && ((cur.price_fen_per_piece ?? 0) > 0 || (cur.price_fen_per_ton ?? 0) > 0)
         : (cur.price_fen_per_ton ?? 0) > 0;
     if (!goodsOk) throw new Error("销售单必须有单价，否则货款算不出来，请先修改本单");
   }
-  // 按件单货款 = 件数 × 件价；称重单维持 净重 × 元/吨 那条老算法
+  // 按件/按袋单：按件[袋]价则 件数 × 件价，按公斤价则 折算净重 × 元/吨；称重单维持老算法
   const goods =
     cur.kind === "sale"
       ? cur.sale_mode === "piece"
-        ? (cur.piece_count as number) * (cur.price_fen_per_piece as number)
+        ? cur.price_fen_per_piece != null
+          ? (cur.piece_count as number) * cur.price_fen_per_piece
+          : amountFen(weight, cur.price_fen_per_ton ?? 0)
         : amountFen(weight, cur.price_fen_per_ton ?? 0)
       : null;
   const now = isoOf(new Date());
@@ -1720,7 +1775,9 @@ export function deleteOutbound(i: OutboundCloseInput): string | null {
     `原因：${i.reason.trim() || "未填"}` +
     (cur.net_weight_01kg != null
       ? cur.sale_mode === "piece"
-        ? `；按件 ${cur.piece_count ?? 0} 件 × 每件 ${((cur.piece_weight_01kg ?? 0) / 10).toFixed(1)} kg，折净重 ${(cur.net_weight_01kg / 10).toFixed(1)} kg`
+        ? cur.bag_type_name
+          ? `；按袋 ${cur.bag_type_name} ${cur.piece_count ?? 0} 袋 × 每袋 ${((cur.piece_weight_01kg ?? 0) / 10).toFixed(1)} kg，折净重 ${(cur.net_weight_01kg / 10).toFixed(1)} kg`
+          : `；按件 ${cur.piece_count ?? 0} 件 × 每件 ${((cur.piece_weight_01kg ?? 0) / 10).toFixed(1)} kg，折净重 ${(cur.net_weight_01kg / 10).toFixed(1)} kg`
         : `；手填净重 ${(cur.net_weight_01kg / 10).toFixed(1)} kg`
       : "") +
     (cur.remark?.trim() ? `；备注：${cur.remark.trim()}` : "");
@@ -1839,9 +1896,9 @@ export function captureOutbound(i: OutboundCaptureInput): OutboundOrder {
   if (cur.status !== "draft") {
     throw new Error(`本单已「${STATUS_LABEL[cur.status]}」，不能再称重；过账后的重量要改只能走红冲后另开一张`);
   }
-  // 按件单不走地磅（0066），与 `outbound.rs::capture` 同一句拒绝
+  // 按件/按袋单不走地磅（0066/0067），与 `outbound.rs::capture` 同一句拒绝
   if (cur.sale_mode === "piece") {
-    throw new Error("按件出库不走地磅：净重由 件数 × 每件折算重量 得出，要改请回表单改件数或每件重量");
+    throw new Error("按件/按袋出库不走地磅：净重由 件数（袋数） × 每件（每袋）折算重量 得出，要改请回表单改件数或每件重量");
   }
   const gross = i.weigh_type === "gross" ? i.weight_01kg : cur.gross_weight_01kg;
   const tare = i.weigh_type === "tare" ? i.weight_01kg : cur.tare_weight_01kg;
@@ -2014,6 +2071,8 @@ function seedDocs() {
       piece_count: null,
       price_fen_per_piece: null,
       piece_weight_01kg: null,
+      bag_type_id: null,
+      bag_type_name: null,
       weight_source: p.weighed ? "scale" : "manual",
       gross_weight_01kg: gross,
       tare_weight_01kg: tare,

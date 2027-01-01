@@ -157,6 +157,7 @@ fn sale_input(warehouse: i64, variety: i64, party: i64, weight: i64, price: i64)
         piece_count: None,
         price_fen_per_piece: None,
         piece_weight_01kg: None,
+        bag_type_id: None,
         remark: None,
         fees: None,
         operator_id: None,
@@ -182,6 +183,7 @@ fn record_input(warehouse: i64, variety: i64) -> OutboundSaveInput {
         piece_count: None,
         price_fen_per_piece: None,
         piece_weight_01kg: None,
+        bag_type_id: None,
         remark: None,
         fees: None,
         operator_id: None,
@@ -1127,6 +1129,7 @@ fn piece_input(warehouse: i64, variety: i64, party: i64, count: i64, piece_weigh
         piece_count: Some(count),
         price_fen_per_piece: Some(price),
         piece_weight_01kg: Some(piece_weight),
+        bag_type_id: None,
         remark: None,
         fees: None,
         operator_id: None,
@@ -1174,7 +1177,7 @@ fn piece_sale_rejects_scale_capture() {
     assert_eq!(outbound::detail(&conn, &doc.order_no).unwrap().unwrap().order.net_weight_01kg, Some(5000));
 }
 
-/// 口径闸门：三件套不齐 / 公斤价没清 / 登记出库想按件 / 称重档夹带件价，各自被拒。
+/// 口径闸门：数量/重量/价格不齐或互斥、称重档夹带件/袋字段，各自被拒。
 #[test]
 fn piece_mode_validation_guards() {
     let conn = db();
@@ -1182,34 +1185,40 @@ fn piece_mode_validation_guards() {
     let party = seed_party(&conn, "果商壬");
     let xm = variety(&conn, "XM");
 
-    // 缺件价
+    // 既没件价也没公斤价：销售单货款算不出来
     let mut bad = piece_input(wh, xm, party, 5, 100, 3000);
     bad.price_fen_per_piece = None;
     let e = outbound::save(&conn, &actor(), bad).unwrap_err();
-    assert!(e.contains("件价"), "实际：{e}");
+    assert!(e.contains("必须填写单价"), "实际：{e}");
+
+    // 两种价同时填：只能二选一
+    let mut bad = piece_input(wh, xm, party, 5, 100, 3000);
+    bad.price_fen_per_ton = Some(260000);
+    let e = outbound::save(&conn, &actor(), bad).unwrap_err();
+    assert!(e.contains("只能选一种计价方式"), "实际：{e}");
 
     // 缺每件折算重量：库存账按 0.1kg 扣，没有折算重量就对不上账
     let mut bad = piece_input(wh, xm, party, 5, 100, 3000);
     bad.piece_weight_01kg = None;
     let e = outbound::save(&conn, &actor(), bad).unwrap_err();
-    assert!(e.contains("每件折算重量"), "实际：{e}");
+    assert!(e.contains("每件（每袋）折算重量"), "实际：{e}");
 
-    // 公斤单价没清空
-    let mut bad = piece_input(wh, xm, party, 5, 100, 3000);
-    bad.price_fen_per_ton = Some(260000);
-    let e = outbound::save(&conn, &actor(), bad).unwrap_err();
-    assert!(e.contains("公斤单价"), "实际：{e}");
-
-    // 登记出库想按件：登记出库不计价，没有按件这一档
+    // 登记出库带价格：不计价，拒绝而不是悄悄丢掉
     let mut bad = piece_input(wh, xm, party, 5, 100, 3000);
     bad.kind = "record".into();
     bad.party_id = None;
     let e = outbound::save(&conn, &actor(), bad).unwrap_err();
-    assert!(e.contains("没有按件这一档"), "实际：{e}");
+    assert!(e.contains("登记出库不计价"), "实际：{e}");
 
-    // 称重档夹带件价：要按件卖请明说，别让两套价格同单并存
+    // 称重档夹带件价：要按件/按袋请明说，别让两套口径同单并存
     let mut bad = sale_input(wh, xm, party, 1000, 250000);
     bad.piece_count = Some(5);
+    let e = outbound::save(&conn, &actor(), bad).unwrap_err();
+    assert!(e.contains("按件"), "实际：{e}");
+
+    // 称重档夹带袋型同样被拒
+    let mut bad = sale_input(wh, xm, party, 1000, 250000);
+    bad.bag_type_id = Some(bag_id(&conn, "吨袋"));
     let e = outbound::save(&conn, &actor(), bad).unwrap_err();
     assert!(e.contains("按件"), "实际：{e}");
 
@@ -1217,4 +1226,129 @@ fn piece_mode_validation_guards() {
     let legacy = outbound::save(&conn, &actor(), sale_input(wh, xm, party, 2000, 250000)).unwrap();
     assert_eq!(legacy.sale_mode, "weight");
     assert_eq!(legacy.piece_count, None);
+    assert_eq!(legacy.bag_type_id, None);
+}
+
+// ======================================== 按袋计量（0067）：行为契约
+
+fn bag_id(conn: &Connection, name: &str) -> i64 {
+    conn.query_row("SELECT id FROM bag_type WHERE name = ?1", params![name], |r| r.get(0))
+        .unwrap()
+}
+
+/// 按袋销售（按袋计价）：选袋型 + 袋数，单袋重量以袋型字典为准（前端传错也不采纳），
+/// 净重 = 袋数 × 单袋重量，货款 = 袋数 × 袋价，完成后库存按折算净重扣。
+#[test]
+fn bag_sale_uses_fixed_bag_weight_and_deducts_stock() {
+    let conn = db();
+    let wh = seed_warehouse(&conn, "CW-BAG-A");
+    let party = seed_party(&conn, "袋装客户甲");
+    let xm = variety(&conn, "XM");
+    let small = bag_id(&conn, "25kg小袋");
+
+    let mut input = piece_input(wh, xm, party, 40, 999, 12500);
+    input.bag_type_id = Some(small);
+    // 前端即便把单袋重量写错，服务端也按袋型固定重量（25kg=250）折算
+    let doc = outbound::save(&conn, &actor(), input).unwrap();
+    assert_eq!(doc.sale_mode, "piece");
+    assert_eq!(doc.bag_type_id, Some(small));
+    assert_eq!(doc.bag_type_name.as_deref(), Some("25kg小袋"));
+    assert_eq!(doc.piece_count, Some(40));
+    assert_eq!(doc.piece_weight_01kg, Some(250), "单袋重量取袋型固定重量，不信前端");
+    assert_eq!(doc.net_weight_01kg, Some(10000), "40 袋 × 25kg = 1000kg");
+    assert_eq!(doc.goods_amount_fen, Some(500000), "40 袋 × 125 元/袋");
+
+    let done = outbound::complete(&conn, &actor(), complete_input(&doc.order_no)).unwrap();
+    assert_eq!(done.goods_amount_fen, Some(500000));
+    let moved: i64 = conn
+        .query_row(
+            "SELECT weight_01kg FROM stock_movement WHERE kind = 'out' AND outbound_id = ?1 AND reversal_of_id IS NULL",
+            params![done.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(moved, 10000, "库存按折算净重扣账");
+}
+
+/// 按袋销售（按公斤计价）：袋型只定净重，货款 = 折算净重 × 元/吨（与称重档同一算法）。
+#[test]
+fn bag_sale_can_price_by_kg() {
+    let conn = db();
+    let wh = seed_warehouse(&conn, "CW-BAG-B");
+    let party = seed_party(&conn, "袋装客户乙");
+    let xm = variety(&conn, "XM");
+    let ton_bag = bag_id(&conn, "吨袋");
+
+    let mut input = piece_input(wh, xm, party, 4, 10000, 1);
+    input.bag_type_id = Some(ton_bag);
+    input.price_fen_per_piece = None;
+    input.price_fen_per_ton = Some(260000); // 2600 元/吨 = 2.6 元/kg
+    let doc = outbound::save(&conn, &actor(), input).unwrap();
+    assert_eq!(doc.bag_type_name.as_deref(), Some("吨袋"));
+    assert_eq!(doc.net_weight_01kg, Some(40000), "4 吨袋 × 1000kg = 4000kg");
+    assert_eq!(doc.price_fen_per_piece, None, "按公斤计价时件价为空");
+    assert_eq!(doc.price_fen_per_ton, Some(260000));
+    assert_eq!(doc.goods_amount_fen, Some(1040000), "4 吨 × 2600 元/吨 = 10400 元");
+
+    let done = outbound::complete(&conn, &actor(), complete_input(&doc.order_no)).unwrap();
+    assert_eq!(done.goods_amount_fen, Some(1040000));
+}
+
+/// 登记出库也能按袋计量（不计价）：领用 10 袋 25kg 小袋，净重 250kg，完成后库存扣 2500。
+#[test]
+fn bag_record_outbound_and_validation_guards() {
+    let conn = db();
+    let wh = seed_warehouse(&conn, "CW-BAG-C");
+    let xm = variety(&conn, "XM");
+    let small = bag_id(&conn, "25kg小袋");
+
+    let mut rec = record_input(wh, xm);
+    rec.net_weight_01kg = None;
+    rec.sale_mode = Some("piece".into());
+    rec.piece_count = Some(10);
+    rec.piece_weight_01kg = None; // 选了袋型就不必也传重量
+    rec.bag_type_id = Some(small);
+    rec.price_fen_per_piece = None;
+    let doc = outbound::save(&conn, &actor(), rec).unwrap();
+    assert_eq!(doc.kind, "record");
+    assert_eq!(doc.net_weight_01kg, Some(2500));
+    assert_eq!(doc.goods_amount_fen, None);
+
+    let done = outbound::complete(&conn, &actor(), complete_input(&doc.order_no)).unwrap();
+    let moved: i64 = conn
+        .query_row(
+            "SELECT weight_01kg FROM stock_movement WHERE kind = 'out' AND outbound_id = ?1 AND reversal_of_id IS NULL",
+            params![done.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(moved, 2500);
+
+    // 不存在的袋型明确报错
+    let mut bad = piece_input(wh, xm, 0, 1, 250, 100);
+    bad.bag_type_id = Some(999_999);
+    let e = outbound::save(&conn, &actor(), bad).unwrap_err();
+    assert!(e.contains("袋型"), "实际：{e}");
+
+    // 袋型被引用后不允许删除（要求改停用），改名不影响已保存单据的袋型名快照
+    let master_actor = actor();
+    let e = banghe_lib::masters::delete_bag_type(&conn, &master_actor, small).unwrap_err();
+    assert!(e.contains("不能删除") && e.contains("停用"), "实际：{e}");
+    let row = banghe_lib::masters::save_bag_type(
+        &conn,
+        &master_actor,
+        banghe_lib::masters::BagTypeInput {
+            id: Some(small),
+            name: "25kg小袋（新）".into(),
+            weight_01kg: 250,
+            remark: None,
+            sort_order: 2,
+            is_active: 1,
+            operator_id: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(row.name, "25kg小袋（新）");
+    let reread = outbound::detail(&conn, &doc.order_no).unwrap().unwrap().order;
+    assert_eq!(reread.bag_type_name.as_deref(), Some("25kg小袋"), "历史单保留保存当时的袋型名快照");
 }

@@ -307,6 +307,8 @@ const SAMPLE_OUTBOUND: OutboundDetail = {
   piece_count: null,
   price_fen_per_piece: null,
   piece_weight_01kg: null,
+  bag_type_id: null,
+  bag_type_name: null,
   weight_source: "scale",
   gross_weight_01kg: 250000,
   tare_weight_01kg: 66000,
