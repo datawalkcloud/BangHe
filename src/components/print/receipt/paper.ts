@@ -35,6 +35,13 @@ export const PAPER_SPEC: Record<PaperKind, PaperSpec> = {
     cssSize: "A4",
     note: "A4 · 210 × 297 mm 单页激光",
   },
+  A5: {
+    widthMm: 148,
+    heightMm: 210,
+    marginMm: { top: 10, right: 10, bottom: 10, left: 10 },
+    cssSize: "A5",
+    note: "A5 · 148 × 210 mm 单页激光/喷墨",
+  },
   dot241: {
     // 241 针式连续纸：宽 241mm 固定，一联单据按 140mm 计（换联单可改此高度）
     widthMm: 241,
@@ -208,5 +215,5 @@ export const LAYOUT: Record<ReceiptLayout, string> = {
 /** 卷纸：高度随内容走，打印时按实测内容高度给 @page 一个精确高度 */
 export const isRollPaper = (kind: PaperKind) => PAPER_SPEC[kind].heightMm == null;
 
-/** 纸型决定的默认版式：热敏 → 小票；A4 / 针式 → 单据 */
+/** 纸型决定的默认版式：热敏 → 小票；A4 / A5 / 针式 → 单据 */
 export const defaultLayout = (kind: PaperKind): ReceiptLayout => (isRollPaper(kind) ? "receipt" : "sheet");

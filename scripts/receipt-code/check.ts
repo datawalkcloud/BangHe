@@ -92,7 +92,7 @@ ok("C2 档位表单调递增", [1, 2, 3, 4, 5].every((s, i) => i === 0 || CODE_S
 ok("C3 脏档位回落到「中」，绝不放大", scaleOf(undefined) === 2 && scaleOf(0) === 2 && scaleOf(99) === 2 && scaleOf(5) === 5);
 const modules = runs.reduce((a, b) => a + b, 0) + CODE128_QUIET_MODULES * 2;
 ok("C4 热敏纸的可打宽度取的是机内栅格", printableMm("thermal58") === 48 && printableMm("thermal80") === 64, printableMm("thermal58"));
-for (const paper of ["thermal58", "thermal80", "A4", "dot241"] as const) {
+for (const paper of ["thermal58", "thermal80", "A4", "A5", "dot241"] as const) {
   const max = printableDots(paper);
   for (const scale of [1, 2, 3, 4, 5] as const) {
     const want = CODE_SCALE_DOTS[scale];
@@ -105,7 +105,7 @@ const barA4 = measureCode128(TICKET, "A4", 2);
 ok("C6 58 纸上是压过的、A4 用出厂档放得下", !!bar58?.shrunk && barA4?.shrunk === false, { s58: bar58?.dots, sA4: barA4?.dots });
 ok("C7 条高固定 12mm", BARCODE_HEIGHT_DOTS * DOT_MM === 12);
 ok("C8 没压的时候点数就等于所选档位", !!barA4 && barA4.dots === CODE_SCALE_DOTS[2]);
-ok("C9 压过之后一定放得进这张纸", (["thermal58", "thermal80", "A4", "dot241"] as const).every((p) => {
+ok("C9 压过之后一定放得进这张纸", (["thermal58", "thermal80", "A4", "A5", "dot241"] as const).every((p) => {
   for (const s of [1, 2, 3, 4, 5] as const) {
     const g = measureCode128(TICKET, p, s);
     if (!g) return false;
@@ -381,7 +381,7 @@ const hMid = (w: number) => codeOffsetDots(w, "thermal58", "thermal80") + w / 2;
 ok("H8 二维码与条码同轴（中线相差不超过 1 点）", Math.abs(hMid(hBw) - hMid(hQrDots)) <= 1, { bar: hMid(hBw), qr: hMid(hQrDots) });
 
 // 定长纸不参与：A4 / 241 走打印队列，可打区由驱动给，落点不归我们算（queue_print.rs 自己居中）
-ok("H9 定长纸的落点恒为 0", codeOffsetDots(400, "A4") === 0 && codeOffsetDots(400, "dot241") === 0);
+ok("H9 定长纸的落点恒为 0", codeOffsetDots(400, "A4") === 0 && codeOffsetDots(400, "A5") === 0 && codeOffsetDots(400, "dot241") === 0);
 
 // 端到端：真排一遍热敏行序列，把落点钉在行上（别只在算得对、发不出去）
 // 载体换成上面那张自定义条码的凭证：出厂不带码了（F 段），但落点这段几何对
@@ -439,7 +439,7 @@ ok(
 // 出厂默认如今已不带码（F 段），这条几何判据照旧要钉住——站长自己加的码、以及历史上存过
 // 那版模板的站点走的是同一段代码，所以这里拿一张 A4 票面 + 自定义条码的模板来验。
 const B58 = printableDots("thermal58"); // 58 卷可打 384 点 = 48mm
-for (const p of ["A4", "dot241"] as const) {
+for (const p of ["A4", "A5", "dot241"] as const) {
   for (const m of ["thermal58", "thermal80"] as const) {
     const budget = codeBudgetDots(p, m);
     const g = measureCode128(CUSTOM_PAYLOAD, p, 5, budget);
@@ -745,15 +745,15 @@ ok(
 // 默认磅单票面（三种纸）不内置卸货扣款/其他扣款字段：关开关的站点共用同一模板，不出现空卸货费行
 ok(
   "O7c 默认磅单票面不内置卸货扣款行",
-  (["A4", "dot241", "thermal80"] as const).every((p) => {
+  (["A4", "A5", "dot241", "thermal80"] as const).every((p) => {
     const text = JSON.stringify(defaultTemplate("weigh_order", p).sections);
     return !text.includes("unload_deduction") && !text.includes("other_deduction");
   }),
 );
-// 编辑器「载入预设」下拉的候选（不传纸型 = 全给）：收购磅单四份、出库磅单三份，其余只有出厂默认。
-// 这里只钉总数：**同一张纸上不许出现两份同形预设**由 S6 管；跨纸并列时预设名可以重复——
+// 编辑器「载入预设」下拉的候选（不传纸型 = 全给）：收购磅单五份（A4/A5/241 三张定长纸各一份系统单据 + 出厂固定表格 + 241 原料单）、出库磅单四份（A4/A5/241 三张定长纸各两份），其余只有出厂默认。
+// 这里只钉总数；**同一张纸上不许出现两份同形预设**（S6 管；跨纸并列时预设名可以重复——
 // 名字里不再带纸型（带了就会在 241 那一格挂着「出库磅单（A4）」），纸型由调用方那一格决定。
-const PRESET_COUNT: Record<string, number> = { weigh_order: 4, outbound_voucher: 3 };
+const PRESET_COUNT: Record<string, number> = { weigh_order: 5, outbound_voucher: 4 };
 ok(
   "O8 各票种预设候选数量符合登记",
   Object.values(SCENARIOS).every((s) => presetsFor(s.id).length === (PRESET_COUNT[s.id] ?? 1)),
@@ -949,8 +949,8 @@ const mixed = [
   printer("raw_escp", "dot241", { is_mock: 1 }),
 ];
 ok(
-  "R12 纸张标签页 = 登记中（启用、非 Mock）机器能装的纸型并集：80 机连带的 58 卷算，停用的 241 不算",
-  JSON.stringify(supportedPapers(mixed)) === JSON.stringify(["thermal58", "thermal80", "A4"]),
+  "R12 纸张标签页 = 登记中（启用、非 Mock）机器能装的纸型并集（80 机连带的 58 卷算，停用的 241 不算）",
+  JSON.stringify(supportedPapers(mixed)) === JSON.stringify(["thermal58", "thermal80", "A4", "A5"]),
   supportedPapers(mixed),
 );
 // 并集决定"哪些纸有页面可改"，默认那台决定"当场出纸打到哪儿、取哪一格模板"——两者不能混成一件
@@ -958,7 +958,25 @@ ok("R13 当前用纸仍只认打了默认标记那台（排在数组前面的不
   mixed: activePaper(mixed),
   换默认: activePaper([printer("preview", "A4"), printer("escpos_usbprint", "thermal80", { is_default: 1 })]),
 });
-ok("R14 一台都没登记：四种纸全给（出纸本来走浏览器预览，没有硬件能拒）", JSON.stringify(supportedPapers([])) === JSON.stringify(["thermal58", "thermal80", "A4", "dot241"]), supportedPapers([]));
+ok("R14 一台都没登记：五种纸全给（出纸本来走浏览器预览，没有硬件能拒）", JSON.stringify(supportedPapers([])) === JSON.stringify(["thermal58", "thermal80", "A4", "A5", "dot241"]), supportedPapers([]));
+// A5 单页：与 A4 同属激光/喷墨打印队列的定长纸，几何 148×210mm；A5 页上磅单/出库磅单
+// 出厂同样是固定表格，另有系统单据可载入。
+const a5Probe = printer("preview", "A5", { is_default: 1 });
+ok(
+  "R17 A5 单页：几何 148×210mm、出厂固定表格与系统单据预设齐备、activePaper/页面标签认得它",
+  PAPER_SPEC.A5.widthMm === 148 && PAPER_SPEC.A5.heightMm === 210 &&
+    activePaper([a5Probe]) === "A5" && supportedPapers([a5Probe]).includes("A5") &&
+    defaultTemplate("weigh_order", "A5").sections.some((s) => s.kind === "grid") &&
+    defaultTemplate("outbound_voucher", "A5").sections.some((s) => s.kind === "grid") &&
+    presetsFor("weigh_order", "A5").map((p) => p.name).join("|") === "收购磅单（固定表格）|收购磅单（系统单据）" &&
+    presetsFor("outbound_voucher", "A5").length === 2,
+  {
+    spec: PAPER_SPEC.A5,
+    tabs: supportedPapers([a5Probe]),
+    weigh: presetsFor("weigh_order", "A5").map((p) => p.name),
+    out: presetsFor("outbound_voucher", "A5").map((p) => p.name),
+  },
+);
 // 老记录/手改把纸型配到驱动装不下的档位：两条不变量——「当前用纸」那一格必然在标签页里
 // （顶部没有那一格、下面却按它排版 = 让人对着看不见的纸调版式），以及完全认不出的值落到驱动第一档
 // （脏配置该让票照出厂那台机打，不该每次出纸都弹框）。
@@ -999,8 +1017,8 @@ ok("S4 真改了版式就不再撞：那份已经不是任何预设（控件该�
 ok("S5 草稿还是出厂那份时撞上第 0 项", matchPreset(defaultTemplate("weigh_order", "A4"), presetsA4) === 0, presetsA4.map((p) => p.name));
 
 // 出厂那份不撞任何预设（改过了），控件该回到「载入预设…」
-ok("S6 出库磅单在 A4 / 241 上各有两份可选预设，且两份版式真的不同", (() => {
-  for (const p of ["A4", "dot241"] as const) {
+ok(  "S6 出库磅单在 A4 / A5 / 241 上各有两份可选预设，且两份版式真的不同", (() => {
+  for (const p of ["A4", "A5", "dot241"] as const) {
     const list = presetsFor("outbound_voucher", p);
     if (list.length !== 2) return { 纸型: p, 份数: list.length, 名单: list.map((t) => t.name) };
     if (fingerprint(list[0]) === fingerprint(list[1])) return { 纸型: p, 两份同形: list.map((t) => t.name) };

@@ -86,7 +86,7 @@ export function ReceiptPrintPreview({
       // 队列机的 GDI 直打：纸面交给驱动，程序不选纸。要的就是"连续纸不弹框、按打印机配置走"
       const target = resolveDirectTarget(devices, p);
       if (target.kind !== "queue") {
-        toast.error("静默直打只吃打印队列机（A4 激光 / 241 针式）", {
+        toast.error("静默直打只吃打印队列机（A4/A5 激光 / 241 针式）", {
           description: target.deviceName ? `台账里默认那台「${target.deviceName}」是热敏直连机，请改用「RAW 直连」。` : "设备中心里没有登记可用的队列机，请改用「窗口预览」。",
         });
         return false;
@@ -118,7 +118,7 @@ export function ReceiptPrintPreview({
     }
     if (p !== "thermal80" && p !== "thermal58") {
       toast.error(`RAW 直连只吃热敏纸，当前是${PAPER[p]}`, {
-        description: "把纸型切成 58 / 80 热敏，或改用「窗口预览」通道打 A4。",
+        description: "把纸型切成 58 / 80 热敏，或改用「窗口预览」通道打 A4 / A5。",
       });
       return false;
     }

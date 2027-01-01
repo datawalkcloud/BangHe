@@ -143,6 +143,7 @@ export const SETTINGS_CATALOG: CatalogEntry[] = [
     key: "print_paper", demo: "A4", label: "码单纸型", group: "print", kind: "select",
     options: [
       { value: "A4", label: "A4 激光" },
+      { value: "A5", label: "A5 激光" },
       { value: "dot241", label: "241 针式" },
       { value: "thermal58", label: "58 热敏" },
       { value: "thermal80", label: "80 热敏" },

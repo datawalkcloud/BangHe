@@ -412,11 +412,13 @@ function buildTemplate(scenario: ReceiptScenario): ReceiptTemplate {
  * 「没有登记打印机」时的兜底都按它走。
  */
 /**
- * 画格线的两张纸。表格区块只在 A4 / 241 上有意义，卷纸（58 / 80）上会降级成一行行「标签 + 值」，
- * 所以这两张之外的纸型不出固定表格。
+ * 画格线的纸：A4 / A5 / 241。表格区块只在定长单页或联单上有意义，卷纸（58 / 80）上会降级成
+ * 一行行「标签 + 值」，所以这几张之外的纸型不出固定表格。
  */
-function isGridPaper(paper: PaperKind): paper is "A4" | "dot241" {
-  return paper === "A4" || paper === "dot241";
+type SheetPaper = "A4" | "A5" | "dot241";
+
+function isGridPaper(paper: PaperKind): paper is SheetPaper {
+  return paper === "A4" || paper === "A5" || paper === "dot241";
 }
 
 export function defaultTemplate(scenario: ReceiptScenario, paper?: PaperKind): ReceiptTemplate {
@@ -450,7 +452,7 @@ export function defaultTemplate(scenario: ReceiptScenario, paper?: PaperKind): R
  * 整栏删掉、留下的栏按十列重新分配跨列——**版位给不存在的东西占着，就是让现场以为该往这儿看**。
  * 「留白给手写」这个理由只在预印纸质单上成立，我们打的是空白 A4 / 联单，纸上没有格子可填。
  */
-export function acquisitionVoucherTemplate(paper: "A4" | "dot241"): ReceiptTemplate {
+export function acquisitionVoucherTemplate(paper: SheetPaper): ReceiptTemplate {
   return withLayout({
     scenario: "weigh_order",
     name: "收购磅单（固定表格）",
@@ -527,7 +529,7 @@ function val(key: string, kind?: FieldKind, colspan?: number): GridCell {
  * 上是各自的一格。从前名字里写着「（A4）」，切到 241 那一格时 `defaultTemplate` 只换 `paper`
  * 不换名字，241 页上就同时挂着「出库磅单（A4）」和「出库磅单（241 针式）」两份一模一样的版式。
  */
-export function outboundWeighTicketTemplate(paper: "A4" | "dot241"): ReceiptTemplate {
+export function outboundWeighTicketTemplate(paper: SheetPaper): ReceiptTemplate {
   return withLayout({
     scenario: "outbound_voucher",
     name: "销售单（固定表格）",
@@ -575,7 +577,7 @@ export function outboundWeighTicketTemplate(paper: "A4" | "dot241"): ReceiptTemp
  * 取值口径不同（收货方 = `receiver`、市斤价、箱封几栏在码单目录里根本没有），跨场景抄会打成一片「—」。
  * 单号与业务日期也不列进字段区——票头那两行本来就打它们，同一张纸上再来一遍就是两个号。
  */
-export function outboundSheetTemplate(paper: "A4" | "dot241"): ReceiptTemplate {
+export function outboundSheetTemplate(paper: SheetPaper): ReceiptTemplate {
   return withLayout({
     scenario: "outbound_voucher",
     name: "销售单（系统单据）",
@@ -621,13 +623,13 @@ export function outboundSheetTemplate(paper: "A4" | "dot241"): ReceiptTemplate {
 export function presetsFor(scenario: ReceiptScenario, paper?: PaperKind): ReceiptTemplate[] {
   const extras: ReceiptTemplate[] = [];
   if (scenario === "weigh_order") {
-    extras.push(acquisitionSheetTemplate("A4"), acquisitionSheetTemplate("dot241"));
+    extras.push(acquisitionSheetTemplate("A4"), acquisitionSheetTemplate("A5"), acquisitionSheetTemplate("dot241"));
     // 那份 JSON 是**磁盘上的**历史产物，可能是旧写法那一代存的（格子只有 `key`、单位分两个框）。
     // 直接当本版用会让取值格静默变成空白格，所以进来先折一次；文件本身已是本版写法时这是恒等的。
     // 241 出厂字体这一标已经写进那份 JSON 自己带（`font: "yahei"`），这里不再叠一层，免得工厂源与预设两处各说各的。
     if (!paper || paper === "dot241") extras.push(liftLegacyContents(rawWeighTemplateFile.template as ReceiptTemplate));
   }
-  if (scenario === "outbound_voucher") extras.push(outboundSheetTemplate("A4"), outboundSheetTemplate("dot241"));
+  if (scenario === "outbound_voucher") extras.push(outboundSheetTemplate("A4"), outboundSheetTemplate("A5"), outboundSheetTemplate("dot241"));
   return [defaultTemplate(scenario, paper), ...extras.filter((p) => !paper || p.paper === paper)];
 }
 

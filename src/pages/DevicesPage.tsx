@@ -138,7 +138,7 @@ const DEVICE_SPEC: Record<DeviceKind, { prefix: string; drivers: string[]; field
     // raw_escpos 是 1.1.0 的旧标识，与 escpos_usbprint 全程同一条路（ESCPOS_DRIVERS 两个值一起判），
     // 新登记不再给这档；台账里已有的旧记录编辑时由 printerDriverOptions 补回。
     drivers: ["preview", "raw_escp", "escpos_usbprint"],
-    fields: [{ key: "paper", label: "纸型", options: ["A4", "dot241", "thermal80", "thermal58"], required: true }],
+    fields: [{ key: "paper", label: "纸型", options: ["A4", "A5", "dot241", "thermal80", "thermal58"], required: true }],
   },
   scanner: {
     // 串口扫码枪已整条退役：不再出现在 KIND_ORDER，也就进不了登记表单候选与分组。
@@ -187,7 +187,7 @@ const DRIVER_LABEL: Record<string, string> = {
   // 打印机：前半句是机器类型，括号里是出纸通道（直连 vs 打印队列）
   escpos_usbprint: "USB 热敏小票机（ESC/POS 直连）",
   raw_escpos: "USB 热敏小票机（旧标识，同上）",
-  preview: "A4 激光 / 喷墨（打印队列）",
+  preview: "A4 / A5 激光 / 喷墨（打印队列）",
   raw_escp: "241 针式（打印队列）",
 };
 
@@ -195,7 +195,7 @@ const DRIVER_LABEL: Record<string, string> = {
 const PRINTER_DRIVER_HINT: Record<string, string> = {
   escpos_usbprint: "字节直写 usbprint.sys、按 VID/PID 寻址，不经打印队列；可做联机 / 缺纸检测。",
   raw_escpos: "1.1.0 的旧标识，与「USB 热敏小票机（ESC/POS 直连）」完全等价；新登记请选上一项。",
-  preview: "走 Windows 打印队列（GDI）直打，纸型 / 托盘随打印机自身设置，程序不选纸。",
+  preview: "走 Windows 打印队列（GDI）直打，纸型 / 托盘随打印机自身设置，程序不选纸（支持 A4 / A5）。",
   raw_escp: "同样走 Windows 打印队列，只是纸型按 241 连续纸登记。",
 };
 
@@ -203,7 +203,7 @@ function driverLabel(driver: string): string {
   return DRIVER_LABEL[driver] ?? driver;
 }
 
-/** 纸型候选随驱动收敛（热敏只给 80/58、针式只给 241、其余只给 A4）：判据在 print-guard 的 papersForDriver */
+/** 纸型候选随驱动收敛（热敏只给 80/58、针式只给 241、其余给 A4/A5）：判据在 print-guard 的 papersForDriver */
 
 /**
  * 打印机驱动候选。`raw_escpos` 已从新登记里去掉了：它和 `escpos_usbprint` 在代码里全程同一条路

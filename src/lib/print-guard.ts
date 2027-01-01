@@ -44,7 +44,9 @@ export const ESCPOS_DRIVERS = ["escpos_usbprint", "raw_escpos"];
 export function papersForDriver(driver: string): PaperKind[] {
   if (ESCPOS_DRIVERS.includes(driver)) return ["thermal80", "thermal58"];
   if (driver === "raw_escp") return ["dot241"];
-  return ["A4"];
+  // 激光 / 喷墨（打印队列）既可以是 A4 也可以是 A5——纸型/托盘仍随打印机驱动自身设置，
+  // 窗口预览与 @page 会按这里选的纸尺寸排版出纸。
+  return ["A4", "A5"];
 }
 
 /** 配置里的 VID/PID 手写成 "0x0483" 这样的十六进制串，这里统一转数字 */
