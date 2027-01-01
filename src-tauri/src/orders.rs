@@ -3600,22 +3600,14 @@ pub struct OrderFilters {
     #[serde(default)] pub payment_status: Option<String>,
     #[serde(default)] pub weight_source: Option<String>,
     #[serde(default)] pub party_id: Option<serde_json::Value>,
-    /// 按售粮人档案自定义字段值过滤（进货台账的「集体经济」查询项，字段如「所属村集体经济组织」）；
-    /// 缺省 / 值为空 = 不筛。字段按 id 定位——名字可维护，不拿 label 当匹配键。
-    #[serde(default)] pub party_field: Option<PartyFieldFilter>,
+    /// 按**代发组织**过滤（进货台账的「代发组织」查询项）：磅单归属的代发组织 = 该组织档案 id。
+    /// 口径与票面 agency_payee_name 同源——已结算看结算单收款组织，未结算看生效签约→默认代发方式。
+    #[serde(default)] pub agency_org_id: Option<serde_json::Value>,
     #[serde(default)] pub keyword: Option<String>,
     #[serde(default)] pub page: Option<i64>,
     #[serde(default)] pub page_size: Option<i64>,
     #[serde(default)] pub sort: Option<String>,
     #[serde(default)] pub order: Option<String>,
-}
-
-/// 档案自定义字段过滤条件：`field_id` = `custom_field.id`，`value` 与 `custom_field_value.value_text` 等值比对。
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PartyFieldFilter {
-    #[serde(default)] pub field_id: Option<serde_json::Value>,
-    #[serde(default)] pub value: Option<String>,
 }
 
 fn pick_id(v: &Option<serde_json::Value>) -> Option<i64> {
@@ -3685,20 +3677,29 @@ pub fn list_orders(conn: &Connection, f: &OrderFilters) -> Result<PageResult, St
         where_sql.push_str(&format!(" AND o.party_id = ?{n}"));
         args.push(Box::new(v));
     }
-    // 「集体经济」这类档案字段过滤：相关子查询现查该售粮人挂的字段值——这段 where_sql 被「汇总」与
-    // 「列表」两条查询共用，不能给汇总另加 custom_field_value join；值等值比对（select 字段即选项文本）。
-    if let Some(pf) = &f.party_field {
-        if let (Some(fid), Some(val)) = (pick_id(&pf.field_id), pick_str(&pf.value)) {
-            n += 1;
-            let a = n;
-            n += 1;
-            let b = n;
-            where_sql.push_str(&format!(
-                " AND EXISTS(SELECT 1 FROM custom_field_value fv WHERE fv.entity = 'party' AND fv.entity_id = o.party_id AND fv.field_id = ?{a} AND fv.value_text = ?{b})"
-            ));
-            args.push(Box::new(fid));
-            args.push(Box::new(val));
-        }
+    // 「代发组织」查询项：磅单归属的代发组织 = 该组织档案 id。口径与票面 agency_payee_name 同源——
+    // 已结算看结算单收款组织（payee_choice='org' 的 payee_party_id，或旧口径 agency_method_code 挂的
+    // through_party_id）；未结算看该户生效签约组织，再退到档案默认代发方式挂的组织。
+    // 相关子查询：这段 where_sql 被「汇总」与「列表」两条查询共用，不能给汇总加 join。
+    if let Some(org) = pick_id(&f.agency_org_id) {
+        n += 1;
+        where_sql.push_str(&format!(
+            " AND (EXISTS(SELECT 1 FROM settlement_order so JOIN settlement s ON s.id = so.settlement_id \
+                  WHERE so.order_id = o.id AND s.status = 'normal' \
+                    AND (s.payee_party_id = ?{n} \
+                         OR (s.agency_method_code IS NOT NULL AND EXISTS( \
+                              SELECT 1 FROM payment_method_def am \
+                               WHERE am.code = s.agency_method_code AND am.through_party_id = ?{n})))) \
+               OR (o.settled_at IS NULL AND ( \
+                    EXISTS(SELECT 1 FROM party_disbursement_contract c \
+                      WHERE c.farmer_party_id = o.party_id AND c.org_party_id = ?{n} AND c.status = 'active' \
+                        AND c.effective_date <= o.business_date \
+                        AND (c.expiry_date IS NULL OR c.expiry_date >= o.business_date)) \
+                    OR EXISTS(SELECT 1 FROM payment_method_def m \
+                      WHERE m.code = p.default_agency_method_code AND m.kind = 'agency' \
+                        AND m.through_party_id = ?{n}))))"
+        ));
+        args.push(Box::new(org));
     }
     if !kw.is_empty() {
         // 关键字海堆与 mock 一致：单号 / 姓名 / 证号后 4 位 / 车牌。

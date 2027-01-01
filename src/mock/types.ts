@@ -917,10 +917,11 @@ export interface OrderFilters {
   weightSource?: WeightSource | "all";
   partyId?: ID | "all";
   /**
-   * 按售粮人档案自定义字段值过滤（进货台账「集体经济」查询项，字段如「所属村集体经济组织」）：
-   * fieldId = 字段定义 id，value 与档案上挂的值等值比对；缺省 / null = 不筛。与真库 `list_orders` 同源。
+   * 按**代发组织**过滤（进货台账「代发组织」查询项）：磅单归属的代发组织 = 该组织档案 id。
+   * 口径与票面 agency_payee_name 同源（已结算看结算单收款组织，未结算看生效签约/默认代发方式）。
+   * "all" / 缺省 = 不筛。与真库 `list_orders` 同源。
    */
-  partyField?: { fieldId: number; value: string } | null;
+  agencyOrgId?: ID | "all";
   keyword?: string;
   page?: number;
   pageSize?: number;

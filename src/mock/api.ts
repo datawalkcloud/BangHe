@@ -806,10 +806,15 @@ export const api = {
       if (f.paymentStatus && f.paymentStatus !== "all" && o.payment_status !== f.paymentStatus) return false;
       if (f.weightSource && f.weightSource !== "all" && o.weight_source !== f.weightSource) return false;
       if (f.partyId && f.partyId !== "all" && o.party_id !== f.partyId) return false;
-      // 「集体经济」等档案字段过滤：与真库同源，按字段 id + 值文本等值比对售粮人挂的字段值
-      if (f.partyField && f.partyField.value) {
-        const { fieldId, value } = f.partyField;
-        if (!valuesOfParty(o.party_id).some((v) => v.field_id === fieldId && v.value_text === value)) return false;
+      // 「代发组织」过滤：与真库 list_orders 同源——已结算看结算单收款组织（payee_party_id），
+      // 未结算看该户业务日的生效签约组织。mock 的代发组织一律落 payee_party_id，
+      // 旧口径 agency_method_code→through_party 没有种子，不追那条分支。
+      if (f.agencyOrgId && f.agencyOrgId !== "all") {
+        const s = settlementOfOrder(o.id);
+        const hit = s && s.status === "normal"
+          ? s.payee_party_id === f.agencyOrgId
+          : disEffective(o.party_id, o.business_date)?.org_party_id === f.agencyOrgId;
+        if (!hit) return false;
       }
       if (kw) {
         const hay = `${o.order_no} ${o.party_name} ${o.id_card_no.slice(-4)} ${o.vehicle_no ?? ""}`.toLowerCase();
