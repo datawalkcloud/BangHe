@@ -122,3 +122,32 @@ export const feeMock = {
     p.payment.status = "revoked"; p.payment.revoke_reason = reason; return p;
   },
 };
+
+/**
+ * 某张单据的人工费用派生摘要（与 Rust 侧 ORDER_SELECT / OUT_SELECT 的子查询同口径）：
+ * total_fen = 已确认费用 amount_fen 之和；pending_count = 待确认（pending 且非免收）项数；
+ * detail = 已确认「项目 金额元（对象·承担方）」/ 待确认「项目 待确认」按记录 id 拼接。
+ * 浏览器演示的进货/销售台账列表与导出都从这里取，避免页面各自再拼一遍。
+ */
+export function docFeeSummary(doc_kind: "inbound" | "outbound", doc_id: number): {
+  total_fen: number;
+  pending_count: number;
+  detail: string;
+} {
+  const rows = records
+    .filter((r) => r.doc_kind === doc_kind && r.doc_id === doc_id && r.is_exempt === 0 && (r.status === "confirmed" || r.status === "pending"))
+    .sort((a, b) => a.id - b.id);
+  let total_fen = 0;
+  let pending_count = 0;
+  const parts: string[] = [];
+  for (const r of rows) {
+    if (r.status === "confirmed") {
+      total_fen += r.amount_fen;
+      parts.push(`${r.fee_item_name} ${(r.amount_fen / 100).toFixed(2)}元（${r.provider_name?.trim() || "未指定对象"}·${r.payer === "counterparty" ? "对方承担" : "粮站承担"}）`);
+    } else {
+      pending_count += 1;
+      parts.push(`${r.fee_item_name} 待确认`);
+    }
+  }
+  return { total_fen, pending_count, detail: parts.join("；") };
+}

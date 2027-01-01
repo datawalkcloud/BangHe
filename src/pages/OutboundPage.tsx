@@ -14,14 +14,18 @@
  */
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PlusIcon, SearchIcon } from "lucide-react";
+import { DownloadIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import {
-  OUTBOUND_KIND, OUTBOUND_STATUS,
+  OUTBOUND_KIND, OUTBOUND_STATUS, PAYMENT_STATUS, WEIGHT_SOURCE,
   type OutboundKind, type OutboundStatus,
 } from "@/lib/constants";
+import { toKg, toYuanPerKg } from "@/lib/format";
 import { money, orDash, price, ton, todayISO, weight } from "@/lib/format";
+import { csvName } from "@/lib/csv";
+import { exportCsvFile } from "@/lib/export-csv";
+import { useHotkey } from "@/hooks/useHotkey";
 import { searchKeyword } from "@/lib/ticket-code";
 import { useWarehouses } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
@@ -153,6 +157,25 @@ export function OutboundPage() {
         sortValue: (r) => r.goods_amount_fen,
         footer: (rs) => <span className="tnum">{money(rs.reduce((s, r) => s + (r.goods_amount_fen ?? 0), 0))}</span>,
       },
+      {
+        // 人工费用（0064 费用引擎按 outbound+单据 id 汇总）：与进货台账同一套口径与样式
+        key: "fee",
+        header: "人工费用",
+        align: "right",
+        cell: (r) => {
+          const total = r.fee_total_fen ?? 0;
+          const pending = r.fee_pending_count ?? 0;
+          if (total <= 0 && pending === 0) return <span className="tnum text-muted-foreground">—</span>;
+          return (
+            <span className="tnum" title={r.fee_detail || undefined}>
+              {total > 0 && money(total)}
+              {pending > 0 && <span className={total > 0 ? "ml-1 text-[10px] text-warning" : "text-[10px] text-warning"}>待确认{pending}</span>}
+            </span>
+          );
+        },
+        sortValue: (r) => r.fee_total_fen ?? 0,
+        footer: (rs) => <span className="tnum">{money(rs.reduce((s, r) => s + (r.fee_total_fen ?? 0), 0))}</span>,
+      },
       { key: "status", header: "状态", cell: (r) => <ToneBadge tone={OUTBOUND_STATUS[r.status].tone}>{OUTBOUND_STATUS[r.status].label}</ToneBadge>, sortValue: (r) => r.status },
       { key: "payment", header: "收款", cell: (r) => r.kind === "sale" && r.status === "done" ? <PaymentStatusBadge collection status={r.payment_status} /> : "—" },
       {
@@ -214,16 +237,70 @@ export function OutboundPage() {
     [can, complete],
   );
 
+  async function exportCsv() {
+    if (rows.length === 0) {
+      toast.error("当前筛选结果为空，没有可导出的单");
+      return;
+    }
+    // 列顺序与列表一致，人工费用列与后端 OutboundOrder 的派生字段同源（已确认合计 + 逐项明细）
+    const headers = [
+      "单号", "业务日期", "类型", "客户/领用方", "品种", "等级", "出仓仓房", "货位",
+      "出库净重kg", "件/袋数", "单件/袋重量kg", "袋型", "重量来源", "单价",
+      "货款元", "人工费用元", "人工费用明细", "状态", "收款状态", "车牌", "司机", "备注",
+    ];
+    const data = rows.map((r) => [
+      r.order_no,
+      r.business_date,
+      OUTBOUND_KIND[r.kind].label,
+      r.party_name ?? r.counterparty_label ?? "",
+      r.variety_name ?? "",
+      r.grade ?? "",
+      r.warehouse_name,
+      r.slot_label ?? "",
+      r.net_weight_01kg == null ? "" : toKg(r.net_weight_01kg),
+      r.piece_count ?? "",
+      r.piece_weight_01kg == null ? "" : toKg(r.piece_weight_01kg),
+      r.bag_type_name ?? "",
+      WEIGHT_SOURCE[r.weight_source]?.label ?? r.weight_source,
+      r.sale_mode === "piece" && r.price_fen_per_piece != null
+        ? `${(r.price_fen_per_piece / 100).toFixed(2)}元/${r.bag_type_name ? "袋" : "件"}`
+        : r.price_fen_per_ton == null
+          ? ""
+          : `${toYuanPerKg(r.price_fen_per_ton)}元/公斤`,
+      r.goods_amount_fen == null ? "" : r.goods_amount_fen / 100,
+      (r.fee_total_fen ?? 0) / 100,
+      r.fee_detail ?? "",
+      OUTBOUND_STATUS[r.status].label,
+      r.kind === "sale" && r.status === "done" ? PAYMENT_STATUS[r.payment_status]?.label ?? "" : "",
+      r.vehicle_no ?? "",
+      r.driver_name ?? "",
+      r.remark ?? "",
+    ]);
+    await exportCsvFile({
+      filename: csvName(`销售台账_${filters.date_from ?? ""}_${filters.date_to ?? ""}`),
+      headers,
+      rows: data,
+    });
+  }
+
+  useHotkey("ctrl+e", exportCsv, { allowInInput: true });
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="销售台账"
         description={`共 ${query.data?.total ?? 0} 张 · 已出库 ${ton(summary?.net_01kg ?? 0)} · 销售额 ${money(summary?.goods_fen ?? 0)}`}
         actions={
-          <Button size="sm" disabled={!can("outbound.create")} onClick={() => setForm({ open: true, editing: null })}>
-            <PlusIcon />
-            新建销售单
-          </Button>
+          <>
+            <Button size="sm" variant="outline" onClick={exportCsv} disabled={rows.length === 0}>
+              <DownloadIcon />
+              导出（Ctrl+E）
+            </Button>
+            <Button size="sm" disabled={!can("outbound.create")} onClick={() => setForm({ open: true, editing: null })}>
+              <PlusIcon />
+              新建销售单
+            </Button>
+          </>
         }
       />
 

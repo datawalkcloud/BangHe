@@ -3331,3 +3331,83 @@ fn weigh_order_field_values_round_trip_through_create_and_update() {
     assert!(after_off.custom_fields.iter().any(|x| x.field_id == team.id), "停用字段的旧值不该被抹掉");
     assert_eq!(after_off.custom_fields.iter().find(|x| x.field_id == team.id).unwrap().value_text, "白班");
 }
+
+/// 进货台账行与详情带出人工费用派生摘要（0064 费用引擎，按 inbound+单据 id 汇总）：
+/// 合计只算 confirmed，待确认只算 pending 且非免收，明细带对象/承担方，exempt 不出现。
+#[test]
+fn list_orders_and_detail_expose_fee_summary() {
+    let conn = db();
+    ensure_users(&conn);
+    let xm: i64 = conn.query_row("SELECT id FROM grain_variety WHERE code='XM'", [], |r| r.get(0)).unwrap();
+    seed_price(&conn, xm);
+    let p = new_party(&conn, "费用测试农户", "341204199301272023");
+    let no = create(&conn, p, xm);
+    capture_gross(&conn, &no, 200000);
+    capture_tare(&conn, &no, 100000, None);
+    settle_now(&conn, &no, 240000, false);
+
+    let (oid, bd): (i64, String) = conn
+        .query_row("SELECT id, business_date FROM weigh_order WHERE order_no = ?1", params![no], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    let ts = "2026-01-01T00:00:00.000+08:00";
+    let add_item = |code: &str, name: &str| -> i64 {
+        conn.execute(
+            "INSERT INTO fee_item (station_id, code, name, doc_scope, calc_unit, default_payer, created_at, updated_at)
+             VALUES (1, ?1, ?2, 'both', 'trip', 'station', ?3, ?3)",
+            params![code, name, ts],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let unload = add_item("in_fee_unload", "卸车费");
+    let haul = add_item("in_fee_haul", "拉货费");
+    let exempt_item = add_item("in_fee_exempt", "免收项目");
+
+    conn.execute(
+        "INSERT INTO fee_provider (station_id, code, name, provider_type, created_at, updated_at)
+         VALUES (1, 'in_p_zhang', '张三', 'person', ?1, ?1)",
+        params![ts],
+    )
+    .unwrap();
+    let provider = conn.last_insert_rowid();
+
+    let insert_rec = |item_id: i64, item_name: &str, status: &str, is_exempt: i64, provider: Option<i64>, payer: Option<&str>, amount: i64| {
+        conn.execute(
+            "INSERT INTO fee_record (station_id, doc_kind, doc_id, doc_no, business_date, status, fee_item_id, fee_item_name,
+                 is_exempt, provider_id, provider_name, payer, weight_basis, weight_01kg, rate_fen, rate_source,
+                 amount_fen, deduction_fen, operator_id, confirmed_by, confirmed_at, version, created_at, updated_at)
+             VALUES (1, 'inbound', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                 CASE WHEN ?4 = 'confirmed' THEN 'net' ELSE NULL END,
+                 CASE WHEN ?4 = 'confirmed' THEN 1000 ELSE NULL END,
+                 CASE WHEN ?4 = 'confirmed' THEN 2000 ELSE NULL END,
+                 CASE WHEN ?4 = 'confirmed' THEN 'item_default' ELSE NULL END,
+                 ?11, 0, 1,
+                 CASE WHEN ?4 = 'confirmed' THEN 1 ELSE NULL END,
+                 CASE WHEN ?4 = 'confirmed' THEN ?12 ELSE NULL END,
+                 1, ?12, ?12)",
+            params![
+                oid, no, bd, status, item_id, item_name, is_exempt,
+                provider, if provider.is_some() { Some("张三") } else { None }, payer, amount, ts
+            ],
+        )
+        .unwrap();
+    };
+    insert_rec(unload, "卸车费", "confirmed", 0, Some(provider), Some("station"), 2000);
+    insert_rec(haul, "拉货费", "pending", 0, None, None, 0);
+    insert_rec(exempt_item, "免收项目", "exempt", 1, None, None, 0);
+
+    let page = list_orders(&conn, &filters()).unwrap();
+    let row = page.rows.iter().find(|r| r.order_no == no).expect("列表应返回该磅单");
+    assert_eq!(row.fee_total_fen, 2000);
+    assert_eq!(row.fee_pending_count, 1);
+    assert!(row.fee_detail.contains("卸车费 20.00元（张三·粮站承担）"), "实际：{}", row.fee_detail);
+    assert!(row.fee_detail.contains("拉货费 待确认"), "实际：{}", row.fee_detail);
+    assert!(!row.fee_detail.contains("免收项目"), "免收项不应进明细：{}", row.fee_detail);
+
+    let detail = load_order_full(&conn, &no).unwrap().unwrap();
+    assert_eq!(detail.fee_total_fen, 2000);
+    assert_eq!(detail.fee_pending_count, 1);
+    assert_eq!(detail.fee_detail, row.fee_detail);
+}

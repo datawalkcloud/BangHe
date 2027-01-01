@@ -267,6 +267,28 @@ export function OrdersPage() {
         },
       },
       {
+        // 人工费用（0064 费用引擎按 inbound+单据 id 汇总）：已确认合计常显，有待确认项时跟小字提示；
+        // 悬停看逐项明细（收款对象 / 承担方 / 待确认），点「详情」里的「人工费用」面板可展开完整记录。
+        col: {
+          key: "fee",
+          header: "人工费用",
+          align: "right",
+          cell: (r) => {
+            const total = r.fee_total_fen ?? 0;
+            const pending = r.fee_pending_count ?? 0;
+            if (total <= 0 && pending === 0) return <span className="tnum text-muted-foreground">—</span>;
+            return (
+              <span className="tnum" title={r.fee_detail || undefined}>
+                {total > 0 && money(total)}
+                {pending > 0 && <span className={total > 0 ? "ml-1 text-[10px] text-warning" : "text-[10px] text-warning"}>待确认{pending}</span>}
+              </span>
+            );
+          },
+          sortValue: (r) => r.fee_total_fen ?? 0,
+          footer: (rs) => <span className="tnum">{money(rs.reduce((s, r) => s + (r.fee_total_fen ?? 0), 0))}</span>,
+        },
+      },
+      {
         col: {
           key: "payable",
           header: "应付",
@@ -375,7 +397,7 @@ export function OrdersPage() {
     const parties = await api.listParties("");
     const partyById = new Map(parties.map((p) => [p.id, p]));
     const cfFields = partyFields.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
-    const headers = ["磅单号", "业务日期", "售粮人", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "证号", "品种", "等级", "车牌", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣重kg", "结算重量kg", "单价元/公斤", "粮款元", "扣款元", "应付元", "已付元", "状态", "付款状态", "代发组织", "称重来源", "磅员", "制单时间"];
+    const headers = ["磅单号", "业务日期", "售粮人", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "证号", "品种", "等级", "车牌", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣重kg", "结算重量kg", "单价元/公斤", "粮款元", "扣款元", "人工费用元", "人工费用明细", "应付元", "已付元", "状态", "付款状态", "代发组织", "称重来源", "磅员", "制单时间"];
     const data = rows.map((r) => [
       r.order_no,
       r.business_date,
@@ -397,6 +419,9 @@ export function OrdersPage() {
       r.price_fen_per_ton == null ? "" : toYuanPerKg(r.price_fen_per_ton),
       r.goods_amount_fen == null ? "" : r.goods_amount_fen / 100,
       r.deduction_fee_fen / 100,
+      // 人工费用：已确认费用合计（元）+ 逐项明细文本（含对象/承担方，待确认项也会在明细里标出）
+      (r.fee_total_fen ?? 0) / 100,
+      r.fee_detail ?? "",
       r.payable_amount_fen == null ? "" : r.payable_amount_fen / 100,
       r.paid_amount_fen / 100,
       ORDER_STATUS[r.status].label,

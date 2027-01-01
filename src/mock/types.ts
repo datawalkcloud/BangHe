@@ -407,6 +407,12 @@ export interface WeighOrder {
   deduction_fee_fen: number;
   /** 合计扣款中农户承担的卸货工费（0060；历史单为 0 表示未拆分） */
   fee_deduction_fen?: number;
+  /** 人工费用合计（分）：已确认 fee_record 的 amount_fen 之和（列表/导出派生字段） */
+  fee_total_fen?: number;
+  /** 待确认的人工费用项数（pending 且非免收） */
+  fee_pending_count?: number;
+  /** 人工费用明细文本（已确认：项目 金额元（对象·承担方）；待确认：项目 待确认） */
+  fee_detail?: string;
   advance_fee_fen: number;
   payable_amount_fen: number | null;
   paid_amount_fen: number;
@@ -1196,6 +1202,12 @@ export interface OutboundOrder {
   bag_type_id: number | null;
   /** 袋型名称快照（0067）：保存当时的袋型名，之后改名/停用不动历史票面 */
   bag_type_name: string | null;
+  /** 人工费用合计（分）：已确认 fee_record 的 amount_fen 之和（列表/导出派生字段） */
+  fee_total_fen?: number;
+  /** 待确认的人工费用项数（pending 且非免收） */
+  fee_pending_count?: number;
+  /** 人工费用明细文本，与入站侧同口径 */
+  fee_detail?: string;
 }
 
 /** 一条库存流水。字段与 `src-tauri/src/stock.rs::MovementRow` 逐字一致。 */

@@ -148,6 +148,13 @@ pub struct OutboundOrder {
     pub bag_type_id: Option<i64>,
     /// 袋型名称快照（0067）：保存当时选中的袋型名，之后改名/停用不动历史票面
     pub bag_type_name: Option<String>,
+    /// 人工费用合计（分）：fee_record 中该单已确认费用 amount_fen 之和（0064 费用引擎按 outbound+doc_id 汇总）。
+    /// 只读派生字段，不落 outbound_order 列；列表列与 CSV 导出都吃它。
+    pub fee_total_fen: i64,
+    /// 待确认的人工费用项数（pending 且非免收）
+    pub fee_pending_count: i64,
+    /// 人工费用明细文本，与入站侧同口径（已确认 项目 金额元（对象·承担方）；待确认 项目 待确认）
+    pub fee_detail: String,
 }
 
 /// 详情页带的东西：这张单在库存账上留下的流水（出库那条 + 红冲补的对称入库那条），
@@ -182,7 +189,23 @@ const OUT_SELECT: &str = "SELECT o.id, o.order_no, o.business_date, o.kind, o.st
        o.completed_at, o.completed_by, COALESCE(bu.display_name, '—'), o.updated_at,
         o.gross_weight_01kg, o.tare_weight_01kg, o.driver_name,
          o.sale_mode, o.piece_count, o.price_fen_per_piece, o.piece_weight_01kg,
-         o.bag_type_id, o.bag_type_name
+         o.bag_type_id, o.bag_type_name,
+         COALESCE((SELECT SUM(fr.amount_fen) FROM fee_record fr
+                    WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id AND fr.status = 'confirmed'), 0),
+         (SELECT COUNT(*) FROM fee_record fr
+           WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id AND fr.status = 'pending' AND fr.is_exempt = 0),
+         COALESCE((SELECT group_concat(x.s, '；') FROM (
+             SELECT fr.fee_item_name ||
+                    CASE WHEN fr.status = 'confirmed'
+                         THEN ' ' || printf('%.2f', fr.amount_fen / 100.0) || '元（' ||
+                              COALESCE(NULLIF(fr.provider_name, ''), '未指定对象') || '·' ||
+                              CASE WHEN fr.payer = 'counterparty' THEN '对方承担' ELSE '粮站承担' END || '）'
+                         ELSE ' 待确认' END AS s
+               FROM fee_record fr
+              WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id
+                AND fr.status IN ('confirmed', 'pending') AND fr.is_exempt = 0
+              ORDER BY fr.id
+         ) x), '')
    FROM outbound_order o
   LEFT JOIN party p ON p.id = o.party_id
   LEFT JOIN grain_variety v ON v.id = o.variety_id
@@ -233,6 +256,9 @@ fn map_row(r: &rusqlite::Row) -> rusqlite::Result<OutboundOrder> {
         piece_weight_01kg: r.get(37)?,
         bag_type_id: r.get(38)?,
         bag_type_name: r.get(39)?,
+        fee_total_fen: r.get(40)?,
+        fee_pending_count: r.get(41)?,
+        fee_detail: r.get(42)?,
     })
 }
 

@@ -375,6 +375,14 @@ pub struct WeighOrder {
     pub deduction_fee_fen: i64,
     /// 合计扣款中农户承担的卸货工费（0060；历史单为 0 表示未拆分）
     pub fee_deduction_fen: i64,
+    /// 人工费用合计（分）：fee_record 中该单已确认费用 amount_fen 之和（0064 费用引擎按 inbound+doc_id 汇总）。
+    /// 只读派生字段，不落 weigh_order 列；列表列与 CSV 导出都吃它。
+    pub fee_total_fen: i64,
+    /// 待确认的人工费用项数（pending 且非免收）——列表提示还有几项没确认。
+    pub fee_pending_count: i64,
+    /// 人工费用明细文本：已确认项印「项目 金额元（对象·承担方）」，待确认项印「项目 待确认」，
+    /// 供列表悬停与 CSV「人工费用明细」列使用（与明细面板同一口径，不另算一遍）。
+    pub fee_detail: String,
     pub advance_fee_fen: i64,
     pub payable_amount_fen: Option<i64>,
     pub paid_amount_fen: i64,
@@ -676,7 +684,23 @@ pub(crate) const ORDER_SELECT: &str = "SELECT o.id, o.order_no, o.business_date,
               )
             ELSE (SELECT s.payee_name FROM settlement_order so JOIN settlement s ON s.id = so.settlement_id
                   WHERE so.order_id = o.id AND (s.agency_method_code IS NOT NULL OR s.payee_choice = 'org') AND s.status = 'normal') END,
-         o.fee_deduction_fen
+         o.fee_deduction_fen,
+         COALESCE((SELECT SUM(fr.amount_fen) FROM fee_record fr
+                    WHERE fr.doc_kind = 'inbound' AND fr.doc_id = o.id AND fr.status = 'confirmed'), 0),
+         (SELECT COUNT(*) FROM fee_record fr
+           WHERE fr.doc_kind = 'inbound' AND fr.doc_id = o.id AND fr.status = 'pending' AND fr.is_exempt = 0),
+         COALESCE((SELECT group_concat(x.s, '；') FROM (
+             SELECT fr.fee_item_name ||
+                    CASE WHEN fr.status = 'confirmed'
+                         THEN ' ' || printf('%.2f', fr.amount_fen / 100.0) || '元（' ||
+                              COALESCE(NULLIF(fr.provider_name, ''), '未指定对象') || '·' ||
+                              CASE WHEN fr.payer = 'counterparty' THEN '对方承担' ELSE '粮站承担' END || '）'
+                         ELSE ' 待确认' END AS s
+               FROM fee_record fr
+              WHERE fr.doc_kind = 'inbound' AND fr.doc_id = o.id
+                AND fr.status IN ('confirmed', 'pending') AND fr.is_exempt = 0
+              ORDER BY fr.id
+         ) x), '')
   FROM weigh_order o
   JOIN party p ON p.id = o.party_id
   LEFT JOIN grain_variety v ON v.id = o.variety_id
@@ -750,6 +774,9 @@ pub(crate) fn map_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WeighOrde
         variety_category: r.get(61)?,
         agency_payee_name: r.get(62)?,
         fee_deduction_fen: r.get(63)?,
+        fee_total_fen: r.get(64)?,
+        fee_pending_count: r.get(65)?,
+        fee_detail: r.get(66)?,
         records: None,
         photos: None,
         prints: None,

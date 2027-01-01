@@ -29,6 +29,7 @@ import { dateTime, money, orDash, percent, price as fmtPrice, density, weight, v
 import { awaitingPayment, creditPayGate, toOrg, unpaidFen } from "@/lib/settle-gate";
 import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useVarieties, useWarehouses, useSlots, useCustomFields, useVisibleFields, customFieldsQueryOptions, usePaymentMethodLabel } from "@/hooks/useLookups";
 import { CustomFieldBlock, fieldValuesOf, submitFieldValues, missingRequiredFields, type CustomFieldValues } from "@/components/business/CustomFieldControl";
+import { UnloadPanel } from "@/components/workstation/UnloadPanel";
 import { customFieldDisplay } from "@/lib/custom-fields";
 import { actorId, useSession } from "@/store/session";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -1179,6 +1180,12 @@ export function OrderDetailBody({
               {showPaidStamp && (
                 <PaidStamp label={order.agency_payee_name ? "已代付" : PAYMENT_STATUS.paid.label} paidFen={order.paid_amount_fen} paidAt={order.paid_at} />
               )}
+            </Card>
+
+            {/* 人工费用（0064 费用引擎）：与销售台账详情同一块面板，展开看逐项金额/对象/承担方/状态，
+                有 fee.assign 权限的可在这里登记或改收款对象；上面「结算与付款」里的代扣只是农户承担部分 */}
+            <Card size="sm" className="p-2">
+              <UnloadPanel order={{ id: order.id, status: order.status }} docKind="inbound" />
             </Card>
 
             <Card size="sm">

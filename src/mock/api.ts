@@ -211,6 +211,7 @@ import type { CardStatus, DeviceStatus, FundAccount, FundAccountSaveInput, Order
 import { DEFAULT_GRADE_TEMPLATE, PARTY_TYPE, VOID_REASON_MIN } from "@/lib/constants";
 import { defaultGrants, permissionCatalog, type RbacMatrix } from "@/lib/rbac-defaults";
 import { CUSTOM_FIELD_ENTITY } from "./types";
+import { docFeeSummary } from "./fee-mock";
 import { stamp, type PrintVerify } from "@/lib/print-guard";
 // 价目取现行价的规则只有一份（`lookupPrice`）：制单带挂牌价、磅单改价、结算这条改价闸
 // 三处都必须用同一套，否则"制单带出来的价"与"结算框铺出来的价"会不是同一个数
@@ -387,7 +388,9 @@ export type OrderRow = Omit<WeighOrder, "records" | "photos" | "prints" | "timel
 
 function toRow(o: WeighOrder): OrderRow {
   const { records: _r, photos: _p, prints: _pr, timeline: _t, ...rest } = o;
-  return rest;
+  // 人工费用派生摘要与 Rust 侧 ORDER_SELECT 的按单聚合同口径；每次取行时现算，费用登记/确认后列表立即反映。
+  const fee = docFeeSummary("inbound", o.id);
+  return { ...rest, fee_total_fen: fee.total_fen, fee_pending_count: fee.pending_count, fee_detail: fee.detail };
 }
 
 export interface PartyDetail extends Party {

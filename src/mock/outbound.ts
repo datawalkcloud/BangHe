@@ -65,6 +65,7 @@ import { bagTypes, parties, users, varieties, warehouses, TODAY, int, pick, grad
 import { applyAlign } from "@/lib/scale-align";
 import { orders, printLogs, captureCameras, auditLogs } from "./orders";
 import { dateKey, isoOf, pad } from "./rng";
+import { docFeeSummary } from "./fee-mock";
 
 /** 站内经办人里能开出库单的那几位（值仓/站长/磅员/登记员）。 */
 const KEEPERS = users.filter((u) =>
@@ -1869,7 +1870,12 @@ export function listOutbound(f: OutboundFilters = {}): OutboundPage {
   );
   const page = f.page ?? 1;
   const size = f.page_size ?? 50;
-  return { rows: rows.slice((page - 1) * size, page * size), total: rows.length, summary };
+  // 人工费用派生摘要与 Rust 侧 OUT_SELECT 同口径；列表与 CSV 导出直接取，不必再逐单查费用面板。
+  const withFee = (d: OutboundOrder): OutboundOrder => {
+    const fee = docFeeSummary("outbound", d.id);
+    return { ...d, fee_total_fen: fee.total_fen, fee_pending_count: fee.pending_count, fee_detail: fee.detail };
+  };
+  return { rows: rows.slice((page - 1) * size, page * size).map(withFee), total: rows.length, summary };
 }
 
 /* --------------------------------------------------------------- 称重轨迹（0029） */
