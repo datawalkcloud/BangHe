@@ -130,7 +130,7 @@ export function WeighOrderSheet({
       />
       <Cells
         items={[
-          { k: "品种", v: varietyLabel(order.variety_name) },
+          { k: "商品", v: varietyLabel(order.variety_name) },
           { k: "等级", v: order.grade ?? (qc?.grade ?? "未定级") },
           { k: "水分", v: moisture != null ? percent(moisture) : "—" },
           { k: "杂质", v: impurity != null ? percent(impurity) : "—" },

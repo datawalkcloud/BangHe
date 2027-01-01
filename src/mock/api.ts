@@ -34,7 +34,7 @@ function uNow(): string {
   return new Date().toISOString();
 }
 
-// 取价不再区分人工/机械：只按 工人专属价 → 品种通用价 → 站点默认价
+// 取价不再区分人工/机械：只按 工人专属价 → 商品通用价 → 站点默认价
 function uResolveRate(workerId: number | null, varietyId: number | null, overrideRate?: number | null, overrideReason?: string | null): RateDecision {
   if (overrideRate != null) {
     if (overrideRate <= 0 || !(overrideReason ?? "").trim()) throw new Error("授权改价必须大于 0 且填写改价原因");
@@ -804,7 +804,7 @@ export const api = {
       if (f.dateTo && o.business_date > f.dateTo) return false;
       if (f.status && f.status !== "all" && o.status !== f.status) return false;
       if (f.varietyId && f.varietyId !== "all" && o.variety_id !== f.varietyId) return false;
-      // 类别过滤：比对品种的多级分类文本（seed 与改判时都写在 order.variety_category 上，与真库同源）
+      // 类别过滤：比对商品的多级分类文本（seed 与改判时都写在 order.variety_category 上，与真库同源）
       if (f.category && f.category !== "all" && o.variety_category !== f.category) return false;
       // 等级过滤：与真库 `list_orders` 同源，等值比对磅单上落的那串等级文本
       if (f.grade && f.grade !== "all" && o.grade !== f.grade) return false;
@@ -1394,22 +1394,22 @@ export const api = {
     return removed;
   },
 
-  /* ------------------------------------------------ 品种等级字典（§9.29，可后台维护） */
-  /** 某品种的等级（含停用行，档案整页维护要看得到；下拉由 `useGradesForVariety` 按 is_active 过滤） */
+  /* ------------------------------------------------ 商品等级字典（§9.29，可后台维护） */
+  /** 某商品的等级（含停用行，档案整页维护要看得到；下拉由 `useGradesForVariety` 按 is_active 过滤） */
   async varietyGrades(varietyId: number): Promise<VarietyGrade[]> {
     await sleep(0);
     return varietyGrades.filter((g) => g.variety_id === varietyId).map((g) => ({ ...g }));
   },
 
-  /** 全部品种的等级整表（与真库 `master_variety_grades_all` 同形）：磅单中心「等级」筛选的跨品种候选 */
+  /** 全部商品的等级整表（与真库 `master_variety_grades_all` 同形）：磅单中心「等级」筛选的跨商品候选 */
   async varietyGradesAll(): Promise<VarietyGrade[]> {
     await sleep(0);
     return varietyGrades.map((g) => ({ ...g }));
   },
 
   /**
-   * 新增 / 修改一条品种等级。与真库 `master_save_variety_grade` 同闸：品种必须存在、
-   * 名称不为空、同品种不重名；落库是自由文本不做枚举锁死。排序号 ≤0 排到本品种末尾。
+   * 新增 / 修改一条商品等级。与真库 `master_save_variety_grade` 同闸：商品必须存在、
+   * 名称不为空、同商品不重名；落库是自由文本不做枚举锁死。排序号 ≤0 排到本商品末尾。
    */
   async saveVarietyGrade(
     input: Partial<VarietyGrade> & {
@@ -1422,9 +1422,9 @@ export const api = {
     await sleep(60);
     const name = input.name.trim();
     if (!name) throw new Error("等级名称必填");
-    if (!varieties.some((v) => v.id === input.variety_id)) throw new Error("所选品种不存在或已删除");
+    if (!varieties.some((v) => v.id === input.variety_id)) throw new Error("所选商品不存在或已删除");
     if (varietyGrades.some((g) => g.variety_id === input.variety_id && g.name === name && g.id !== input.id)) {
-      throw new Error(`该品种已有等级「${name}」，换一个`);
+      throw new Error(`该商品已有等级「${name}」，换一个`);
     }
     const nextSortOrder = () =>
       varietyGrades.filter((g) => g.variety_id === input.variety_id).reduce((m, g) => Math.max(m, g.sort_order), 0) + 1;
@@ -1463,8 +1463,8 @@ export const api = {
     return removed;
   },
 
-  /* ------------------------------------------------ 品种分类字典（§9.30，「类别」候选清单） */
-  /** 分类整表（含停用行，档案维护页要看得到；品种「类别」下拉由前端按 is_active 过滤） */
+  /* ------------------------------------------------ 商品分类字典（§9.30，「类别」候选清单） */
+  /** 分类整表（含停用行，档案维护页要看得到；商品「类别」下拉由前端按 is_active 过滤） */
   async varietyCategories(): Promise<VarietyCategory[]> {
     await sleep(0);
     return varietyCategories.map((c) => ({ ...c }));
@@ -1472,7 +1472,7 @@ export const api = {
 
   /**
    * 新增 / 修改一条分类。与真库 `master_save_variety_category` 同闸：名称必填、全局不重名。
-   * 落库是自由文本，品种 category 存的就是这串文本本身。排序号 ≤0 排到末尾。
+   * 落库是自由文本，商品 category 存的就是这串文本本身。排序号 ≤0 排到末尾。
    */
   async saveVarietyCategory(
     input: Partial<VarietyCategory> & { name: string; operator_id: number; id?: number | null },
@@ -1506,7 +1506,7 @@ export const api = {
     return { ...created };
   },
 
-  /** 删除一条分类。物理删（与等级同口径）：品种 category 存的是文本本身、不引用本表行，删了不动历史。 */
+  /** 删除一条分类。物理删（与等级同口径）：商品 category 存的是文本本身、不引用本表行，删了不动历史。 */
   async deleteVarietyCategory(input: { id: number; operator_id: number }): Promise<VarietyCategory> {
     await sleep(60);
     const idx = varietyCategories.findIndex((c) => c.id === input.id);
@@ -1703,7 +1703,7 @@ export const api = {
       throw new Error(`字段类型「${input.data_type}」不在值域内（${TYPES.join(" / ")}）`);
     }
     // 子集值域按对象解释（与 `masters.rs::save_custom_field` 同一条）：`party` 认 §9.6 五类身份，
-    // 品种的分类是现场可造的自由文本、没有固定值域，所以不校验。
+    // 商品的分类是现场可造的自由文本、没有固定值域，所以不校验。
     // **空数组是合法值 = 不限范围**（03 §9.31），且是常态——界面上不暴露这一维，新建一律落空。
     const scopeValues = [...new Set(input.scope_values.map((s) => s.trim()).filter(Boolean))];
     if (input.entity === "party") {
@@ -1918,7 +1918,7 @@ export const api = {
       name: string;
       operator_id: number;
       id?: number | null;
-      /** 品种的自定义字段值（03 §9.31）。缺键＝这次不碰值表，与 `saveParty` 同一口径 */
+      /** 商品的自定义字段值（03 §9.31）。缺键＝这次不碰值表，与 `saveParty` 同一口径 */
       custom_values?: CustomFieldValue[];
     },
   ): Promise<GrainVariety> {
@@ -1959,12 +1959,20 @@ export const api = {
       default_package_deduct_001pct: input.default_package_deduct_001pct ?? null,
       sort_order: input.sort_order ?? varieties.length + 1,
       is_active: input.is_active ?? 1,
+      kind: input.kind ?? "goods",
+      base_unit: input.base_unit ?? "kg",
+      purchase_enabled: input.purchase_enabled ?? 1,
+      sale_enabled: input.sale_enabled ?? 1,
+      qc_required: input.qc_required ?? 1,
+      sale_mode: input.sale_mode ?? "weight",
+      default_bag_type_id: input.default_bag_type_id ?? null,
+      default_piece_weight_01kg: input.default_piece_weight_01kg ?? null,
       custom_fields: [],
     };
     varieties.push(created);
     if (pending) commitCustomFieldValues("grain_variety", created.id, created.category, pending);
     created.custom_fields = valuesOfEntity("grain_variety", created.id);
-    // 新品种不是"零等级"：按默认模板补齐，站长随后可增删改（与 Rust `save_variety` 同口径）。
+    // 新商品不是"零等级"：按默认模板补齐，站长随后可增删改（与 Rust `save_variety` 同口径）。
     DEFAULT_GRADE_TEMPLATE.forEach((name, i) => {
       varietyGrades.push({ id: varietyGrades.reduce((m, g) => Math.max(m, g.id), 0) + 1, variety_id: created.id, name, sort_order: i + 1, is_active: 1 });
     });
@@ -1973,23 +1981,23 @@ export const api = {
   },
 
   /**
-   * 删除品种。mock 不建模外键，但为让预览与桌面端语义一致，
-   * 仍先查引用：被价目表或磅单引用过的品种拒绝删除，只能「停用」。
+   * 删除商品。mock 不建模外键，但为让预览与桌面端语义一致，
+   * 仍先查引用：被价目表或磅单引用过的商品拒绝删除，只能「停用」。
    * 真实实现是软删除（grain_variety.deleted_at），引用查询由数据库层负责。
    */
   async deleteVariety(id: number, operator_id: number): Promise<GrainVariety> {
     await sleep(60);
     const idx = varieties.findIndex((v) => v.id === id);
-    if (idx < 0) throw new Error("品种不存在");
+    if (idx < 0) throw new Error("商品不存在");
     const v = varieties[idx];
     const usedByPrice = priceLists.some((p) => p.variety_id === id);
     const usedByOrder = orders.some((o) => o.variety_id === id);
     if (usedByPrice || usedByOrder) {
       auditMaster("variety.delete", "grain_variety", v.code, operator_id, "仍被价目表或磅单引用，已拒绝");
-      throw new Error("该品种已在价目表或历史磅单中被引用，不能删除；如不再使用请改为「停用」");
+      throw new Error("该商品已在价目表或历史磅单中被引用，不能删除；如不再使用请改为「停用」");
     }
     const [removed] = varieties.splice(idx, 1);
-    // 挂在它下面的自定义字段值一并清，否则维护页「已填 N 条」会数着死品种
+    // 挂在它下面的自定义字段值一并清，否则维护页「已填 N 条」会数着死商品
     for (let i = customFieldValues.length - 1; i >= 0; i--) {
       if (customFieldValues[i].entity === "grain_variety" && customFieldValues[i].entity_id === id) customFieldValues.splice(i, 1);
     }
@@ -2012,10 +2020,10 @@ export const api = {
     },
   ): Promise<PriceList> {
     await sleep(100);
-    // 等级必须属于该品种的字典（§9.29，与 Rust `save_price` 同闸）。
+    // 等级必须属于该商品的字典（§9.29，与 Rust `save_price` 同闸）。
     const names = gradesForVariety(input.variety_id);
     if (!names.some((g) => g === input.grade)) {
-      throw new Error(`等级「${input.grade}」不属于该品种（当前可选：${names.join(" / ")}）`);
+      throw new Error(`等级「${input.grade}」不属于该商品（当前可选：${names.join(" / ")}）`);
     }
     const idx = input.id != null ? priceLists.findIndex((p) => p.id === input.id) : -1;
     if (idx >= 0) {
@@ -2394,8 +2402,8 @@ export const api = {
 
   async createOrder(input: {
     party_id: number;
-    /** 收购品种：**制单必填**。品种是这一单往后一切的锚（结算单价对回价目表、化验指标集与
-     *  扣量基准全来自品种档案），空着取号等于把两件事都往后拖。与 Rust `create_order` 同口径 */
+    /** 收购商品：**制单必填**。商品是这一单往后一切的锚（结算单价对回价目表、化验指标集与
+     *  扣量基准全来自商品档案），空着取号等于把两件事都往后拖。与 Rust `create_order` 同口径 */
     variety_id: number;
     vehicle_no: string | null;
     warehouse_id: number | null;
@@ -2419,10 +2427,10 @@ export const api = {
   }): Promise<WeighOrder> {
     await sleep(120);
     const p = parties.find((x) => x.id === input.party_id)!;
-    // 品种必填：0 / null / undefined 都算没选，报错与 Rust 那一句逐字一致
-    if (!input.variety_id) throw new Error("还没定收购品种：制单必须选定品种，请先选好再取号制单");
+    // 商品必填：0 / null / undefined 都算没选，报错与 Rust 那一句逐字一致
+    if (!input.variety_id) throw new Error("还没定收购商品：制单必须选定商品，请先选好再取号制单");
     const v = varieties.find((x) => x.id === input.variety_id);
-    if (!v) throw new Error("所选品种不存在或已停用，请重新选择");
+    if (!v) throw new Error("所选商品不存在或已停用，请重新选择");
     // 「制单必须绑卡」+ 这张卡能不能占（与 Rust cards::check_card_for_create 同一套闸）
     const settingOf = (key: string, fallback: string) => settings.find((s) => s.key === key)?.value ?? fallback;
     const requireCard =
@@ -2458,11 +2466,11 @@ export const api = {
     }
     const date = todayKey();
     const now = new Date();
-    // 挂牌价：取号那一刻就把该品种的现行价落到磅单上（02 §F1.4）。农户是先问价、谈成才卸货的，
+    // 挂牌价：取号那一刻就把该商品的现行价落到磅单上（02 §F1.4）。农户是先问价、谈成才卸货的，
     // 票面与库里都没价，事后就是一笔只能靠嘴说的糊涂账。规则与 Rust `create_order` 里的
-    // `lookup_price` 同一套——等级这一刻还没定（化验才有），所以按品种取最近生效的一条；
+    // `lookup_price` 同一套——等级这一刻还没定（化验才有），所以按商品取最近生效的一条；
     // 化验定级后由磅员/站长用 `setOrderPrice` 按实际等级修正。
-    // 该品种在价目表里没有现行价时**不拦制单**：价是后头补得上的，号取不出来才是真卡住现场。
+    // 该商品在价目表里没有现行价时**不拦制单**：价是后头补得上的，号取不出来才是真卡住现场。
     const listed = lookupPrice(priceLists, v.id, null, date);
     // 先算后写：必填/形状不过即整次制单作废（真库靠 write_tx 回滚，mock 靠这步在改任何状态前抛错）
     const pending = input.custom_values ? planCustomFieldValues("weigh_order", null, input.custom_values) : null;
@@ -2688,10 +2696,10 @@ export const api = {
     await sleep(120);
     const o = orderOf(input.order_no);
     if (!o) return null;
-    // 化验的指标集与扣量基准全部来自品种档案，没品种这一单根本无从判定，
+    // 化验的指标集与扣量基准全部来自商品档案，没商品这一单根本无从判定，
     // 所以 `qc_report.variety_id` 保持 NOT NULL（与 Rust `orders.rs::save_qc` 同一道闸）
     if (o.variety_id == null) {
-      throw new Error("本单还没有定收购品种，请先在化验区选定品种再录化验");
+      throw new Error("本单还没有定收购商品，请先在化验区选定商品再录化验");
     }
     const now = localIso(new Date());
     // 同会话续改＝写一个数进一个单：号仍是本单有效单时刷回原单，不堆复检留档
@@ -2800,9 +2808,9 @@ export const api = {
   }): Promise<{ order: WeighOrder; settlement: Settlement } | null> {
     await sleep(160);
     // 改价事由：**选填**，与 Rust `orders.rs::settle`、本文件 `setOrderPrice` 同一套判据。
-    // 偏离价目表现行价（含本站这个品种压根没有现行价目＝手工定价）时写了就留痕，不写也放行。
+    // 偏离价目表现行价（含本站这个商品压根没有现行价目＝手工定价）时写了就留痕，不写也放行。
     const targetGrade = (input.grade ?? "").trim();
-    // 等级值域按品种字典校验（§9.29）——需要本单 variety_id，放到下面品种确认之后。
+    // 等级值域按商品字典校验（§9.29）——需要本单 variety_id，放到下面商品确认之后。
     const o = orderOf(input.order_no);
     if (!o || o.net_weight_01kg == null) return null;
     // 以下两条与 Rust `orders.rs::settle` 逐字同口径：mock 少了任何一条，浏览器演示就会比真库宽松
@@ -2812,16 +2820,16 @@ export const api = {
     if (settlements.some((s) => s.orders.some((r) => r.order_id === o.id))) {
       throw new Error(`磅单 ${o.order_no} 已生成过结算单，不能重复结算（不变式 6）`);
     }
-    // 品种是这一单唯一能对回价目表的锚：没品种，价格偏离了价目表这件事在库里没有任何一处
+    // 商品是这一单唯一能对回价目表的锚：没商品，价格偏离了价目表这件事在库里没有任何一处
     // 能发现。新单在制单那一刻就必填了，这一道是给存量单 / 事后被清空的单兜底的。
     if (o.variety_id == null) {
-      throw new Error("本单还没有定收购品种，请先选定品种再结算");
+      throw new Error("本单还没有定收购商品，请先选定商品再结算");
     }
-    // 结算送来的等级必须属于本单品种的启用等级集合（§9.29，与 Rust `settle` 同闸）。
+    // 结算送来的等级必须属于本单商品的启用等级集合（§9.29，与 Rust `settle` 同闸）。
     if (targetGrade) {
       const names = gradesForVariety(o.variety_id);
       if (!names.some((g) => g === targetGrade)) {
-        throw new Error(`等级「${targetGrade}」不属于本单品种（当前可选：${names.join(" / ")}）`);
+        throw new Error(`等级「${targetGrade}」不属于本单商品（当前可选：${names.join(" / ")}）`);
       }
     }
     // 本单结算后生效的等级＝送来的等级，没送就沿用磅单现值（与下面 COALESCE 同一口径）。
@@ -3065,12 +3073,12 @@ export const api = {
     const o = orderOf(input.order_no);
     if (!o) return null;
     const target = (input.grade ?? "").trim();
-    // 改判到的等级必须属于本单品种的启用等级集合（§9.29，与 Rust `set_grade` 同闸）；
-    // 品种为空时无字典可查，这一档不校验（与 Rust `grade_names_for` 返回 None 同口径）。
+    // 改判到的等级必须属于本单商品的启用等级集合（§9.29，与 Rust `set_grade` 同闸）；
+    // 商品为空时无字典可查，这一档不校验（与 Rust `grade_names_for` 返回 None 同口径）。
     if (target && o.variety_id != null) {
       const names = gradesForVariety(o.variety_id);
       if (!names.some((g) => g === target)) {
-        throw new Error(`等级「${target}」不属于本单品种（当前可选：${names.join(" / ")}）`);
+        throw new Error(`等级「${target}」不属于本单商品（当前可选：${names.join(" / ")}）`);
       }
     }
     const reason = input.reason.trim() || "未填写";
@@ -3099,16 +3107,16 @@ export const api = {
   },
 
   /**
-   * 调整收购品种：制单时品种已是必填（闸门在 `createOrder`），所以这条命令管的是两件
-   * 事后的事——存量单 / 被清空的单补定品种，以及磅单上写错了要改判。
+   * 调整收购商品：制单时商品已是必填（闸门在 `createOrder`），所以这条命令管的是两件
+   * 事后的事——存量单 / 被清空的单补定商品，以及磅单上写错了要改判。
    * 与 Rust `orders.rs::set_variety` 同口径：
-   * 品种必须存在且未停用；作废/拒收/已结算等终态一律拦下（改已结算是红冲的事，不是改品种的事）；
+   * 商品必须存在且未停用；作废/拒收/已结算等终态一律拦下（改已结算是红冲的事，不是改商品的事）；
    * 值没变就直接回读，既不写库也不在审计表里留"改了个寂寞"的噪音。
-   * 单价由界面按 `variety_id` 重查价目表，所以这里只换品种、不动任何价格快照。
+   * 单价由界面按 `variety_id` 重查价目表，所以这里只换商品、不动任何价格快照。
    */
   async setOrderVariety(input: {
     order_no: string;
-    /** 目标品种，null / 0 ＝ 清除品种（回到「未定品种」） */
+    /** 目标商品，null / 0 ＝ 清除商品（回到「未定商品」） */
     variety_id: number | null;
     /** 改判事由，可选（留空时审计记「未填写」） */
     reason: string;
@@ -3117,27 +3125,27 @@ export const api = {
     await sleep(120);
     const target = input.variety_id ?? null;
     const v = target == null ? undefined : varieties.find((x) => x.id === target && x.is_active !== 0);
-    if (target != null && !v) throw new Error("所选品种不存在或已停用，请重新选择");
+    if (target != null && !v) throw new Error("所选商品不存在或已停用，请重新选择");
     const o = orderOf(input.order_no);
     if (!o) return null;
     // 与 Rust `orders.rs::set_variety` 同口径：PRE_SETTLE 照旧放行；已结算但一分未付（unpaid）
-    // 放开、仅限站长——改后按新品种现行价重算货款并平移结算单；付过款仍只走红冲。
+    // 放开、仅限站长——改后按新商品现行价重算货款并平移结算单；付过款仍只走红冲。
     const postSettleEditable = o.status === "settled" && o.payment_status === "unpaid";
     if (["voided", "rejected"].includes(o.status)) {
-      throw new Error(`本单已${o.status === "voided" ? "作废" : "化验拒收"}，不能再调整品种`);
+      throw new Error(`本单已${o.status === "voided" ? "作废" : "化验拒收"}，不能再调整商品`);
     }
     if (["paid", "archived", "reversed"].includes(o.status) || (o.status === "settled" && o.payment_status !== "unpaid")) {
-      throw new Error("本单已付款，改品种请先由站长红冲");
+      throw new Error("本单已付款，改商品请先由站长红冲");
     }
     if (postSettleEditable && users.find((u) => u.id === input.operator_id)?.role !== "station_master") {
-      throw new Error("本单已结算，改品种仅限站长");
+      throw new Error("本单已结算，改商品仅限站长");
     }
     if (postSettleEditable && target == null) {
-      throw new Error("已结算的单改品种必须指定新品种：清除品种后价对不回价目表，请走红冲");
+      throw new Error("已结算的单改商品必须指定新商品：清除商品后价对不回价目表，请走红冲");
     }
     if (o.variety_id === target) return o;
     const now = localIso(new Date());
-    const before = o.variety_name ?? "未定品种";
+    const before = o.variety_name ?? "未定商品";
     o.variety_id = target;
     o.variety_code = v?.code ?? null;
     o.variety_category = v?.category ?? null;
@@ -3146,12 +3154,12 @@ export const api = {
     let repriceNote = "";
     if (postSettleEditable && target != null) {
       const live = lookupPrice(priceLists, target, o.grade, o.business_date);
-      if (!live) throw new Error("新品种在结算日没有现行价目，请先到价目表补价，或走红冲处理");
+      if (!live) throw new Error("新商品在结算日没有现行价目，请先到价目表补价，或走红冲处理");
       const wt = o.settlement_weight_01kg;
       if (wt == null) throw new Error("本单缺少结算重量，无法重算货款");
       const newGoods = amountFen(wt, live.price_fen_per_ton);
       const newPayable = newGoods - o.deduction_fee_fen;
-      if (newPayable < 0) throw new Error("按新品种现行价重算后货款小于扣款，应付金额不得为负，请先调整扣款或走红冲");
+      if (newPayable < 0) throw new Error("按新商品现行价重算后货款小于扣款，应付金额不得为负，请先调整扣款或走红冲");
       const oldGoods = o.goods_amount_fen ?? 0;
       o.price_fen_per_ton = live.price_fen_per_ton;
       o.price_list_id = live.id;
@@ -3172,7 +3180,7 @@ export const api = {
         st.payable_fen += delta;
         st.payment_status = st.paid_fen >= st.payable_fen ? "paid" : "unpaid";
       }
-      repriceNote = `，货款按新品种现行价重算 ${(oldGoods / 100).toFixed(2)}元 → ${(newGoods / 100).toFixed(2)}元`;
+      repriceNote = `，货款按新商品现行价重算 ${(oldGoods / 100).toFixed(2)}元 → ${(newGoods / 100).toFixed(2)}元`;
     }
     auditLogs.unshift({
       id: o.id,
@@ -3182,7 +3190,7 @@ export const api = {
       action: "order.variety",
       entity: "weigh_order",
       entity_no: o.order_no,
-      reason: `品种 ${before} → ${v?.name ?? "未定品种"}：${input.reason.trim() || "未填写"}${repriceNote}`,
+      reason: `商品 ${before} → ${v?.name ?? "未定商品"}：${input.reason.trim() || "未填写"}${repriceNote}`,
       authorized_by: null,
       result: "ok",
     });
@@ -3265,8 +3273,8 @@ export const api = {
    * 与 Rust `orders.rs::set_price` 同口径：
     *  - 闸门：作废 / 拒收一律拦下；已结算但一分未付（unpaid）允许改价并同步重算货款与所属结算单，
     *    付过款（partial / paid）或 paid / archived / reversed 终态仍须站长红冲（改已经收过的钱是红冲的事）；
-   *  - 偏离价目表现行价（含该品种压根没有现行价目＝手工定价）时**事由选填**，写了就留痕；
-   *  - 送了 `price_list_id` 就必须真的是该品种现行有效的那一行，否则取价来源会变成一句随手填的备注；
+   *  - 偏离价目表现行价（含该商品压根没有现行价目＝手工定价）时**事由选填**，写了就留痕；
+   *  - 送了 `price_list_id` 就必须真的是该商品现行有效的那一行，否则取价来源会变成一句随手填的备注；
    *  - 价没变就直接回读，既不动库也不在审计里留"改了个寂寞"的噪音（同 setOrderGrade）。
    */
   async setOrderPrice(input: {
@@ -3297,7 +3305,7 @@ export const api = {
       );
     }
     if (o.variety_id == null) {
-      throw new Error("本单还没有定收购品种：价对不回价目表，请先定品种再定价");
+      throw new Error("本单还没有定收购商品：价对不回价目表，请先定商品再定价");
     }
     const reason = input.reason.trim();
     const live = lookupPrice(priceLists, o.variety_id, o.grade, o.business_date);
@@ -3305,7 +3313,7 @@ export const api = {
     // 与 Rust `orders.rs::set_price` 同口径：只有真改价才留事由，且不强制（选填）
     const deviates = liveFen !== input.price_fen_per_ton;
     if (input.price_list_id != null && live?.id !== input.price_list_id) {
-      throw new Error("所选取价行与这个品种的现行价目对不上，请重新从价目表取价");
+      throw new Error("所选取价行与这个商品的现行价目对不上，请重新从价目表取价");
     }
     const listId = deviates ? (input.price_list_id ?? null) : (input.price_list_id ?? live?.id ?? null);
     // 只有真改价才留事由：照价目执行的那一遍把事由清掉（0001_init.sql:217「改价后置 NULL 并填 reason」）

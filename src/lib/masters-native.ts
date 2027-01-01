@@ -5,7 +5,7 @@
  *  1. **桌面端发 `master_*` 命令，浏览器预览回落 mock**——演示不断线，
  *     与 `lib/auth.ts` 的 `channel === "demo"` 是同一条纪律。
  *  2. **把 invoke reject 出来的字符串包成 Error**。Rust 侧业务失败回的是人话短句
- *     （"品种编码「YM」已存在"），而页面一律写 `onError: (e: Error) => e.message`；
+ *     （"商品编码「YM」已存在"），而页面一律写 `onError: (e: Error) => e.message`；
  *     不包这一层，提示就成了"保存失败：undefined"，等于把原因吞了。
  *  3. 入参原样透传：Rust 的 `*Input` 结构与 mock 的 `saveXxx` 签名逐字段同名，
  *     多出来的字段（如 `operator_id`）由 serde 忽略——操作人以会话为准，不信前端。
@@ -130,12 +130,12 @@ export const mastersApi = {
     mock.deleteQuickOption(i),
   ),
 
-  /** 品种等级字典（§9.29）：读某品种的等级；写走 input，返回后端重读的那一行 */
+  /** 商品等级字典（§9.29）：读某商品的等级；写走 input，返回后端重读的那一行 */
   varietyGrades: (varietyId: number): Promise<VarietyGrade[]> =>
     // Tauri v2 命令顶层入参按 camelCase 映射到 Rust 的 snake_case 参数（variety_id）；
     // 这里必须发 varietyId，写成 variety_id 后端取不到参数、invoke 直接失败 → 等级恒空。
     runningInTauri() ? call<VarietyGrade[]>("master_variety_grades", { varietyId }) : mock.varietyGrades(varietyId),
-  /** 全部品种的等级整表（磅单中心「等级」筛选在未选品种时列跨品种候选；含停用行，下拉按 is_active 过滤） */
+  /** 全部商品的等级整表（磅单中心「等级」筛选在未选商品时列跨商品候选；含停用行，下拉按 is_active 过滤） */
   varietyGradesAll: route<VarietyGrade[]>("master_variety_grades_all", () => mock.varietyGradesAll()),
   saveVarietyGrade: routeSave<VarietyGrade, VarietyGradeInput>("master_save_variety_grade", (i) =>
     mock.saveVarietyGrade(i),
@@ -144,7 +144,7 @@ export const mastersApi = {
     mock.deleteVarietyGrade(i),
   ),
 
-  /** 品种分类字典（§9.30）：两级分类父级；读整表，写走 input，返回后端重读的那一行 */
+  /** 商品分类字典（§9.30）：两级分类父级；读整表，写走 input，返回后端重读的那一行 */
   varietyCategories: route<VarietyCategory[]>("master_variety_categories", () => mock.varietyCategories()),
   saveVarietyCategory: routeSave<VarietyCategory, VarietyCategoryInput>("master_save_variety_category", (i) =>
     mock.saveVarietyCategory(i),

@@ -363,7 +363,7 @@ function genDay(dayOffset: number, count: number): void {
       settled_at: settled ? settledAt : null,
       paid_at: paidAt,
       voided_at: status === "voided" ? atMinute(TODAY, dayOffset, clock + 9, 0) : null,
-      void_reason: status === "voided" ? pick(["农户临时退粮，号已取故留痕", "品种录入错误，重开单", "车牌与姓名不符，撤单重登"]) : null,
+      void_reason: status === "voided" ? pick(["农户临时退粮，号已取故留痕", "商品录入错误，重开单", "车牌与姓名不符，撤单重登"]) : null,
       weigher_id: hasGross || hasTare ? weigherId : null,
       inspector_id: inspectorId,
       keeper_id: decision === "reject" ? null : keeperId,
@@ -617,7 +617,7 @@ export function buildTimeline(o: WeighOrder): TimelineEvent[] {
   const add = (at: string | null | undefined, action: string, label: string, actor: string, tone: Tone, detail?: string | null) => {
     if (at) ev.push({ at, action, label, actor, tone, detail: detail ?? undefined });
   };
-  add(o.registered_at, "order.create", "取号登记", userName(o.registered_by), "neutral", `${o.party_name} · ${o.variety_name ?? "未定品种"}`);
+  add(o.registered_at, "order.create", "取号登记", userName(o.registered_by), "neutral", `${o.party_name} · ${o.variety_name ?? "未定商品"}`);
   const q = qcOf(o.qc_report_id);
   if (q) {
     add(q.inspected_at, "qc.save", `化验 ${q.report_no}${q.is_recheck ? "（复检）" : ""}`, userName(q.inspector_id),
@@ -648,13 +648,13 @@ export function buildTimeline(o: WeighOrder): TimelineEvent[] {
   if (stl) for (const a of auditOf("settlement", stl.settle_no, "settle.revoke")) add(a.at, "settle.revoke", "作废连带撤销结算单", a.actor_name, "danger", a.reason ?? undefined);
   if (o.reversed_order_id != null) add(o.updated_at, "order.reverse", "红冲单", userName(o.registered_by), "danger", orderById(o.reversed_order_id)?.order_no);
   if (o.reverse_of_id != null) add(o.updated_at, "order.reverse", "被红冲", userName(o.registered_by), "danger", orderById(o.reverse_of_id)?.order_no);
-  // 关键信息（价/等级/品种/去向）的事后改写进链——与真库 build_timeline 同口径：审计 reason 已是
+  // 关键信息（价/等级/商品/去向）的事后改写进链——与真库 build_timeline 同口径：审计 reason 已是
   // 「字段 旧 → 新：事由」串，这里只按本单 + result='ok' 补捞渲染。车牌/备注（order.update）不碰钱
   // 不碰账，仍只留在操作日志，不进这条链。节点用 warning 色 +「改」字前缀，与主链步骤区分。
   const EDIT_LABEL: Record<string, string> = {
     "price.override": "改价",
     "order.grade": "改等级",
-    "order.variety": "改品种",
+    "order.variety": "改商品",
     "order.destination": "改去向",
   };
   for (const a of auditLogs

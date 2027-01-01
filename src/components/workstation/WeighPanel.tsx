@@ -607,7 +607,7 @@ export function WeighPanel({
               </div>
               {/*
                 单价摆在"本单实测"这一块里：农户到站问的第二句就是价，磅员得在同一处能看见、能改。
-                缺价标红——只有制单时该品种没有现行价目才会走到这一步（有现行价目的单制单就带上了），
+                缺价标红——只有制单时该商品没有现行价目才会走到这一步（有现行价目的单制单就带上了），
                 而**捕毛重之前这一格必须有价**（`lib/weigh-gate.ts` 那道闸），所以它不是提醒，是前置条件。
               */}
               <div className="flex items-center justify-between gap-2 text-sm pt-1.5">

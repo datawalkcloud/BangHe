@@ -12,7 +12,7 @@
  *  改的是本单结算价（票面按它出票，偏离价目表须写清事由，02 §F1.4）；「入仓去向」由值仓事后
  *  补录（制单时选填，见 03 §9.9），改派写 order.destination 审计、署名进 keeper_id；
  *  「补绑流转卡」把当时走「无卡制单」（06 §4.0 的现场退路）缺的那张卡补上，走的是发卡那条命令
- *  （06 §4.1，闸门与磅房里现场发卡一字不差）；「调整等级 / 改品种」走 set_grade / set_variety，
+ *  （06 §4.1，闸门与磅房里现场发卡一字不差）；「调整等级 / 改商品」走 set_grade / set_variety，
  *  已结算即闭闸只留红冲；「改车牌」走 order_update，过磅与结算期间都允许。
  * 红冲（reversals）在库里只有表和词表、没有命令，因此这里只给出跳转与说明，
  * 绝不伪装成已完成的操作（02 §F6.3 要求红冲另立新单，接口未实现）。
@@ -145,7 +145,7 @@ export function OrderDetailBody({
     enabled: order != null && can("fee.view"),
   });
   const feeDeductions = (feeDoc?.items ?? []).filter((it) => (it.record?.deduction_fen ?? 0) > 0);
-  // 改判等级下拉按本单品种的等级字典取数（§9.29）；改品种下拉取全量在册品种；
+  // 改判等级下拉按本单商品的等级字典取数（§9.29）；改商品下拉取全量在册商品；
   // 改售粮人下拉同样取全量在册档案（与制单框 PartyPicker 同源，真库侧已滤软删）
   const { options: gradeOptions } = useGradesForVariety(order?.variety_id);
   const { data: varieties = [] } = useVarieties();
@@ -287,7 +287,7 @@ export function OrderDetailBody({
     onError: (e: Error) => toast.error(e.message || "调整等级失败，请重试"),
   });
 
-  /** 原地编辑：点品种/售粮人/车牌那格就地进编辑态，选中/回车即保存，Esc 放弃；不再走按钮+弹框 */
+  /** 原地编辑：点商品/售粮人/车牌那格就地进编辑态，选中/回车即保存，Esc 放弃；不再走按钮+弹框 */
   const [editField, setEditField] = useState<"variety" | "party" | "vehicle" | null>(null);
   const [varietyValue, setVarietyValue] = useState("");
   const [partyValue, setPartyValue] = useState("");
@@ -309,11 +309,11 @@ export function OrderDetailBody({
         toast.error("调整失败：未找到该磅单");
         return;
       }
-      toast.success(`本单品种已改为 ${o.variety_name ?? "未定品种"}，已记入审计日志`);
+      toast.success(`本单商品已改为 ${o.variety_name ?? "未定商品"}，已记入审计日志`);
       setEditField(null);
       invalidate();
     },
-    onError: (e: Error) => toast.error(e.message || "调整品种失败，请重试"),
+    onError: (e: Error) => toast.error(e.message || "调整商品失败，请重试"),
   });
 
   /** 售粮人改的是货款归属：闸门在服务端（`orders.rs::set_party`），已结算未付的单结算单跟着平移 */
@@ -358,7 +358,7 @@ export function OrderDetailBody({
     onError: (e: Error) => toast.error(e.message || "修改车牌失败，请重试"),
   });
 
-  /** 进编辑态时以本单现状为准（品种/售粮人选完即存，事由留空记「未填写」） */
+  /** 进编辑态时以本单现状为准（商品/售粮人选完即存，事由留空记「未填写」） */
   const startEdit = (field: "variety" | "party" | "vehicle") => {
     if (!order) return;
     setVarietyValue(String(order.variety_id ?? ""));
@@ -511,19 +511,19 @@ export function OrderDetailBody({
             ? "当前岗位无权调整等级（需化验员、出纳或站长）"
             : null;
   /**
-   * 品种的闸门与真库 `set_variety` 同口径：作废/拒收/已付款不能改；**已结算但未付款**放开、
-   * 仅限站长（改后按新品种现行价重算货款与结算单，与改价同一套式）。岗位走 `order.variety`。
+   * 商品的闸门与真库 `set_variety` 同口径：作废/拒收/已付款不能改；**已结算但未付款**放开、
+   * 仅限站长（改后按新商品现行价重算货款与结算单，与改价同一套式）。岗位走 `order.variety`。
    */
   const varietyBlocked =
     locked
-      ? "作废/拒收的单不能再调整品种"
+      ? "作废/拒收的单不能再调整商品"
       : ["paid", "archived", "reversed"].includes(order.status) ||
           (order.status === "settled" && order.payment_status !== "unpaid")
-        ? "本单已付款，改品种请先由站长红冲"
+        ? "本单已付款，改商品请先由站长红冲"
         : order.status === "settled" && !can("order.post_settle")
-          ? "本单已结算，改品种需要「结算后改单」权限"
+          ? "本单已结算，改商品需要「结算后改单」权限"
           : !can("order.variety")
-            ? "当前岗位无权调整品种（需磅员、登记员、化验员、出纳或站长）"
+            ? "当前岗位无权调整商品（需磅员、登记员、化验员、出纳或站长）"
             : null;
   /** 车牌走真库 `order_update`（FLOOR_ROLES），过磅与结算期间都允许改，只拦岗位 */
   const vehicleBlocked = !can("order.create")
@@ -841,13 +841,13 @@ export function OrderDetailBody({
                       span: 2,
                     },
                     {
-                      label: "品种",
+                      label: "商品",
                       value: editField === "variety" ? (
                         <Choose
-                          aria-label="品种"
+                          aria-label="商品"
                           value={varietyValue}
                           onChange={(v) => varietyMut.mutate(v)}
-                          options={[{ value: "", label: "未定品种" }, ...varieties.filter((v) => v.is_active !== 0).map((v) => ({ value: String(v.id), label: `${v.name}（${v.code}）` }))]}
+                          options={[{ value: "", label: "未定商品" }, ...varieties.filter((v) => v.is_active !== 0).map((v) => ({ value: String(v.id), label: `${v.name}（${v.code}）` }))]}
                         />
                       ) : varietyBlocked ? (
                         // 闸门落下（已结算/作废/无权）就还原成纯文本，不给一支点不动的铅笔
@@ -855,7 +855,7 @@ export function OrderDetailBody({
                       ) : (
                         <button
                           type="button"
-                          title="点一下就地改品种（价随品种走，已记审计）"
+                          title="点一下就地改商品（价随商品走，已记审计）"
                           onClick={() => startEdit("variety")}
                           className="group inline-flex max-w-full items-center gap-1 rounded px-0.5 text-left hover:bg-muted"
                         >

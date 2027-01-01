@@ -5,10 +5,10 @@
  *  · CountDetailSheet —— 详情抽屉（盘点记录行与库存流水的盘点单号共用同一份）。
  *
  * 与后端 `stock_count.rs` 同源的硬口径：
- *  1. **取数快照即版本**：弹窗打开后按 仓房 × 品种 读 `stock_snapshot`（账面、待入账、
+ *  1. **取数快照即版本**：弹窗打开后按 仓房 × 商品 读 `stock_snapshot`（账面、待入账、
  *     revision）。加载失败禁止确认并提供重试；确认时服务端重算版本，旧弹窗拿旧账面
  *     提交会被拦下，必须重新核对、重新填写实盘（不得用新账面套用旧实盘数）。
- *  2. **零与空分开**：实盘留空不能当 0；填 0 要额外勾选确认「该仓此品种无库存」。
+ *  2. **零与空分开**：实盘留空不能当 0；填 0 要额外勾选确认「该仓此商品无库存」。
  *  3. **待入账排除**：有待入账量时必须勾选「实盘已排除待入账粮食」才允许确认（§6.1）。
  *  4. 账面为负＝异常账：界面醒目提示，服务端只放站长级权限并强制核查说明（§6.2/P04）。
  */
@@ -50,7 +50,7 @@ interface DialogProps {
 /* ============================================================== 新建盘点单 */
 
 export interface CountPreset {
-  /** 结存行「盘点」带入并锁定的仓房与品种 */
+  /** 结存行「盘点」带入并锁定的仓房与商品 */
   warehouse_id: number;
   variety_id: number;
 }
@@ -67,7 +67,7 @@ export function CountCreateDialog({ open, onOpenChange, preset }: DialogProps & 
   const [remark, setRemark] = useState("");
   const [pendingExcluded, setPendingExcluded] = useState(false);
   const [zeroAck, setZeroAck] = useState(false);
-  // 实盘录入时绑定的快照身份（仓|品种|版本）。库存一变，旧实盘立即失效（§6.1 确认行、
+  // 实盘录入时绑定的快照身份（仓|商品|版本）。库存一变，旧实盘立即失效（§6.1 确认行、
   // 复查 §3）——绝不允许拿旧 98 吨配新 80 吨账面自动提交
   const [entryKey, setEntryKey] = useState<string | null>(null);
   const [staleCleared, setStaleCleared] = useState(false);
@@ -75,7 +75,7 @@ export function CountCreateDialog({ open, onOpenChange, preset }: DialogProps & 
   // 清空重录同一数字也算同内容（复查 §2：换号重试会重复建单）
   const reqIds = useRef(new Map<string, string>());
 
-  // 打开即重置：页头入口空白开；结存行入口带入并锁定仓房与品种
+  // 打开即重置：页头入口空白开；结存行入口带入并锁定仓房与商品
   useEffect(() => {
     if (!open) return;
     setWh(preset?.warehouse_id ?? null);
@@ -178,7 +178,7 @@ export function CountCreateDialog({ open, onOpenChange, preset }: DialogProps & 
         <DialogHeader>
           <DialogTitle className="text-sm">新建盘点单</DialogTitle>
           <DialogDescription className="text-xs">
-            填该仓该品种的实盘总量，系统只按差额调账；账平也留单。盘点日期为系统当天，不能回填。
+            填该仓该商品的实盘总量，系统只按差额调账；账平也留单。盘点日期为系统当天，不能回填。
           </DialogDescription>
         </DialogHeader>
 
@@ -205,12 +205,12 @@ export function CountCreateDialog({ open, onOpenChange, preset }: DialogProps & 
             )}
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">品种</Label>
+            <Label className="text-xs">商品</Label>
             {preset ? (
               <Input value={`${activeVarieties.find((v) => v.id === preset.variety_id)?.name ?? ""}（带入锁定）`} readOnly disabled className="h-8" />
             ) : (
               <Choose
-                aria-label="品种"
+                aria-label="商品"
                 value={variety == null ? ALL : String(variety)}
                 onChange={(v) => setVariety(v === ALL ? null : Number(v))}
                 options={[{ value: ALL, label: "请选择" }, ...activeVarieties.map((v) => ({ value: String(v.id), label: v.name }))]}
@@ -264,7 +264,7 @@ export function CountCreateDialog({ open, onOpenChange, preset }: DialogProps & 
 
         {staleCleared ? (
           <p className="text-xs text-destructive">
-            库存或所选仓房/品种在取数后发生变化，旧的实盘重量与确认勾选已清除——请对照最新账面重新核实、重新填写实盘（不得用新账面套用旧实盘数）。
+            库存或所选仓房/商品在取数后发生变化，旧的实盘重量与确认勾选已清除——请对照最新账面重新核实、重新填写实盘（不得用新账面套用旧实盘数）。
           </p>
         ) : null}
         {countedInvalid ? <p className="text-xs text-destructive">重量最多 4 位小数，超精度请改填（禁止取整）</p> : null}
@@ -279,8 +279,8 @@ export function CountCreateDialog({ open, onOpenChange, preset }: DialogProps & 
         ) : null}
         {counted === 0 ? (
           <label className="flex items-center gap-2 rounded-md border px-3 py-2 text-xs">
-            <Checkbox checked={zeroAck} onCheckedChange={(v) => setZeroAck(v === true)} aria-label="已确认该仓此品种无库存" />
-            <span>实盘为 0：请勾选确认「已确认该仓此品种无库存」</span>
+            <Checkbox checked={zeroAck} onCheckedChange={(v) => setZeroAck(v === true)} aria-label="已确认该仓此商品无库存" />
+            <span>实盘为 0：请勾选确认「已确认该仓此商品无库存」</span>
           </label>
         ) : null}
         {negativeBook ? (
@@ -424,7 +424,7 @@ export function CountReverseDialog({ open, onOpenChange, count }: DialogProps & 
           cols={2}
           items={[
             { label: "原单", value: `${count.count_no}（${resultMeta.label}）` },
-            { label: "仓房 · 品种", value: `${count.warehouse_name} · ${count.variety_name}` },
+            { label: "仓房 · 商品", value: `${count.warehouse_name} · ${count.variety_name}` },
             { label: "当时账面", value: tonPrecise(count.book_01kg) },
             { label: "实盘", value: tonPrecise(count.counted_01kg) },
             {
@@ -443,7 +443,7 @@ export function CountReverseDialog({ open, onOpenChange, count }: DialogProps & 
         <table className="w-full rounded-md border px-3 py-2 text-xs">
           <thead>
             <tr className="text-muted-foreground">
-              <th className="py-1 text-left font-normal">仓房 · 品种</th>
+              <th className="py-1 text-left font-normal">仓房 · 商品</th>
               <th className="py-1 text-right font-normal">当前结存</th>
               <th className="py-1 text-right font-normal">红冲后预计</th>
             </tr>
@@ -553,7 +553,7 @@ export function CountDetailSheet({
                   ),
                 },
                 { label: "仓房", value: detail.warehouse_name },
-                { label: "品种", value: detail.variety_name },
+                { label: "商品", value: detail.variety_name },
                 { label: "账面（确认时）", value: tonPrecise(detail.book_01kg) },
                 { label: "待入账（确认时）", value: detail.pending_in_01kg > 0 ? `${tonPrecise(detail.pending_in_01kg)}${detail.pending_excluded ? " · 已排除" : ""}` : "—" },
                 { label: "实盘", value: tonPrecise(detail.counted_01kg) },

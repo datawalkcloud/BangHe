@@ -11,11 +11,11 @@ import { usePayeeAccount } from "@/components/business/PartyBankAccounts";
  *
  * 前端的数只用于即时反馈，落库一律以 `api.settle()` 返回为准（Rust 同口径重算一遍）。
  *
- * **品种在制单那一刻就定了**（2026-09-14 起必填），所以这一行多数时候只是把本单品种显示出来、
- * 供"磅单上写错了要改判"用。价目表的价只有"品种 + 等级"两个锚，没有品种就没有现价可言，
- * 于是结算框顶部留了一行「收购品种」——就地改判走 `order_set_variety`，
- * 换完按新品种重带单价与袋重。服务端在 `settle` 里同样拦一道（前端的闸门只是让人少跑一步），
- * 存量单没品种时也靠它补上。
+ * **商品在制单那一刻就定了**（2026-09-14 起必填），所以这一行多数时候只是把本单商品显示出来、
+ * 供"磅单上写错了要改判"用。价目表的价只有"商品 + 等级"两个锚，没有商品就没有现价可言，
+ * 于是结算框顶部留了一行「收购商品」——就地改判走 `order_set_variety`，
+ * 换完按新商品重带单价与袋重。服务端在 `settle` 里同样拦一道（前端的闸门只是让人少跑一步），
+ * 存量单没商品时也靠它补上。
  *
  * **等级那一格叫「结算等级」**（不叫「等级」）：磅单上跑着两条互不相干的等级线，化验单那个是
  * 化验员按国标的判定（`qc_report.grade`，永不改写），这里这个是"这一车按几等结钱"
@@ -37,6 +37,7 @@ import { type PaymentMethod } from "@/lib/constants";
 import { money, price as fmtPrice, rmbUpper, ton, weight } from "@/lib/format";
 import { previewSettlement } from "@/lib/calc";
 import { lookupPrice, packageDeduct01kg, settleDefaults } from "@/lib/settle-defaults";
+import { purchaseProducts } from "@/lib/product";
 import { actorId, useSession } from "@/store/session";
 import { useHotkey } from "@/hooks/useHotkey";
 import { usePaymentMethods, useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
@@ -172,7 +173,7 @@ export function SettleForm({
   const receiver = usePayeeAccount(payNow ? order.party_id : null, method);
   const [overrideReason, setOverrideReason] = useState("");
   const { options: priceOptions } = useQuickOptions("price");
-  // 结算等级下拉按本单品种的等级字典取数（§9.29），不再吃写死的全局枚举
+  // 结算等级下拉按本单商品的等级字典取数（§9.29），不再吃写死的全局枚举
   const { options: gradeOptions } = useGradesForVariety(order.variety_id);
   /**
    * 当场实付金额（分）。`null`＝没动过＝按应付全额付清（与改造前一模一样）；
@@ -187,7 +188,7 @@ export function SettleForm({
     [prices, order.variety_id, grade, order.business_date],
   );
 
-  // 换单时把默认值铺好：等级、价目表价、品种袋重、化验单扣水扣杂。
+  // 换单时把默认值铺好：等级、价目表价、商品袋重、化验单扣水扣杂。
   // 这一组值不在本组件里现算，统一走 `settleDefaults()`——工作台在净重刚定那一刻的
   // 自动挂账结算用的是同一个函数，两条路铺出来的必须是同一组数，否则同一张单会在
   // "自动结掉的数"与"框里显示的数"之间打架，而钱是以后者给人看的。
@@ -280,7 +281,7 @@ export function SettleForm({
       );
       onSettled(r);
     },
-    // 重复结算、无品种等闸门原因要原样送到操作员眼前，不许翻译成"操作失败"
+    // 重复结算、无商品等闸门原因要原样送到操作员眼前，不许翻译成"操作失败"
     onError: (e: Error) => {
       toast.error(`结算失败：${e.message || "请重试；已录入内容不会丢"}`);
       // 服务端原因带单号与条款（"本单已于…结算"），念出来没人听得懂，只念结论与"内容没丢"
@@ -289,12 +290,12 @@ export function SettleForm({
   });
 
   /**
-   * 就地改本单品种（新单制单时已定；这里管"写错了要改判"与存量单补定，服务端 `settle`
-   * 另有一道"没品种不许结算"的硬闸兜底）。
+   * 就地改本单商品（新单制单时已定；这里管"写错了要改判"与存量单补定，服务端 `settle`
+   * 另有一道"没商品不许结算"的硬闸兜底）。
    *
-   * 换完立刻按新品种重带单价与袋重：原来那个价是"上一个品种的现价"，那个袋重是"上一个品种的
+   * 换完立刻按新商品重带单价与袋重：原来那个价是"上一个商品的现价"，那个袋重是"上一个商品的
    * 默认扣量"，留着不动等于把两种粮的钱算在一张单上。这会冲掉手填过的价，所以必须出声说一句
-   * "单价已按新品种重新带出"（05 §6.5：改数的动作要能追溯到那一下操作）。
+   * "单价已按新商品重新带出"（05 §6.5：改数的动作要能追溯到那一下操作）。
    */
   const setVariety = useMutation({
     mutationFn: (variety_id: number | null) =>
@@ -313,21 +314,21 @@ export function SettleForm({
       setPrice(l?.price_fen_per_ton ?? null);
       setPkg(packageDeduct01kg(o, next));
       toast.success(
-        `品种已改为「${o.variety_name ?? "未定品种"}」，${
-          l ? `单价按价目表重带为 ${fmtPrice(l.price_fen_per_ton)}` : "该品种没有生效价，单价已清空，请手工填价"
+        `商品已改为「${o.variety_name ?? "未定商品"}」，${
+          l ? `单价按价目表重带为 ${fmtPrice(l.price_fen_per_ton)}` : "该商品没有生效价，单价已清空，请手工填价"
         }`,
       );
-      announce("品种改了，单价已按新品种重新带出", `settle-variety:${o.order_no}`);
+      announce("商品改了，单价已按新商品重新带出", `settle-variety:${o.order_no}`);
     },
-    // 真库闸门回的是人话（"已结算的单改品种请先由站长红冲"），原样送到眼前
-    onError: (e: Error) => toast.error(`品种没改成：${e.message || "请重试"}`),
+    // 真库闸门回的是人话（"已结算的单改商品请先由站长红冲"），原样送到眼前
+    onError: (e: Error) => toast.error(`商品没改成：${e.message || "请重试"}`),
   });
 
   /**
-   * 下拉里的品种：停用只挡新建（与制单下拉同一条口径），但本单已经定下的那个即便事后被停用
-   * 也要露出来——不然一张定过品种的单会在界面上显示成"没定品种"，那是把数据显示错了。
+   * 下拉里的商品：停用只挡新建（与制单下拉同一条口径），但本单已经定下的那个即便事后被停用
+   * 也要露出来——不然一张定过商品的单会在界面上显示成"没定商品"，那是把数据显示错了。
    */
-  const varietyPool = allVarieties.filter((v) => v.is_active !== 0 || v.id === order.variety_id);
+  const varietyPool = purchaseProducts(allVarieties, order.variety_id);
 
   /**
    * 不放行的原因，null = 可以提交。顺序即"卡在哪儿"的优先级，同一份文案也用在提交提示语音里。
@@ -337,7 +338,7 @@ export function SettleForm({
     orgChosen && (!chosenOrgId || chosenOrgId !== agreement?.org_party_id)
       ? { msg: "签约组织已变更，请重新选择本单收款方" }
       : order.variety_id == null
-      ? { msg: "还没定收购品种，请先在上方「收购品种」选定", field: "variety" }
+      ? { msg: "还没定收购商品，请先在上方「收购商品」选定", field: "variety" }
       : order.net_weight_01kg == null
         ? { msg: "本单净重未确定，还不能结算" }
         : hasFees && feePreviewError
@@ -406,8 +407,8 @@ export function SettleForm({
 
   function pickFromList() {
     if (!listed) {
-      toast.error("该品种该等级当前没有生效价，请到「收购价目表」维护");
-      announce("这个品种这个等级没有生效价，要手填单价", "settle-noprice");
+      toast.error("该商品该等级当前没有生效价，请到「收购价目表」维护");
+      announce("这个商品这个等级没有生效价，要手填单价", "settle-noprice");
       return;
     }
     setPrice(listed.price_fen_per_ton);
@@ -438,9 +439,9 @@ export function SettleForm({
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-col gap-0.5">
         <Label className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-          收购品种（本单按此品种计价）
+          收购商品（本单按此商品计价）
           <Choose
-            aria-label="收购品种"
+            aria-label="收购商品"
             invalid={gate?.field === "variety"}
             value={String(order.variety_id ?? "")}
             onChange={(v) => setVariety.mutate(v ? Number(v) : null)}
@@ -449,10 +450,10 @@ export function SettleForm({
             ]}
           />
         </Label>
-        {/* 品种是价目表唯一的锚：没定品种时不说清"为什么带不出价"，磅员会以为是价目表没维护 */}
+        {/* 商品是价目表唯一的锚：没定商品时不说清"为什么带不出价"，磅员会以为是价目表没维护 */}
         {order.variety_id == null && (
           <p className="text-xs text-destructive">
-            制单时没定品种，先在这里选定才能结算。
+            制单时没定商品，先在这里选定才能结算。
           </p>
         )}
       </div>
@@ -701,7 +702,7 @@ export function SettleForm({
                 ? submitLabel
                 : "确认结算并挂账（F10）"}
         </Button>
-        {/* 字段级的卡点（品种/单价/实付）已红框+红字长在控件上，这里只说不属于任何一格的原因 */}
+        {/* 字段级的卡点（商品/单价/实付）已红框+红字长在控件上，这里只说不属于任何一格的原因 */}
         {blocked && gate?.field == null && <p className="text-xs text-warning">{blocked}</p>}
         {!agencyPayee && !payNow && allowCredit && <ToneBadge tone="warning">本单将全额挂账，之后凭结算凭证核销</ToneBadge>}
         {payNow && creditFen != null && creditFen > 0 && (

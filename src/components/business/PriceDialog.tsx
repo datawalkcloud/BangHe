@@ -143,7 +143,7 @@ export function PriceDialog({
         </div>
 
         {order.variety_id == null && (
-          <p className="text-xs text-destructive">本单还没定收购品种，先定品种再定价。</p>
+          <p className="text-xs text-destructive">本单还没定收购商品，先定商品再定价。</p>
         )}
 
         {preview ? (

@@ -1,16 +1,16 @@
 /**
  * 库存账（02 §M11、03 §9.23、§9.46–§9.48）：结存矩阵 + 出入库流水 + 调拨/盘点/损耗。
  *
- * 五个视图是一件事的五面，放在一页里、共用同一套仓房/品种筛选（统一入口 `/stock`，
+ * 五个视图是一件事的五面，放在一页里、共用同一套仓房/商品筛选（统一入口 `/stock`，
  * 左侧菜单不加项——设计稿「库存台账最终布局」）：
- *  · **结存**回答「这个仓这个品种还剩多少、还能出多少」，行尾就地发起 调拨/盘点/损耗；
+ *  · **结存**回答「这个仓这个商品还剩多少、还能出多少」，行尾就地发起 调拨/盘点/损耗；
  *  · **流水**回答「这个数是怎么来的」——每格都能下钻到自己那几条原始记录；
  *  · **调拨记录**（0061）回答「粮在仓房之间怎么挪的」——一张单一行，红冲留全痕；
  *  · **库存盘点**（0062）回答「这个仓实际还剩多少」——只记差额，账平也留单；
  *  · **损耗管理**（0062）回答「哪次作业减少了多少」——一条出仓，不碰钱。
  *
  * 三条口径在界面上必须说清楚（都来自 `stock.rs`，这里不重算）：
- *  1. 结存 = Σ入 − Σ出，按 **仓房 × 品种**；货位不参与结存。
+ *  1. 结存 = Σ入 − Σ出，按 **仓房 × 商品**；货位不参与结存。
  *  2. 入库只认**已结算**的数量；已卸磅未结算的另出一列「待入账」，不在结存里。
  *  3. 结存可以为负（超库存出库不拦车），负数行标红；调拨/盘点/损耗的确认则是硬闸。
  *  「更多」里的新建入口只在 结存/流水/调拨 三个标签出现；盘点、损耗标签页头直接放
@@ -197,7 +197,7 @@ export function StockPage() {
     setLossDetailId(id);
     setLossDetailOpen(true);
   }
-  /** 损耗弹窗里的「查看近期流水」入口（§7.2）：带上当前仓/品种切到流水标签 */
+  /** 损耗弹窗里的「查看近期流水」入口（§7.2）：带上当前仓/商品切到流水标签 */
   function openLedgerFromLoss(w: number | null, v: number | null) {
     setLossCreateOpen(false);
     setWh(w);
@@ -227,23 +227,23 @@ export function StockPage() {
   const totalBalance = rows.reduce((s, r) => s + r.balance_01kg, 0);
   const negative = rows.filter((r) => r.balance_01kg < 0);
 
-  /** 行内调拨的禁用原因：结存≤0、仓房停用、品种停用、未指定品种。给出人话，禁用但说得出为什么。 */
+  /** 行内调拨的禁用原因：结存≤0、仓房停用、商品停用、未指定商品。给出人话，禁用但说得出为什么。 */
   function transferDisabledReason(r: StockBalanceRow): string | null {
     const whRow = warehouses.find((w) => w.id === r.warehouse_id);
     if (whRow && whRow.is_active !== 1) return "仓房已停用";
-    if (r.variety_id == null) return "未指定品种的期初量不得挪给某一品种";
+    if (r.variety_id == null) return "未指定商品的期初量不得挪给某一商品";
     const vRow = varieties.find((v) => v.id === r.variety_id);
-    if (vRow && vRow.is_active !== 1) return "品种已停用";
+    if (vRow && vRow.is_active !== 1) return "商品已停用";
     if (r.balance_01kg <= 0) return "结存不大于零，无粮可调";
     return null;
   }
-  /** 盘点比调拨宽：零库存、负结存都允许（§6.1）；只有档案停用与未定品种拦。 */
+  /** 盘点比调拨宽：零库存、负结存都允许（§6.1）；只有档案停用与未定商品拦。 */
   function countDisabledReason(r: StockBalanceRow): string | null {
     const whRow = warehouses.find((w) => w.id === r.warehouse_id);
     if (whRow && whRow.is_active !== 1) return "仓房已停用";
-    if (r.variety_id == null) return "未指定品种的期初量请先核实归属再盘点";
+    if (r.variety_id == null) return "未指定商品的期初量请先核实归属再盘点";
     const vRow = varieties.find((v) => v.id === r.variety_id);
-    if (vRow && vRow.is_active !== 1) return "品种已停用";
+    if (vRow && vRow.is_active !== 1) return "商品已停用";
     return null;
   }
   /** 损耗只扣已入账库存：零库存禁止报损（§布局「零库存允许盘点，禁止调出或报损」）。 */
@@ -311,7 +311,7 @@ export function StockPage() {
           ),
       },
       { key: "party", header: "往来单位", cell: (r) => orDash(r.party_name) },
-      { key: "variety", header: "品种 / 等级", cell: (r) => `${orDash(r.variety_name)}${r.grade ? ` · ${r.grade}` : ""}` },
+      { key: "variety", header: "商品 / 等级", cell: (r) => `${orDash(r.variety_name)}${r.grade ? ` · ${r.grade}` : ""}` },
       { key: "wh", header: "仓房", cell: (r) => orDash(r.warehouse_name) },
       {
         key: "qty",
@@ -367,7 +367,7 @@ export function StockPage() {
         toast.error("当前筛选结果为空，没有可导出的行");
         return;
       }
-      const headers = ["记账时间", "业务日期", "本次方向", "业务类型", "凭据单据", "往来单位", "品种", "等级", "仓房", "变动量吨", "金额元", "经办", "备注"];
+      const headers = ["记账时间", "业务日期", "本次方向", "业务类型", "凭据单据", "往来单位", "商品", "等级", "仓房", "变动量吨", "金额元", "经办", "备注"];
       const data = collected.map((r) => [
         dateTime(r.operated_at),
         r.business_date,
@@ -405,7 +405,7 @@ export function StockPage() {
           </button>
         ),
       },
-      { key: "variety", header: "品种", cell: (r) => r.variety_name },
+      { key: "variety", header: "商品", cell: (r) => r.variety_name },
       { key: "from", header: "调出仓", cell: (r) => r.from_warehouse_name },
       { key: "to", header: "调入仓", cell: (r) => r.to_warehouse_name },
       { key: "weight", header: "重量", align: "right", cell: (r) => <span className="tnum">{tonPrecise(r.weight_01kg)}</span>, sortValue: (r) => r.weight_01kg },
@@ -455,7 +455,7 @@ export function StockPage() {
         ),
       },
       { key: "wh", header: "仓房", cell: (r) => r.warehouse_name },
-      { key: "variety", header: "品种", cell: (r) => r.variety_name },
+      { key: "variety", header: "商品", cell: (r) => r.variety_name },
       { key: "book", header: "账面", align: "right", cell: (r) => <span className="tnum">{tonPrecise(r.book_01kg)}</span>, sortValue: (r) => r.book_01kg },
       { key: "counted", header: "实盘", align: "right", cell: (r) => <span className="tnum">{tonPrecise(r.counted_01kg)}</span>, sortValue: (r) => r.counted_01kg },
       {
@@ -519,7 +519,7 @@ export function StockPage() {
         ),
       },
       { key: "wh", header: "仓房", cell: (r) => r.warehouse_name },
-      { key: "variety", header: "品种", cell: (r) => r.variety_name },
+      { key: "variety", header: "商品", cell: (r) => r.variety_name },
       { key: "type", header: "类型", cell: (r) => STOCK_LOSS_TYPE[r.loss_type]?.label ?? r.loss_type },
       { key: "loss", header: "损耗量", align: "right", cell: (r) => <span className="tnum">{tonPrecise(r.loss_01kg)}</span>, sortValue: (r) => r.loss_01kg },
       {
@@ -707,7 +707,7 @@ export function StockPage() {
       />
 
       <div className={PAGE_CARD}>
-        {/* 五个视图共用这一排仓房 + 品种筛选：从结存某一格下钻到流水/调拨/盘点/损耗，靠的就是同一组条件 */}
+        {/* 五个视图共用这一排仓房 + 商品筛选：从结存某一格下钻到流水/调拨/盘点/损耗，靠的就是同一组条件 */}
         <div className="filter-bar mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-2">
           <InlineField label="仓房" className="w-48">
             <Choose
@@ -723,9 +723,9 @@ export function StockPage() {
               options={[{ value: ALL, label: "全部" }, ...warehouses.map((w) => ({ value: String(w.id), label: `${w.code} ${w.name}` }))]}
             />
           </InlineField>
-          <InlineField label="品种" className="w-40">
+          <InlineField label="商品" className="w-40">
             <Choose
-              aria-label="品种"
+              aria-label="商品"
               className={bareControl}
               value={variety == null ? ALL : String(variety)}
               onChange={(v) => {
@@ -900,15 +900,15 @@ export function StockPage() {
                   </CardTitle>
                   <CardAction>
                     <span className="tnum text-xs text-muted-foreground">
-                      在库 {ton(g.cells.reduce((s, c) => s + c.balance_01kg, 0))} · {g.cells.length} 个品种
+                      在库 {ton(g.cells.reduce((s, c) => s + c.balance_01kg, 0))} · {g.cells.length} 个商品
                     </span>
                   </CardAction>
                 </CardHeader>
                 <CardContent className="p-0">
                 <DataTable
                   columns={[
-                    { key: "variety", header: "品种", cell: (r) => orDash(r.variety_name ?? (r.variety_id == null ? "未定品种" : null)) },
-                    { key: "grade", header: "等级口径", cell: () => <span className="text-xs text-muted-foreground">按品种汇总，不分等级</span> },
+                    { key: "variety", header: "商品", cell: (r) => orDash(r.variety_name ?? (r.variety_id == null ? "未定商品" : null)) },
+                    { key: "grade", header: "等级口径", cell: () => <span className="text-xs text-muted-foreground">按商品汇总，不分等级</span> },
                     { key: "in", header: "累计入仓", align: "right", cell: (r) => <span className="tnum">{ton(r.in_01kg)}</span>, sortValue: (r) => r.in_01kg },
                     { key: "out", header: "累计出仓", align: "right", cell: (r) => <span className="tnum">{ton(r.out_01kg)}</span>, sortValue: (r) => r.out_01kg },
                     {

@@ -8,7 +8,7 @@
  * （与 `calc.ts` 的试算同一条纪律：算钱的规则只写一份）。
  *
  * 所以这里收的是：
- *  - `lookupPrice`：价目表取现行价（品种 + 等级两个锚，缺一不可）；
+ *  - `lookupPrice`：价目表取现行价（商品 + 等级两个锚，缺一不可）；
  *  - `settleDefaults`：开框/自动结算时那一组默认值（等级、单价、四项扣重、费用扣款）；
  *  - `postWeighAction`：净重刚定之后到底走哪条路（纯函数，只有结论，话术归调用方）。
  *
@@ -19,10 +19,10 @@ import { previewSettlement, roundHalfUp } from "@/lib/calc";
 import type { GrainVariety, PriceList, QcReport, WeighOrder } from "@/mock/types";
 
 /**
- * 从价目表取现行价：先按品种+等级精确命中，命不中退回同品种最近生效的一条。
+ * 从价目表取现行价：先按商品+等级精确命中，命不中退回同商品最近生效的一条。
  *
- * 品种为 `null` 一律回 `null`：价目表唯一的锚就是品种——没有品种就没有"现价"可言，
- * 界面据此走「价目表无现行价」那一支，绝不拿别的品种的价凑数。
+ * 商品为 `null` 一律回 `null`：价目表唯一的锚就是商品——没有商品就没有"现价"可言，
+ * 界面据此走「价目表无现行价」那一支，绝不拿别的商品的价凑数。
  */
 export function lookupPrice(prices: PriceList[], varietyId: number | null, grade: string | null, date: string): PriceList | null {
   if (varietyId == null) return null;
@@ -53,7 +53,7 @@ export interface SettleDefaults {
 }
 
 /**
- * 品种默认扣包折算成 0.1kg。**比例与固定公斤的取舍只判这一处**：档案里
+ * 商品默认扣包折算成 0.1kg。**比例与固定公斤的取舍只判这一处**：档案里
  * `default_package_deduct_001pct` 非空且 > 0 就按比例扣净重，否则用固定公斤数。
  * 两列谁赢不设开关列——"模式是比例、比例却是空"这种自相矛盾的行判不出来，
  * 也不该由磅房猜。
@@ -75,12 +75,12 @@ export function varietyPackageDeduct01kg(v: GrainVariety | null | undefined, net
  * 结算那一格袋重该铺什么。**这里不能照抄上面的 `??` 范式**，它是本文件最容易踩空的一处：
  * `weigh_order.package_deduct_01kg` 是非空列（0001 建表 `NOT NULL DEFAULT 0`），而全库只有
  * `orders.rs::settle` 会写它——未结算单上那个 0 是建表默认，不是"磅员说了不扣"。
- * 从前写的正是 `order.package_deduct_01kg ?? 品种默认`，左边永不为 null，
+ * 从前写的正是 `order.package_deduct_01kg ?? 商品默认`，左边永不为 null，
  * 于是档案里的「默认扣包」在桌面端一次都没生效过；issue #3 要加的比例档会被同一句话挡住。
  *
  * 所以按"结没结算过"分两支：
- *  - 没结算过：0 就是还没人填，铺品种默认（比例优先，见 `varietyPackageDeduct01kg`）；
- *  - 已结算：那一格是当场填进账的数，填 0＝不用袋子也照原样读回来，品种插不上手。
+ *  - 没结算过：0 就是还没人填，铺商品默认（比例优先，见 `varietyPackageDeduct01kg`）；
+ *  - 已结算：那一格是当场填进账的数，填 0＝不用袋子也照原样读回来，商品插不上手。
  */
 export function packageDeduct01kg(order: WeighOrder, variety: GrainVariety | null): number {
   if (order.settled_at != null || order.package_deduct_01kg !== 0) return order.package_deduct_01kg;
@@ -128,8 +128,8 @@ export function settleDefaults(
  * 预估值只用"此刻已经知道的东西"，每一条都对着 `settleDefaults` 的兜底顺序：
  *  - 单价：磅单上已定的价（制单带的挂牌价、或磅房事后改的价）。没有价就没有预估可言，回 null；
  *  - 扣水 / 扣杂：磅单还没记（未结算就是没记）→ 拿**化验建议**；
- *  - 袋重 / 其他扣 / 扣款：磅单现值（未结算时那一列还是建表默认的那个 0）。**品种默认扣包
- *    不在这一支里**：它由 `settleDefaults` 在结算那一刻才铺进框，而票面渲染拿不到品种档案。
+ *  - 袋重 / 其他扣 / 扣款：磅单现值（未结算时那一列还是建表默认的那个 0）。**商品默认扣包
+ *    不在这一支里**：它由 `settleDefaults` 在结算那一刻才铺进框，而票面渲染拿不到商品档案。
  *    所以配了默认扣包的站点，票面预估会比结算框少扣那一笔——既有口径，不是本次改动带来的。
  *
  * 公式走 `previewSettlement`——与结算框的即时试算**同一份**，绝不另写一套：票面那个预估值与

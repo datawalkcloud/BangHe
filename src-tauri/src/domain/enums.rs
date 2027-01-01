@@ -327,8 +327,10 @@ crate::db_enum! {
     /// 纸型（§9.3.1 `print_paper`、§9.19 `print_log.paper`）。
     /// thermal80 是现场实机（斯普瑞特 SPRT 80mm，ESC/POS Font A 实测一行 48 列）。
     /// 注意：`print_log.paper` 目前文档未要求 CHECK，见 §3.6 待拍板清单。
+    /// A5 与前端 `src/lib/constants.ts::PaperKind`、§9 文档值域同步；否则模板选 A5 后留痕会在后端枚举侧失配。
     PaperKind {
         A4 => "A4",
+        A5 => "A5",
         Dot241 => "dot241",
         Thermal58 => "thermal58",
         Thermal80 => "thermal80",
@@ -575,6 +577,27 @@ crate::db_enum! {
     }
 }
 crate::db_enum! {
+    /// 商品类型（0068，§9.8 `grain_variety.kind`）：原料、成品、副产品、一般商品。
+    /// 存量粮食默认按原料迁移；非粮商品可建成一般商品，加工产出可显式选成品/副产品。
+    ProductKind {
+        Raw => "raw",
+        Finished => "finished",
+        Byproduct => "byproduct",
+        Goods => "goods",
+    }
+}
+
+crate::db_enum! {
+    /// 商品基本单位（0068，§9.8 `grain_variety.base_unit`）：公斤、件、袋。
+    /// 首期库存流水仍统一按 0.1kg 记账；本列主要用于商品档案展示和后续业务模式选择。
+    ProductBaseUnit {
+        Kg => "kg",
+        Piece => "piece",
+        Bag => "bag",
+    }
+}
+
+crate::db_enum! {
     /// 出库计价模式（0066，§9.28 `outbound_order.sale_mode`）：称重或按件。
     /// 按件只是**数钱方式**不同——净重折进 `net_weight_01kg`，库存账仍是同一条流水。
     OutboundSaleMode {
@@ -641,6 +664,15 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "StockLossStatus", values: StockLossStatus::VALUES, table: Some("stock_loss"), column: "status", ts: Some("StockLossStatus"), ts_strict: true },
     EnumSpec { rust: "StockLossType", values: StockLossType::VALUES, table: Some("stock_loss"), column: "loss_type", ts: Some("StockLossType"), ts_strict: true },
     EnumSpec { rust: "StockLossCalcMode", values: StockLossCalcMode::VALUES, table: Some("stock_loss"), column: "calc_mode", ts: Some("StockLossCalcMode"), ts_strict: true },
+    // 商品主档（0068，§9.8）：类型/单位/进销角色四列建表带 CHECK。角色两列沿用通用 0/1，
+    // 不登记前端严格枚举，保证旧客户端只读也能继续显示。
+    EnumSpec { rust: "ProductKind", values: ProductKind::VALUES, table: Some("grain_variety"), column: "kind", ts: None, ts_strict: false },
+    EnumSpec { rust: "ProductBaseUnit", values: ProductBaseUnit::VALUES, table: Some("grain_variety"), column: "base_unit", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("grain_variety"), column: "purchase_enabled", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("grain_variety"), column: "sale_enabled", ts: None, ts_strict: false },
+    EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("product_purchase_profile"), column: "qc_required", ts: None, ts_strict: false },
+    // 销售画像复用出库计价模式值域，出库按件档案默认与单据按件模式同语义
+    EnumSpec { rust: "OutboundSaleMode", values: OutboundSaleMode::VALUES, table: Some("product_sale_profile"), column: "sale_mode", ts: Some("OutboundSaleMode"), ts_strict: true },
     // 出库计价模式（0066，§9.28）：建表带 CHECK，三处同源必须一起走
     EnumSpec { rust: "OutboundSaleMode", values: OutboundSaleMode::VALUES, table: Some("outbound_order"), column: "sale_mode", ts: Some("OutboundSaleMode"), ts_strict: true },
     // 加工业务（0065，§9.49/§9.51）：状态四态与产出行角色两处同源

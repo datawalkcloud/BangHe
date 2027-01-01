@@ -368,7 +368,8 @@ fn create_rejects_invalid_input_without_writing() {
         ("停用品种", input("c3", a, b, dd, 100_000)),
         ("零重量", input("c4", a, b, xm, 0)),
         ("负重量", input("c5", a, b, xm, -1)),
-        ("未来日期", TransferCreateInput { business_date: "2027-01-01".into(), ..input("c6", a, b, xm, 100_000) }),
+        // 用例不能钉死自然日：到 2027 年那天就不再是「未来」。用一个固定远期哨兵，避免跨年时假红。
+        ("未来日期", TransferCreateInput { business_date: "2999-12-31".into(), ..input("c6", a, b, xm, 100_000) }),
         ("坏格式", TransferCreateInput { business_date: "2026/12/29".into(), ..input("c7", a, b, xm, 100_000) }),
         ("空请求标识", TransferCreateInput { request_id: "   ".into(), ..input("c8", a, b, xm, 100_000) }),
     ];

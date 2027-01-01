@@ -18,7 +18,7 @@
  *    `windowApi` 关窗行为（走的也是 `user_preference`，只是键名与解析归 `window-native`）、
  *    `devicesApi` 设备台账、`searchApi` 全局搜索
  *  - `outboundApi` 粮食出库单（02 §M11）与库存账：出库单据的增改过账作废红冲、
- *    仓房 × 品种结存矩阵、出入库流水
+ *    仓房 × 商品结存矩阵、出入库流水
  *
  * 两类**故意不进这条链**的旁路：本机外设命令（`lib/native.ts` 的读卡器与打印机，回参是
  * `{ available, data, error }` 而不是裸数据，因为"没有通道"是常态）和高频读数流

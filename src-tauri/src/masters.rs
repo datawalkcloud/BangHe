@@ -120,6 +120,22 @@ pub struct Variety {
     pub default_package_deduct_001pct: Option<i64>,
     pub sort_order: i64,
     pub is_active: i64,
+    /// 商品类型（0068）：raw 原料 / finished 成品 / byproduct 副产品 / goods 一般商品
+    pub kind: String,
+    /// 基本计量单位（0068）：kg / piece / bag；首期用于展示与业务模式选择，库存仍按 0.1kg 记账
+    pub base_unit: String,
+    /// 是否参与进货/收购场景（0068）；存量默认 1，保证老站点下拉与流程不变
+    pub purchase_enabled: i64,
+    /// 是否参与销售/出库场景（0068）；存量默认 1
+    pub sale_enabled: i64,
+    /// 进货画像：是否强制质检（非粮商品可关；关闭后检测项目可为空）
+    pub qc_required: i64,
+    /// 销售画像：按重量 weight / 按件·按袋 piece
+    pub sale_mode: String,
+    /// 销售画像：默认袋型（可空）
+    pub default_bag_type_id: Option<i64>,
+    /// 销售画像：默认单件/单袋重量（0.1kg，可空）
+    pub default_piece_weight_01kg: Option<i64>,
     /// 站长按 §9.31 给「品种」这个对象加的自定义字段值（含已停用字段的旧值）。
     /// 与 `orders::Party.custom_fields` 同一形状；`map_variety` 一律给空，由取用侧挂上。
     #[serde(default)]
@@ -231,6 +247,24 @@ pub struct VarietyInput {
     pub sort_order: i64,
     #[serde(default = "enabled")]
     pub is_active: i64,
+    /// 以下为 0068 商品主档/画像字段。全部 `Option`：老客户端不传时，更新保留旧值、新建取保守默认，
+    /// 保证老版本前端/脚本继续调用同一命令不报错、不改变原有进销行为。
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub base_unit: Option<String>,
+    #[serde(default)]
+    pub purchase_enabled: Option<i64>,
+    #[serde(default)]
+    pub sale_enabled: Option<i64>,
+    #[serde(default)]
+    pub qc_required: Option<i64>,
+    #[serde(default)]
+    pub sale_mode: Option<String>,
+    #[serde(default)]
+    pub default_bag_type_id: Option<i64>,
+    #[serde(default)]
+    pub default_piece_weight_01kg: Option<i64>,
     /// 站长按 §9.31 给品种填的自定义字段值。缺键＝这次不碰值表（与 `PartySaveInput` 同一口径）；
     /// 传了则按该品种当前分类可见的启用字段解释：非空写入、空串清空、不在可见集里的不动。
     #[serde(default)]
@@ -321,10 +355,26 @@ pub struct StaffInput {
 // ------------------------------------------------------------------ 纯库操作
 // 全部收 `&Connection`，命令层只负责取锁与会话，测试因此可以不连 Tauri 直接跑。
 
-const VARIETY_COLS: &str = "id, code, name, COALESCE(category, ''),
-        std_moisture_001pct, std_impurity_001pct, std_unsound_001pct,
-        std_bulk_density, reject_moisture_001pct, enabled_indicators_json,
-        default_package_deduct_01kg, default_package_deduct_001pct, sort_order, is_active";
+const VARIETY_COLS: &str = "v.id, v.code, v.name, COALESCE(v.category, ''),
+        COALESCE(pp.std_moisture_001pct, v.std_moisture_001pct),
+        COALESCE(pp.std_impurity_001pct, v.std_impurity_001pct),
+        COALESCE(pp.std_unsound_001pct, v.std_unsound_001pct),
+        COALESCE(pp.std_bulk_density, v.std_bulk_density),
+        COALESCE(pp.reject_moisture_001pct, v.reject_moisture_001pct),
+        COALESCE(pp.enabled_indicators_json, v.enabled_indicators_json, '[]'),
+        COALESCE(pp.default_package_deduct_01kg, v.default_package_deduct_01kg, 0),
+        COALESCE(pp.default_package_deduct_001pct, v.default_package_deduct_001pct),
+        v.sort_order, v.is_active,
+        COALESCE(v.kind, 'raw'), COALESCE(v.base_unit, 'kg'),
+        COALESCE(v.purchase_enabled, 1), COALESCE(v.sale_enabled, 1),
+        COALESCE(pp.qc_required, 1),
+        COALESCE(sp.sale_mode, 'weight'), sp.default_bag_type_id, sp.default_piece_weight_01kg";
+
+/// 商品主档读取统一走这三表 LEFT JOIN：即使旧库里画像行暂缺，也回退到主档旧列/保守默认值，
+/// 老站点的「品种」在下拉和打印里照常出现（迁移 0068 会回填，但读取侧仍保留兜底）。
+const VARIETY_FROM: &str = "grain_variety v
+        LEFT JOIN product_purchase_profile pp ON pp.product_id = v.id
+        LEFT JOIN product_sale_profile sp ON sp.product_id = v.id";
 
 fn map_variety(r: &rusqlite::Row<'_>) -> rusqlite::Result<Variety> {
     let indicators: String = r.get(9)?;
@@ -344,6 +394,14 @@ fn map_variety(r: &rusqlite::Row<'_>) -> rusqlite::Result<Variety> {
         default_package_deduct_001pct: r.get(11)?,
         sort_order: r.get(12)?,
         is_active: r.get(13)?,
+        kind: r.get(14)?,
+        base_unit: r.get(15)?,
+        purchase_enabled: r.get(16)?,
+        sale_enabled: r.get(17)?,
+        qc_required: r.get(18)?,
+        sale_mode: r.get(19)?,
+        default_bag_type_id: r.get(20)?,
+        default_piece_weight_01kg: r.get(21)?,
         // 值不在 VARIETY_COLS 里：要另读一张值表，由 `attach_variety_fields` 显式挂，
         // 免得每次内部读品种（价目、化验那边也在读）都白跑一趟
         custom_fields: Vec::new(),
@@ -359,8 +417,8 @@ fn attach_variety_fields(conn: &Connection, v: &mut Variety) -> Result<(), Strin
 pub fn list_varieties(conn: &Connection) -> Result<Vec<Variety>, String> {
     // §3.4 档案表软删除：所有查询必须带 deleted_at IS NULL，没有例外
     let sql = format!(
-        "SELECT {VARIETY_COLS} FROM grain_variety
-         WHERE deleted_at IS NULL ORDER BY sort_order, code"
+        "SELECT {VARIETY_COLS} FROM {VARIETY_FROM}
+         WHERE v.deleted_at IS NULL ORDER BY v.sort_order, v.code"
     );
     let mut stmt = conn
         .prepare(&sql)
@@ -383,7 +441,7 @@ pub fn list_varieties(conn: &Connection) -> Result<Vec<Variety>, String> {
 
 fn variety_by_id(conn: &Connection, id: i64) -> Result<Variety, String> {
     let mut row = conn.query_row(
-        &format!("SELECT {VARIETY_COLS} FROM grain_variety WHERE id = ?1"),
+        &format!("SELECT {VARIETY_COLS} FROM {VARIETY_FROM} WHERE v.id = ?1"),
         params![id],
         map_variety,
     ).map_err(|e| format!("品种保存后读取失败：{e}"))?;
@@ -406,6 +464,101 @@ fn ensure_variety_code_free(conn: &Connection, code: &str, self_id: Option<i64>)
     Ok(())
 }
 
+fn norm_product_flag(v: i64, what: &str) -> Result<i64, String> {
+    if v == 0 || v == 1 {
+        Ok(v)
+    } else {
+        Err(format!("{what}只能是 0 或 1"))
+    }
+}
+
+fn norm_product_kind(s: &str) -> Result<String, String> {
+    let v = s.trim();
+    if matches!(v, "raw" | "finished" | "byproduct" | "goods") {
+        Ok(v.to_string())
+    } else {
+        Err("商品类型只能是原料/成品/副产品/一般商品".into())
+    }
+}
+
+fn norm_base_unit(s: &str) -> Result<String, String> {
+    let v = s.trim();
+    if matches!(v, "kg" | "piece" | "bag") {
+        Ok(v.to_string())
+    } else {
+        Err("基本单位只能是 kg/件/袋".into())
+    }
+}
+
+fn norm_sale_mode(s: &str) -> Result<String, String> {
+    let v = s.trim();
+    if matches!(v, "weight" | "piece") {
+        Ok(v.to_string())
+    } else {
+        Err("销售方式只能是按重量或按件/袋".into())
+    }
+}
+
+/// 商品两张可选画像的写入快照（0068）。主档旧列仍双写，保持旧备份/旧查询可读。
+struct ProductProfileWrite<'a> {
+    qc_required: i64,
+    std_moisture_001pct: Option<i64>,
+    std_impurity_001pct: Option<i64>,
+    std_unsound_001pct: Option<i64>,
+    std_bulk_density: Option<i64>,
+    reject_moisture_001pct: Option<i64>,
+    enabled_indicators_json: &'a str,
+    default_package_deduct_01kg: i64,
+    default_package_deduct_001pct: Option<i64>,
+    sale_mode: &'a str,
+    default_bag_type_id: Option<i64>,
+    default_piece_weight_01kg: Option<i64>,
+}
+
+fn upsert_product_profiles(conn: &Connection, product_id: i64, p: &ProductProfileWrite<'_>, ts: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO product_purchase_profile (
+             product_id, qc_required,
+             std_moisture_001pct, std_impurity_001pct, std_unsound_001pct,
+             std_bulk_density, reject_moisture_001pct,
+             enabled_indicators_json, default_package_deduct_01kg, default_package_deduct_001pct,
+             created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+         ON CONFLICT(product_id) DO UPDATE SET
+             qc_required = excluded.qc_required,
+             std_moisture_001pct = excluded.std_moisture_001pct,
+             std_impurity_001pct = excluded.std_impurity_001pct,
+             std_unsound_001pct = excluded.std_unsound_001pct,
+             std_bulk_density = excluded.std_bulk_density,
+             reject_moisture_001pct = excluded.reject_moisture_001pct,
+             enabled_indicators_json = excluded.enabled_indicators_json,
+             default_package_deduct_01kg = excluded.default_package_deduct_01kg,
+             default_package_deduct_001pct = excluded.default_package_deduct_001pct,
+             updated_at = excluded.updated_at",
+        params![
+            product_id, p.qc_required,
+            p.std_moisture_001pct, p.std_impurity_001pct, p.std_unsound_001pct,
+            p.std_bulk_density, p.reject_moisture_001pct,
+            p.enabled_indicators_json, p.default_package_deduct_01kg, p.default_package_deduct_001pct,
+            ts,
+        ],
+    )
+    .map_err(|e| format!("保存商品进货属性失败：{e}"))?;
+    conn.execute(
+        "INSERT INTO product_sale_profile (
+             product_id, sale_mode, default_bag_type_id, default_piece_weight_01kg, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+         ON CONFLICT(product_id) DO UPDATE SET
+             sale_mode = excluded.sale_mode,
+             default_bag_type_id = excluded.default_bag_type_id,
+             default_piece_weight_01kg = excluded.default_piece_weight_01kg,
+             updated_at = excluded.updated_at",
+        params![product_id, p.sale_mode, p.default_bag_type_id, p.default_piece_weight_01kg, ts],
+    )
+    .map_err(|e| format!("保存商品销售属性失败：{e}"))?;
+    Ok(())
+}
+
 pub fn save_variety(conn: &Connection, actor: &AuthProfile, input: VarietyInput) -> Result<Variety, String> {
     let mut code = input.code.trim().to_uppercase();
     let name = input.name.trim().to_string();
@@ -418,12 +571,83 @@ pub fn save_variety(conn: &Connection, actor: &AuthProfile, input: VarietyInput)
             None => next_code(conn, "SELECT COUNT(*) FROM grain_variety WHERE code = ?1", "V", 2, "品种")?,
         };
     }
-    if input.enabled_indicators.is_empty() {
+    // 0068 商品主档与双画像：老客户端不传新字段时保留原值 / 取保守默认，原进销行为不变
+    let existing = match input.id {
+        Some(id) => Some(variety_by_id(conn, id)?),
+        None => None,
+    };
+    let kind = match input.kind.as_deref() {
+        Some(s) => norm_product_kind(s)?,
+        None => existing.as_ref().map(|v| v.kind.clone()).unwrap_or_else(|| "goods".into()),
+    };
+    let base_unit = match input.base_unit.as_deref() {
+        Some(s) => norm_base_unit(s)?,
+        None => existing.as_ref().map(|v| v.base_unit.clone()).unwrap_or_else(|| "kg".into()),
+    };
+    let purchase_enabled = match input.purchase_enabled {
+        Some(v) => norm_product_flag(v, "参与进货")?,
+        None => existing.as_ref().map(|v| v.purchase_enabled).unwrap_or(1),
+    };
+    let sale_enabled = match input.sale_enabled {
+        Some(v) => norm_product_flag(v, "参与销售")?,
+        None => existing.as_ref().map(|v| v.sale_enabled).unwrap_or(1),
+    };
+    let qc_required = match input.qc_required {
+        Some(v) => norm_product_flag(v, "强制质检")?,
+        None => existing.as_ref().map(|v| v.qc_required).unwrap_or(1),
+    };
+    let sale_mode = match input.sale_mode.as_deref() {
+        Some(s) => norm_sale_mode(s)?,
+        None => existing.as_ref().map(|v| v.sale_mode.clone()).unwrap_or_else(|| "weight".into()),
+    };
+    let has_sale_profile_input = input.sale_mode.is_some()
+        || input.default_bag_type_id.is_some()
+        || input.default_piece_weight_01kg.is_some();
+    let default_bag_type_id = if has_sale_profile_input {
+        input.default_bag_type_id
+    } else {
+        existing.as_ref().and_then(|v| v.default_bag_type_id)
+    };
+    let default_piece_weight_01kg = if has_sale_profile_input {
+        input.default_piece_weight_01kg
+    } else {
+        existing.as_ref().and_then(|v| v.default_piece_weight_01kg)
+    };
+    if let Some(w) = default_piece_weight_01kg {
+        if w <= 0 {
+            return Err("默认单件/单袋重量必须大于 0".into());
+        }
+    }
+    if let Some(bid) = default_bag_type_id {
+        let exists: i64 = conn
+            .query_row("SELECT COUNT(*) FROM bag_type WHERE id = ?1", params![bid], |r| r.get(0))
+            .map_err(|e| format!("检查默认袋型失败：{e}"))?;
+        if exists == 0 {
+            return Err("默认袋型不存在".into());
+        }
+    }
+    // 只有「参与进货且要求质检」才必须勾检测项；非粮商品关掉质检后允许为空
+    if purchase_enabled == 1 && qc_required == 1 && input.enabled_indicators.is_empty() {
         return Err("至少勾选一个检测项目，否则化验面板没有可录指标".into());
     }
     let indicators = serde_json::to_string(&input.enabled_indicators)
         .map_err(|e| format!("检测项目序列化失败：{e}"))?;
+    let profile = ProductProfileWrite {
+        qc_required,
+        std_moisture_001pct: input.std_moisture_001pct,
+        std_impurity_001pct: input.std_impurity_001pct,
+        std_unsound_001pct: input.std_unsound_001pct,
+        std_bulk_density: input.std_bulk_density,
+        reject_moisture_001pct: input.reject_moisture_001pct,
+        enabled_indicators_json: &indicators,
+        default_package_deduct_01kg: input.default_package_deduct_01kg,
+        default_package_deduct_001pct: input.default_package_deduct_001pct,
+        sale_mode: &sale_mode,
+        default_bag_type_id,
+        default_piece_weight_01kg,
+    };
 
+    let ts = now_iso();
     match input.id {
         Some(id) => {
             ensure_variety_code_free(conn, &code, Some(id))?;
@@ -434,15 +658,17 @@ pub fn save_variety(conn: &Connection, actor: &AuthProfile, input: VarietyInput)
                     std_bulk_density = ?7, reject_moisture_001pct = ?8,
                     enabled_indicators_json = ?9, default_package_deduct_01kg = ?10,
                     default_package_deduct_001pct = ?11,
-                    sort_order = ?12, is_active = ?13, updated_at = ?14
-                 WHERE id = ?15 AND deleted_at IS NULL",
+                    sort_order = ?12, is_active = ?13, updated_at = ?14,
+                    kind = ?15, base_unit = ?16, purchase_enabled = ?17, sale_enabled = ?18
+                 WHERE id = ?19 AND deleted_at IS NULL",
                 params![
                     code, name, input.category,
                     input.std_moisture_001pct, input.std_impurity_001pct, input.std_unsound_001pct,
                     input.std_bulk_density, input.reject_moisture_001pct,
                     indicators, input.default_package_deduct_01kg,
                     input.default_package_deduct_001pct,
-                    input.sort_order, input.is_active, now_iso(), id,
+                    input.sort_order, input.is_active, &ts,
+                    &kind, &base_unit, purchase_enabled, sale_enabled, id,
                 ],
             )
             .map_err(|e| {
@@ -452,6 +678,7 @@ pub fn save_variety(conn: &Connection, actor: &AuthProfile, input: VarietyInput)
                     format!("品种保存失败：{e}")
                 }
             })?;
+            upsert_product_profiles(conn, id, &profile, &ts)?;
             // 值按**保存后**的分类过滤：这一枪顺手改了 category 时，新分类下可见的必填字段
             // 要一起判、可见的格要一起写（与 `save_party` 同一条）。先读一次拿到落库后的
             // category，再写值，最后重读一次把值带上——三次都是主键点查，比把 UPDATE 的
@@ -472,15 +699,16 @@ pub fn save_variety(conn: &Connection, actor: &AuthProfile, input: VarietyInput)
                     std_unsound_001pct, std_bulk_density, reject_moisture_001pct,
                     enabled_indicators_json, default_package_deduct_01kg,
                     default_package_deduct_001pct, sort_order,
-                    is_active, created_at)
-                 VALUES (?1, ?2, NULLIF(?3, ''), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    is_active, created_at, kind, base_unit, purchase_enabled, sale_enabled)
+                 VALUES (?1, ?2, NULLIF(?3, ''), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     code, name, input.category,
                     input.std_moisture_001pct, input.std_impurity_001pct, input.std_unsound_001pct,
                     input.std_bulk_density, input.reject_moisture_001pct,
                     indicators, input.default_package_deduct_01kg,
                     input.default_package_deduct_001pct, input.sort_order,
-                    input.is_active, now_iso(),
+                    input.is_active, &ts,
+                    &kind, &base_unit, purchase_enabled, sale_enabled,
                 ],
             )
             .map_err(|e| {
@@ -491,6 +719,7 @@ pub fn save_variety(conn: &Connection, actor: &AuthProfile, input: VarietyInput)
                 }
             })?;
             let new_id = conn.last_insert_rowid();
+            upsert_product_profiles(conn, new_id, &profile, &ts)?;
             // 新品种不是"零等级"：立刻按默认模板补齐，站长随后可增删改。同一事务内，
             // 与品种一起提交，绝不会出现"品种建好了但等级下拉空着"的半截态。
             seed_default_grades(conn, new_id)?;
@@ -2305,14 +2534,15 @@ pub fn delete_bag_type(conn: &Connection, actor: &AuthProfile, id: i64) -> Resul
     let row = bag_type_by_id(conn, id)?;
     let used: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM outbound_order WHERE bag_type_id = ?1",
+            "SELECT (SELECT COUNT(*) FROM outbound_order WHERE bag_type_id = ?1)
+                  + (SELECT COUNT(*) FROM product_sale_profile WHERE default_bag_type_id = ?1)",
             params![id],
             |r| r.get(0),
         )
         .map_err(|e| format!("检查袋型引用失败：{e}"))?;
     if used > 0 {
         return Err(format!(
-            "袋型「{}」已被 {used} 张出库单引用，不能删除；不需要的话请改为停用",
+            "袋型「{}」已被 {used} 处出库单或商品销售属性引用，不能删除；不需要的话请改为停用",
             row.name
         ));
     }

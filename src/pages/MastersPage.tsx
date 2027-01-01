@@ -8,7 +8,7 @@
  * 「员工与岗位」「常用语/快捷选项」「站点参数」都不在这里：前者是账号与权限的档案，改动会直接
  * 影响谁能登录、谁可见什么；后两者是全站配置（一份话术字典、一批作业口径），一改就影响正在进行的
  * 过磅作业。三件都与操作审计、登录与权限属同一件事，因此挪到 `/system/*` 与它们并列。
- * 本页只剩下与业务作业直接相关的品种、仓房、价目——这些改的是数据内容，只影响磅单怎么打。
+ * 本页只剩下与业务作业直接相关的商品、仓房、价目——这些改的是数据内容，只影响磅单怎么打。
  *
  * 权限：档案写入一律要 `setting.write` 或 `price.edit`，
  * 页面上的表现是按钮 disabled + 旁边一句话说明当前岗位为什么不能改，
@@ -25,6 +25,7 @@ import type { Grade } from "@/lib/constants";
 import { INDICATORS } from "@/lib/constants";
 import { density, fromPercent, fromYuanPerKg, percent, price as fmtPrice, priceNumber, toYuanPerKg, todayISO, weight } from "@/lib/format";
 import { useBagTypes, useBanks, useCategoryOptions, useGradesForVariety, useStaff, useVarieties, useVarietyCategories, useVarietyGrades, useVisibleFields, useWarehouses, usePrices } from "@/hooks/useLookups";
+import { purchaseProducts } from "@/lib/product";
 import { ALL, Choose } from "@/components/business/Choose";
 import { actorId, useActor, useSession } from "@/store/session";
 import { CreatableChoose } from "@/components/business/CreatableChoose";
@@ -105,14 +106,34 @@ export function MastersPage({ section }: { section: MastersSection }) {
   );
 }
 
-/* ---------------------------------------------------------------- 品种 */
+/* ---------------------------------------------------------------- 商品（兼容旧「商品」表） */
 
-/** 品种的国标基准以 0.01% 存，表单里一律用「%」文本，提交时才换算 */
+const PRODUCT_KIND_LABEL: Record<GrainVariety["kind"], string> = {
+  raw: "原料",
+  finished: "成品",
+  byproduct: "副产品",
+  goods: "一般商品",
+};
+const BASE_UNIT_LABEL: Record<GrainVariety["base_unit"], string> = {
+  kg: "公斤（kg）",
+  piece: "件",
+  bag: "袋",
+};
+
+/** 商品的国标基准以 0.01% 存，表单里一律用「%」文本，提交时才换算 */
 interface VarietyForm {
   id: number | null;
   code: string;
   name: string;
   category: string;
+  kind: GrainVariety["kind"];
+  baseUnit: GrainVariety["base_unit"];
+  purchaseEnabled: boolean;
+  saleEnabled: boolean;
+  qcRequired: boolean;
+  saleMode: GrainVariety["sale_mode"];
+  defaultBagTypeId: string;
+  pieceWeight01kg: number | null;
   moisture: string;
   impurity: string;
   unsound: string;
@@ -125,7 +146,7 @@ interface VarietyForm {
   indicators: string[];
   sortOrder: string;
   active: boolean;
-  /** 品种自定义字段（03 §9.31，`entity="grain_variety"`）的值：`field_id → 那格文本` */
+  /** 商品自定义字段（03 §9.31，`entity="grain_variety"`）的值：`field_id → 那格文本` */
   custom: CustomFieldValues;
 }
 
@@ -138,6 +159,14 @@ function varietyForm(v?: GrainVariety): VarietyForm {
       code: "",
       name: "",
       category: "主粮",
+      kind: "raw",
+      baseUnit: "kg",
+      purchaseEnabled: true,
+      saleEnabled: true,
+      qcRequired: true,
+      saleMode: "weight",
+      defaultBagTypeId: "",
+      pieceWeight01kg: null,
       moisture: "",
       impurity: "",
       unsound: "",
@@ -156,6 +185,14 @@ function varietyForm(v?: GrainVariety): VarietyForm {
     code: v.code,
     name: v.name,
     category: v.category,
+    kind: v.kind ?? "raw",
+    baseUnit: v.base_unit ?? "kg",
+    purchaseEnabled: (v.purchase_enabled ?? 1) === 1,
+    saleEnabled: (v.sale_enabled ?? 1) === 1,
+    qcRequired: (v.qc_required ?? 1) === 1,
+    saleMode: v.sale_mode ?? "weight",
+    defaultBagTypeId: v.default_bag_type_id != null ? String(v.default_bag_type_id) : "",
+    pieceWeight01kg: v.default_piece_weight_01kg ?? null,
     // NULL 回填成空串而不是 0：打开编辑框就该看得出"这项还没定"
     moisture: pctText(v.std_moisture_001pct),
     impurity: pctText(v.std_impurity_001pct),
@@ -186,6 +223,7 @@ function pctOrNull(text: string): number | null {
 
 function VarietiesSection() {
   const { data: rows = [] } = useVarieties();
+  const { data: bagTypes = [] } = useBagTypes();
   const queryClient = useQueryClient();
   const can = useSession((s) => s.can);
   const editable = can("setting.write");
@@ -195,10 +233,10 @@ function VarietiesSection() {
   const [form, setForm] = useState<VarietyForm>(() => varietyForm());
   const patch = (p: Partial<VarietyForm>) => setForm((f) => ({ ...f, ...p }));
 
-  // 类别候选 = 预置四项 + 现场品种里已经用过的写法（去重）。新写法不在这里造，由
+  // 类别候选 = 预置四项 + 现场商品里已经用过的写法（去重）。新写法不在这里造，由
   // `CreatableChoose` 把输入框里那串临时插到第一条，选中才落进 form.category。
-  // 「类别」候选（§9.30）：分类字典里启用的名字 + 现场品种已用过的写法（去重）。
-  // 字典在「品种分类」分区维护；这里仍可 CreatableChoose 现场造值（造出的新类别可再去字典补排序）。
+  // 「类别」候选（§9.30）：分类字典里启用的名字 + 现场商品已用过的写法（去重）。
+  // 字典在「商品分类」分区维护；这里仍可 CreatableChoose 现场造值（造出的新类别可再去字典补排序）。
   const { names: categoryNames } = useCategoryOptions();
   const categories = useMemo(
     () => [...new Set([...categoryNames, ...rows.map((r) => r.category.trim()).filter((c) => c !== "")])],
@@ -206,7 +244,7 @@ function VarietiesSection() {
   );
 
   /**
-   * 品种的自定义字段（03 §9.31，`entity="grain_variety"`）。范围取当前编辑那一行的**品种分类**：
+   * 商品的自定义字段（03 §9.31，`entity="grain_variety"`）。范围取当前编辑那一行的**商品分类**：
    * 与农户那边「身份」同一维，只是这一维的界面暂时不暴露、新建一律落空数组 = 不限。
    */
   const { fields: varietyFields } = useVisibleFields("grain_variety", form.category.trim() || null);
@@ -232,10 +270,18 @@ function VarietiesSection() {
         enabled_indicators: form.indicators,
         sort_order: Number(form.sortOrder) || rows.length + 1,
         is_active: form.active ? 1 : 0,
+        kind: form.kind,
+        base_unit: form.baseUnit,
+        purchase_enabled: form.purchaseEnabled ? 1 : 0,
+        sale_enabled: form.saleEnabled ? 1 : 0,
+        qc_required: form.qcRequired ? 1 : 0,
+        sale_mode: form.saleMode,
+        default_bag_type_id: form.defaultBagTypeId ? Number(form.defaultBagTypeId) : null,
+        default_piece_weight_01kg: form.pieceWeight01kg,
         custom_values: submitFieldValues(varietyFields, form.custom),
       }),
     onSuccess: (v) => {
-      toast.success(`品种「${v.name}」已保存`);
+      toast.success(`商品「${v.name}」已保存`);
       setOpen(false);
       void queryClient.invalidateQueries({ queryKey: ["varieties"] });
       void queryClient.invalidateQueries({ queryKey: ["audits"] });
@@ -246,7 +292,7 @@ function VarietiesSection() {
   const del = useMutation({
     mutationFn: (id: number) => api.deleteVariety({ id, operator_id: actorId() }),
     onSuccess: (v) => {
-      toast.success(`已删除品种「${v.name}」`);
+      toast.success(`已删除商品「${v.name}」`);
       setPendingDelete(null);
       void queryClient.invalidateQueries({ queryKey: ["varieties"] });
       void queryClient.invalidateQueries({ queryKey: ["audits"] });
@@ -268,6 +314,17 @@ function VarietiesSection() {
       sortValue: (v) => v.name,
     },
     { key: "category", header: "类别", cell: (v) => v.category },
+    { key: "kind", header: "类型", cell: (v) => PRODUCT_KIND_LABEL[v.kind ?? "goods"] ?? v.kind },
+    {
+      key: "roles",
+      header: "进销",
+      cell: (v) => (
+        <span className="text-xs">
+          {[v.purchase_enabled !== 0 ? "进货" : null, v.sale_enabled !== 0 ? "销售" : null].filter(Boolean).join(" / ") || "—"}
+        </span>
+      ),
+    },
+    { key: "unit", header: "单位", cell: (v) => BASE_UNIT_LABEL[v.base_unit ?? "kg"] ?? v.base_unit },
     { key: "m", header: "水分基准", align: "right", cell: (v) => <span className="tnum">{percent(v.std_moisture_001pct)}</span> },
     { key: "i", header: "杂质基准", align: "right", cell: (v) => <span className="tnum">{percent(v.std_impurity_001pct)}</span> },
     { key: "u", header: "不完善粒", align: "right", cell: (v) => <span className="tnum">{percent(v.std_unsound_001pct)}</span> },
@@ -326,11 +383,15 @@ function VarietiesSection() {
 
   // 校验错误按字段归位：红框+红字直接标在出错的表单项上（不再在弹窗底部聚合成清单）
   const nameErr = !form.name.trim() ? "名称必填" : "";
-  const indicatorsErr = form.indicators.length === 0 ? "至少勾选一个检测项" : "";
+  const roleErr = !form.purchaseEnabled && !form.saleEnabled ? "至少选择参与进货或参与销售之一" : "";
+  const indicatorsErr = form.purchaseEnabled && form.qcRequired && form.indicators.length === 0 ? "至少勾选一个检测项" : "";
   // 必填自定义字段就地拦（与农户表单同一条）：后端 `apply_custom_field_values` 同样会拒，
   // 但让站长点了保存才吃一条红字错误，等于把校验做成了往返。
   const customErr = missingVariety.length > 0 ? `必填：${missingVariety.map((f) => f.label).join("、")}` : "";
-  const hasErr = !!(nameErr || indicatorsErr || customErr);
+  const hasErr = !!(nameErr || roleErr || indicatorsErr || customErr);
+  const bagOptions = bagTypes
+    .filter((b) => b.is_active === 1 || String(b.id) === form.defaultBagTypeId)
+    .map((b) => ({ value: String(b.id), label: b.name }));
 
   return (
     <div className="flex flex-col gap-3">
@@ -346,26 +407,26 @@ function VarietiesSection() {
             }}
           >
             {editable ? <PlusIcon /> : <LockIcon />}
-            新增品种
+            新增商品
           </Button>
         }
       />
-      <DataTable columns={columns} rows={rows} rowKey={(v) => v.id} empty={<EmptyState title="还没有品种" description="先建品种才能制单。" />} />
+      <DataTable columns={columns} rows={rows} rowKey={(v) => v.id} empty={<EmptyState title="还没有商品" description="先建商品才能制单。" />} />
 
       <Dialog open={open} onOpenChange={setOpen}>
-        {/* 品种表单同样挂站长自定义字段，字段多时会被顶出屏幕（与 PartyFormDialog 同一修复口径） */}
+        {/* 商品表单同样挂站长自定义字段，字段多时会被顶出屏幕（与 PartyFormDialog 同一修复口径） */}
         <DialogContent className="max-h-[90vh] max-w-[640px] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="text-sm">{form.id == null ? "新增品种" : `编辑品种 ${form.name}`}</DialogTitle>
+            <DialogTitle className="text-sm">{form.id == null ? "新增商品" : `编辑商品 ${form.name}`}</DialogTitle>
             <DialogDescription className="text-xs">
               停用只挡住新单，不影响历史磅单。基准留空表示尚未核定。
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="品种名称 *" error={nameErr || undefined}>
+            <Field label="商品名称 *" error={nameErr || undefined}>
               <Input value={form.name} onChange={(e) => patch({ name: e.target.value })} aria-invalid={nameErr ? true : undefined} className="text-sm" />
             </Field>
-            <Field label="品种编码（选填）">
+            <Field label="商品编码（选填）">
               <Input value={form.code} onChange={(e) => patch({ code: e.target.value })} placeholder="留空自动生成" className="tnum text-sm" />
             </Field>
             <Field label="类别">
@@ -374,10 +435,45 @@ function VarietiesSection() {
                 onChange={(c) => patch({ category: c })}
                 options={categories}
                 placeholder="主粮／杂粮／油料"
-                aria-label="品种类别"
+                aria-label="商品类别"
+              />
+            </Field>
+            <Field label="商品类型">
+              <Choose
+                aria-label="商品类型"
+                value={form.kind}
+                onChange={(v) => patch({ kind: v as GrainVariety["kind"] })}
+                options={(Object.keys(PRODUCT_KIND_LABEL) as GrainVariety["kind"][]).map((k) => ({ value: k, label: PRODUCT_KIND_LABEL[k] }))}
+              />
+            </Field>
+            <Field label="基本单位">
+              <Choose
+                aria-label="基本单位"
+                value={form.baseUnit}
+                onChange={(v) => patch({ baseUnit: v as GrainVariety["base_unit"] })}
+                options={(Object.keys(BASE_UNIT_LABEL) as GrainVariety["base_unit"][]).map((k) => ({ value: k, label: BASE_UNIT_LABEL[k] }))}
               />
             </Field>
             <DecimalField label="排序号" value={form.sortOrder} onChange={(v) => patch({ sortOrder: v })} />
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-md border bg-muted/20 px-3 py-2 sm:col-span-2">
+              <Label className="flex items-center gap-1.5 text-xs">
+                <Switch checked={form.purchaseEnabled} onCheckedChange={(v) => patch({ purchaseEnabled: v === true })} aria-label="参与进货" />
+                参与进货（收购/采购）
+              </Label>
+              <Label className="flex items-center gap-1.5 text-xs">
+                <Switch checked={form.saleEnabled} onCheckedChange={(v) => patch({ saleEnabled: v === true })} aria-label="参与销售" />
+                参与销售（出库）
+              </Label>
+              <span className="text-xs text-muted-foreground">按商品实际业务开启：只进货、只销售或两者都参与</span>
+            </div>
+            {roleErr && <span className="text-xs text-destructive sm:col-span-2">{roleErr}</span>}
+            {form.purchaseEnabled && (
+              <>
+                <div className="border-t pt-2 text-xs font-medium text-muted-foreground sm:col-span-2">进货属性（质检 / 扣量 / 默认扣包）</div>
+                <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
+                  <Switch checked={form.qcRequired} onCheckedChange={(v) => patch({ qcRequired: v === true })} aria-label="要求质检" />
+                  要求质检（非粮商品可关闭；关闭后检测项目可为空）
+                </Label>
             <DecimalField label="水分基准（%）" decimal value={form.moisture} onChange={(v) => patch({ moisture: v })} />
             <DecimalField label="拒收水分（%）" decimal value={form.rejectMoisture} onChange={(v) => patch({ rejectMoisture: v })} />
             <DecimalField label="杂质基准（%）" decimal value={form.impurity} onChange={(v) => patch({ impurity: v })} />
@@ -424,14 +520,45 @@ function VarietiesSection() {
                   </Label>
                 ))}
               </div>
-            {indicatorsErr && <span className="text-xs text-destructive">{indicatorsErr}</span>}
-          </div>
-          {/* 站长自建的品种字段，控件与农户表单共用一份（03 §9.31） */}
+              {indicatorsErr && <span className="text-xs text-destructive">{indicatorsErr}</span>}
+            </div>
+              </>
+            )}
+            {form.saleEnabled && (
+              <>
+                <div className="border-t pt-2 text-xs font-medium text-muted-foreground sm:col-span-2">销售属性（计量方式 / 默认包装）</div>
+                <Field label="销售计量方式">
+                  <Choose
+                    aria-label="销售计量方式"
+                    value={form.saleMode}
+                    onChange={(v) => patch({ saleMode: v as GrainVariety["sale_mode"] })}
+                    options={[{ value: "weight", label: "按重量" }, { value: "piece", label: "按件 / 按袋" }]}
+                  />
+                </Field>
+                {form.saleMode === "piece" && (
+                  <>
+                    <Field label="默认袋型（选填）">
+                      <Choose
+                        aria-label="默认袋型"
+                        value={form.defaultBagTypeId || "none"}
+                        onChange={(v) => patch({ defaultBagTypeId: v === "none" ? "" : v })}
+                        options={[{ value: "none", label: "不指定" }, ...bagOptions]}
+                      />
+                    </Field>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-xs text-muted-foreground">默认单件 / 单袋重量（选填）</span>
+                      <WeightField label="" value01kg={form.pieceWeight01kg} onChange={(v) => patch({ pieceWeight01kg: v })} hint="出库选择该商品时带出" />
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+          {/* 站长自建的商品字段，控件与农户表单共用一份（03 §9.31） */}
           <CustomFieldBlock fields={varietyFields} values={form.custom} onChange={(custom) => patch({ custom })} />
           {customErr && <span className="text-xs text-destructive sm:col-span-2">{customErr}</span>}
           <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
-              <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="启用品种" />
-              启用（停用后不可再用此品种制单）
+              <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="启用商品" />
+              启用（停用后不可再用此商品制单）
             </Label>
           </div>
           <DialogFooter>
@@ -453,11 +580,11 @@ function VarietiesSection() {
       >
         <DialogContent className="max-w-[460px]">
           <DialogHeader>
-            <DialogTitle className="text-sm">删除品种</DialogTitle>
+            <DialogTitle className="text-sm">删除商品</DialogTitle>
             <DialogDescription className="text-xs">
               将彻底移除
               {pendingDelete ? <span className="font-medium"> {pendingDelete.name} · {pendingDelete.code}</span> : null}
-              。已被价目表或历史磅单引用过的品种不可删除，只能「停用」。此操作不可撤销。
+              。已被价目表或历史磅单引用过的商品不可删除，只能「停用」。此操作不可撤销。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -970,7 +1097,7 @@ function PricesSection() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<PriceForm>(() => emptyPrice());
   const patch = (p: Partial<PriceForm>) => setForm((f) => ({ ...f, ...p }));
-  // 价目等级下拉按所选品种的等级字典取数（§9.29）
+  // 价目等级下拉按所选商品的等级字典取数（§9.29）
   const { options: gradeOptions } = useGradesForVariety(Number(form.varietyId) || null);
 
   function emptyPrice(): PriceForm {
@@ -1009,8 +1136,8 @@ function PricesSection() {
     onError: (e: Error) => toast.error(`保存失败：${e.message}`),
   });
 
-  // 校验错误按字段归位，红框+红字直接标在品种/单价/有效期上
-  const varietyErr = !form.varietyId ? "请选择品种" : "";
+  // 校验错误按字段归位，红框+红字直接标在商品/单价/有效期上
+  const varietyErr = !form.varietyId ? "请选择商品" : "";
   const priceErr = !(Number(form.yuanPerKg) > 0) ? "单价必须是大于 0 的元/公斤" : "";
   const dateErr = form.from > form.to ? "生效起始日不能晚于截止日" : "";
   const hasErr = !!(varietyErr || priceErr || dateErr);
@@ -1018,7 +1145,7 @@ function PricesSection() {
   const columns: Column<PriceList>[] = [
     {
       key: "variety",
-      header: "品种",
+      header: "商品",
       cell: (p) => varieties.find((v) => v.id === p.variety_id)?.name ?? `#${p.variety_id}`,
       sortValue: (p) => String(p.variety_id),
     },
@@ -1108,13 +1235,13 @@ function PricesSection() {
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="品种 *" error={varietyErr || undefined}>
+            <Field label="商品 *" error={varietyErr || undefined}>
               <Choose
-                aria-label="品种"
+                aria-label="商品"
                 invalid={!!varietyErr}
                 value={form.varietyId}
                 onChange={(v) => patch({ varietyId: v, grade: "" })}
-                options={[{ value: "", label: "请选择…" }, ...varieties.map((v) => ({ value: String(v.id), label: `${v.name}（${v.code}）` }))]}
+                options={[{ value: "", label: "请选择…" }, ...purchaseProducts(varieties, form.varietyId).map((v) => ({ value: String(v.id), label: `${v.name}（${v.code}）` }))]}
               />
             </Field>
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -1125,7 +1252,7 @@ function PricesSection() {
                 onChange={(v) => patch({ grade: v })}
                 options={
                   form.grade && !gradeOptions.some((o) => o.value === form.grade)
-                    ? [{ value: form.grade, label: `${form.grade}（该品种已无此等级）` }, ...gradeOptions]
+                    ? [{ value: form.grade, label: `${form.grade}（该商品已无此等级）` }, ...gradeOptions]
                     : gradeOptions
                 }
               />
@@ -1159,9 +1286,9 @@ function PricesSection() {
   );
 }
 
-/* ---------------------------------------------------------------- 品种分类 */
+/* ---------------------------------------------------------------- 商品分类 */
 
-/** 一条品种分类的编辑态。排序号留空＝排到末尾（后端算 MAX+1，前端不抢号）。 */
+/** 一条商品分类的编辑态。排序号留空＝排到末尾（后端算 MAX+1，前端不抢号）。 */
 interface VarietyCategoryForm {
   id: number | null;
   name: string;
@@ -1170,9 +1297,9 @@ interface VarietyCategoryForm {
 }
 
 /**
- * 品种分类维护（03 §9.30）。这是「类别」这一级的可维护候选清单：站长在这里增删改停用类别，
- * 品种在「品种与指标」的「类别」下拉里选到这里维护的名字。两级即「类别（上级）→ 品种（叶子）」，
- * 报表按类别文本 roll-up。与等级字典同构：品种存的是类别文本本身，删字典行不动历史、票面照旧。
+ * 商品分类维护（03 §9.30）。这是「类别」这一级的可维护候选清单：站长在这里增删改停用类别，
+ * 商品在「商品与指标」的「类别」下拉里选到这里维护的名字。两级即「类别（上级）→ 商品（叶子）」，
+ * 报表按类别文本 roll-up。与等级字典同构：商品存的是类别文本本身，删字典行不动历史、票面照旧。
  */
 function VarietyCategoriesSection() {
   const { data: rows = [] } = useVarietyCategories();
@@ -1263,10 +1390,10 @@ function VarietyCategoriesSection() {
 
   return (
     <div className="flex flex-col gap-3">
-      <SectionBar note="这是「类别」这一级的候选清单（如 苹果 / 主粮）。品种在「品种与指标」的「类别」里选到这里维护的名字，多品种时报表按类别汇总。停用或删除都不影响历史单据与票面（品种存的是类别文本本身）。" />
+      <SectionBar note="这是「类别」这一级的候选清单（如 苹果 / 主粮）。商品在「商品与指标」的「类别」里选到这里维护的名字，多商品时报表按类别汇总。停用或删除都不影响历史单据与票面（商品存的是类别文本本身）。" />
       {!editable && (
         <CallOut tone="neutral" title="当前岗位只能查看">
-          需要站长岗位才能维护品种分类。
+          需要站长岗位才能维护商品分类。
         </CallOut>
       )}
       <div className="flex items-center justify-end gap-2">
@@ -1283,14 +1410,14 @@ function VarietyCategoriesSection() {
         rows={group}
         rowKey={(c) => c.id}
         rowClassName={(c) => (c.is_active === 1 ? undefined : "text-muted-foreground")}
-        empty={<EmptyState title="还没有分类" description="建一个上级分类（如 苹果），再到品种里把子品种归进去。" />}
+        empty={<EmptyState title="还没有分类" description="建一个上级分类（如 苹果），再到商品里把子商品归进去。" />}
       />
 
       <Dialog open={form !== null} onOpenChange={(v) => !v && setForm(null)}>
         <DialogContent className="max-w-[460px]">
           <DialogHeader>
             <DialogTitle className="text-sm">{form?.id == null ? "新增分类" : `编辑分类「${form?.name}」`}</DialogTitle>
-            <DialogDescription className="text-xs">类别名就是品种「类别」下拉里能选到的那一项，落库是文本本身。排序号决定下拉与报表汇总行的先后。</DialogDescription>
+            <DialogDescription className="text-xs">类别名就是商品「类别」下拉里能选到的那一项，落库是文本本身。排序号决定下拉与报表汇总行的先后。</DialogDescription>
           </DialogHeader>
           {form && (
             <div className="grid gap-3 sm:grid-cols-2">
@@ -1306,7 +1433,7 @@ function VarietyCategoriesSection() {
               <DecimalField label="排序号" value={form.sortOrder} onChange={(v) => patch({ sortOrder: v })} placeholder="留空排到末尾" />
               <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
                 <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="启用分类" />
-                启用（停用后不再出现在品种「类别」下拉候选里）
+                启用（停用后不再出现在商品「类别」下拉候选里）
               </Label>
             </div>
           )}
@@ -1327,7 +1454,7 @@ function VarietyCategoriesSection() {
             <DialogTitle className="text-sm">删除分类</DialogTitle>
             <DialogDescription className="text-xs">
               将移除{pendingDelete ? <span className="font-medium"> {pendingDelete.name}</span> : null}。
-              历史单据与票面存的是品种原来那串类别文本，删除字典行不动它们；只是以后品种「类别」下拉里不再出现这个候选。需要留档请改用「停用」。
+              历史单据与票面存的是商品原来那串类别文本，删除字典行不动它们；只是以后商品「类别」下拉里不再出现这个候选。需要留档请改用「停用」。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1802,9 +1929,9 @@ function BanksSection() {
   );
 }
 
-/* ---------------------------------------------------------------- 品种等级 */
+/* ---------------------------------------------------------------- 商品等级 */
 
-/** 一条品种等级的编辑态。排序号留空＝排到本品种末尾（后端算 MAX+1，前端不抢号）。 */
+/** 一条商品等级的编辑态。排序号留空＝排到本商品末尾（后端算 MAX+1，前端不抢号）。 */
 interface VarietyGradeForm {
   id: number | null;
   varietyId: number;
@@ -1814,8 +1941,8 @@ interface VarietyGradeForm {
 }
 
 /**
- * 品种等级维护（03 §9.29）。等级从前写死成全局 5 档，这里改成"每个品种各定一套"：
- * 红枣可加通货/混枣，非粮品类建自己的品种后各配各的。选品种 → 列等级 → 增删改停用。
+ * 商品等级维护（03 §9.29）。等级从前写死成全局 5 档，这里改成"每个商品各定一套"：
+ * 红枣可加通货/混枣，非粮品类建自己的商品后各配各的。选商品 → 列等级 → 增删改停用。
  * 落库仍是那串文本本身，停用/删除都不动历史价目与单据（与常用语同一套纪律）。
  */
 function VarietyGradesSection() {
@@ -1919,16 +2046,16 @@ function VarietyGradesSection() {
 
   return (
     <div className="flex flex-col gap-3">
-      <SectionBar note="等级按品种各定一套：红枣可加通货/混枣，非粮品类各配各的。停用或删除都不影响历史单据与价目（存的是那串文本本身）。" />
+      <SectionBar note="等级按商品各定一套：红枣可加通货/混枣，非粮品类各配各的。停用或删除都不影响历史单据与价目（存的是那串文本本身）。" />
       {!editable && (
         <CallOut tone="neutral" title="当前岗位只能查看">
-          需要站长岗位才能维护品种等级。
+          需要站长岗位才能维护商品等级。
         </CallOut>
       )}
       <div className="flex items-center gap-2">
-        <span className="text-xs text-muted-foreground">品种</span>
+        <span className="text-xs text-muted-foreground">商品</span>
         <Choose
-          aria-label="选择品种"
+          aria-label="选择商品"
           className="w-56"
           value={String(pickedVid ?? "")}
           onChange={(v) => setVid(Number(v) || null)}
@@ -1949,7 +2076,7 @@ function VarietyGradesSection() {
         </div>
       </div>
       {pickedVid == null ? (
-        <EmptyState title="还没有品种" description="先建品种才能配置等级。" />
+        <EmptyState title="还没有商品" description="先建商品才能配置等级。" />
       ) : (
         <DataTable
           columns={columns}
@@ -1958,7 +2085,7 @@ function VarietyGradesSection() {
           rowClassName={(g) => (g.is_active === 1 ? undefined : "text-muted-foreground")}
           empty={
             <div className="px-3 py-4 text-center text-xs text-muted-foreground">
-              该品种还没有等级。点「新增等级」添加，例如通货、混枣。
+              该商品还没有等级。点「新增等级」添加，例如通货、混枣。
             </div>
           }
         />
@@ -1988,7 +2115,7 @@ function VarietyGradesSection() {
               <DecimalField label="排序号" value={form.sortOrder} onChange={(v) => patch({ sortOrder: v })} placeholder="留空排到末尾" />
               <Label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
                 <Switch checked={form.active} onCheckedChange={(v) => patch({ active: v === true })} aria-label="启用等级" />
-                启用（停用后不再出现在该品种的等级下拉里）
+                启用（停用后不再出现在该商品的等级下拉里）
               </Label>
             </div>
           )}
@@ -2015,7 +2142,7 @@ function VarietyGradesSection() {
             <DialogDescription className="text-xs">
               将彻底移除
               {pendingDelete ? <span className="font-medium"> {varietyName(pendingDelete.variety_id)} · {pendingDelete.name}</span> : null}。
-              历史单据与价目存的是那串等级文本本身，删除不影响它们，只是以后该品种下拉里不再出现。需要留档请改用「停用」。
+              历史单据与价目存的是那串等级文本本身，删除不影响它们，只是以后该商品下拉里不再出现。需要留档请改用「停用」。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

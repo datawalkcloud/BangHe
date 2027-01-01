@@ -1,7 +1,7 @@
 /**
  * 常驻小表的读取 hook。
  *
- * 品种 / 仓房 / 货位 / 员工 / 站点参数这几张表几乎不变，却又被每个页面用到。
+ * 商品 / 仓房 / 货位 / 员工 / 站点参数这几张表几乎不变，却又被每个页面用到。
  * 统一在这里出，页面就不必各自 queryKey 拼写，也不会有人绕过 lib/api 去 import mock。
  */
 import { useMemo } from "react";
@@ -184,13 +184,13 @@ export function useBankTree() {
   return { tree, findBank, ...rest };
 }
 
-/* ------------------------------------------------------ 品种分类字典（§9.30） */
+/* ------------------------------------------------------ 商品分类字典（§9.30） */
 /** 两级分类的父级整表（软删行不出现）；分类下拉、档案分区、报表分组共用同一份缓存 */
 export function useVarietyCategories() {
   return useQuery({ queryKey: ["variety-categories"], queryFn: () => api.varietyCategories(), staleTime: 300_000 });
 }
 
-/** 分类下拉候选（启用、按 sort_order）；品种「类别」CreatableChoose 吃这份名字 */
+/** 分类下拉候选（启用、按 sort_order）；商品「类别」CreatableChoose 吃这份名字 */
 export function useCategoryOptions() {
   const { data = [], ...rest } = useVarietyCategories();
   const names = useMemo(
@@ -204,9 +204,9 @@ export function useCategoryOptions() {
   return { names, ...rest };
 }
 
-/* ------------------------------------------------------ 品种等级字典（§9.29） */
+/* ------------------------------------------------------ 商品等级字典（§9.29） */
 
-/** 某品种的等级整表（含停用行，档案维护页要看得到；下拉按 is_active 过滤） */
+/** 某商品的等级整表（含停用行，档案维护页要看得到；下拉按 is_active 过滤） */
 /* ------------------------------------------------------ 袋型字典（§9.52，迁移 0067）*/
 
 /** 袋型整表（含停用行，档案维护页要看得到；出库表单下拉按 is_active 过滤） */
@@ -223,15 +223,15 @@ export function useVarietyGrades(varietyId: number | null | undefined) {
   });
 }
 
-/** 全部品种的等级整表（含停用行）：磅单中心「等级」筛选在未选品种时列跨品种候选 */
+/** 全部商品的等级整表（含停用行）：磅单中心「等级」筛选在未选商品时列跨商品候选 */
 export function useAllVarietyGrades() {
   return useQuery({ queryKey: ["variety-grades-all"], queryFn: () => api.varietyGradesAll(), staleTime: 300_000 });
 }
 
 /**
- * 某品种当前可选的下拉候选（启用、按 sort_order）。等级自 0039 起按品种各定一套，
- * 所有等级下拉都改吃这个，不再用从前写死的全局 `GRADES`。取不到（品种未选 / 首帧未
- * 加载完）就回空数组——没品种就没有等级字典，下拉空着等选好品种。
+ * 某商品当前可选的下拉候选（启用、按 sort_order）。等级自 0039 起按商品各定一套，
+ * 所有等级下拉都改吃这个，不再用从前写死的全局 `GRADES`。取不到（商品未选 / 首帧未
+ * 加载完）就回空数组——没商品就没有等级字典，下拉空着等选好商品。
  */
 export function useGradesForVariety(varietyId: number | null | undefined) {
   const { data = [], ...rest } = useVarietyGrades(varietyId);
@@ -279,10 +279,10 @@ export function useCustomFieldValueRows(entity: CustomFieldEntity) {
 
 /**
  * 某个对象行当前该渲哪些自定义字段（启用 + 适用于该范围，按 sort_order）。
- * 判据本身在 `lib/custom-fields`，这里只负责接缓存——建档表单、品种表单、详情、列表、CSV、
+ * 判据本身在 `lib/custom-fields`，这里只负责接缓存——建档表单、商品表单、详情、列表、CSV、
  * 小票都走那一份，不另写一遍。
  *
- * `scope` 对 `party` 是身份、对 `grain_variety` 是品种分类；该对象没有子集维度时传 null。
+ * `scope` 对 `party` 是身份、对 `grain_variety` 是商品分类；该对象没有子集维度时传 null。
  */
 export function useVisibleFields(entity: CustomFieldEntity, scope: string | null | undefined) {
   const { data = [], ...rest } = useCustomFields(entity);

@@ -209,7 +209,7 @@ function FormBody({
 
   async function run(confirm: boolean): Promise<ProcessingDetail> {
     const input = build();
-    if (!input) throw new Error("每一行都要选仓房、品种并填大于 0 的重量（最多 4 位小数）");
+    if (!input) throw new Error("每一行都要选仓房、商品并填大于 0 的重量（最多 4 位小数）");
     const d = await api.processingSave(input);
     savedIdRef.current = d.id;
     if (!confirm) return d;
@@ -253,11 +253,11 @@ function FormBody({
         </TableCell>
         <TableCell className="py-1 pr-2">
           <Choose
-            aria-label="品种"
+            aria-label="商品"
             size="sm"
             value={r.variety_id || ALL}
             onChange={(v) => patchRow(side, r.key, { variety_id: v === ALL ? "" : v, grade: ALL })}
-            options={[{ value: ALL, label: "选择品种" }, ...varieties]}
+            options={[{ value: ALL, label: "选择商品" }, ...varieties]}
             invalid={r.variety_id === ""}
           />
         </TableCell>
@@ -326,7 +326,7 @@ function FormBody({
     <TableHeader>
       <TableRow>
         <TableHead className="h-7 px-0 py-1 text-xs font-normal text-muted-foreground">{side === "in" ? "领料仓房" : "入库仓房"}</TableHead>
-        <TableHead className="h-7 px-2 py-1 text-xs font-normal text-muted-foreground">品种</TableHead>
+        <TableHead className="h-7 px-2 py-1 text-xs font-normal text-muted-foreground">商品</TableHead>
         <TableHead className="h-7 px-2 py-1 text-xs font-normal text-muted-foreground">等级</TableHead>
         {side === "out" ? <TableHead className="h-7 px-2 py-1 text-xs font-normal text-muted-foreground">主/副</TableHead> : null}
         <TableHead className="h-7 px-2 py-1 text-right text-xs font-normal text-muted-foreground">重量(吨)</TableHead>

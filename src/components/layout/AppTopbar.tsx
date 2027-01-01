@@ -181,7 +181,7 @@ export function AppTopbar({
       </header>
 
       {/* 新建过磅单：与工作台「制单」同一张弹窗（05 §4.0）；制完单落到工作台那张新单上继续过磅。
-          没有工作台的"当前单"上下文，品种默认值带不出上一张，从空开始选 */}
+          没有工作台的"当前单"上下文，商品默认值带不出上一张，从空开始选 */}
       <RegistrationDialog
         open={regOpen}
         onOpenChange={setRegOpen}

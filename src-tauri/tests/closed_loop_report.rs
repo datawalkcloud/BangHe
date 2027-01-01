@@ -11,10 +11,11 @@ fn db() -> Connection {
     in_memory_migrated("0.1.0", MIGRATIONS).expect("内存库应能跑完全部迁移脚本")
 }
 
-/// 磅禾全部 38 张表（来自 schema_snapshot.sql）。
+/// 核心业务表；新加商品画像/袋型也纳入闭环比对。
 const ALL_TABLES: &[&str] = &[
-    "app_meta", "app_setting", "attachment", "audit_log", "bank", "card", "custom_field", "custom_field_value",
-    "device_config", "disbursement_org", "fund_account", "grain_variety", "outbound_order", "party", "party_contact",
+    "app_meta", "app_setting", "attachment", "audit_log", "bank", "bag_type", "card", "custom_field", "custom_field_value",
+    "device_config", "disbursement_org", "fund_account", "grain_variety", "product_purchase_profile", "product_sale_profile",
+    "outbound_order", "party", "party_contact",
     "party_disbursement_contract", "payment_method_def", "payment_record", "price_list", "print_log",
     "qc_indicator", "qc_report", "quick_option", "role_permission", "schema_migration", "seq_counter",
     "settlement", "settlement_order", "station", "stock_movement", "storage_slot", "user_account",

@@ -30,7 +30,7 @@ export const ORDER_STATUS: Record<
   { label: string; tone: Tone; desc: string }
 > = {
   draft: { label: "草稿", tone: "neutral", desc: "已取号未补全信息" },
-  registered: { label: "已登记", tone: "neutral", desc: "农户、品种、车辆齐备，等待化验或过磅" },
+  registered: { label: "已登记", tone: "neutral", desc: "农户、商品、车辆齐备，等待化验或过磅" },
   qc_done: { label: "已化验", tone: "info", desc: "化验完成，尚无重量" },
   gross_weighed: { label: "待皮重", tone: "info", desc: "已取毛重，缺皮重" },
   tare_weighed: { label: "待毛重", tone: "info", desc: "已取皮重，缺毛重" },
@@ -223,7 +223,7 @@ export const VOID_REASON_MIN = 6;
 export const VOID_REASONS: { label: string; reason: string }[] = [
   { label: "农户取消售粮", reason: "农户临时取消售粮，车辆已卸离磅面" },
   { label: "登记信息有误", reason: "售粮人或车牌登记错误，需重新制单" },
-  { label: "品种选错", reason: "粮食品种选错，需重新制单" },
+  { label: "商品选错", reason: "粮食商品选错，需重新制单" },
   { label: "同一车重复制单", reason: "同一车辆重复制单，本单作废" },
   { label: "误触发称重", reason: "车辆未实际过磅，误触发称重" },
   { label: "读数异常", reason: "磅面读数异常，需重新过磅" },
@@ -252,7 +252,7 @@ export const PRICE_REASONS: { label: string; value: string }[] = [
   { label: "杂质超扣价", value: "杂质超基准，按本站扣价下调" },
   { label: "等级下调", value: "化验等级下调，按低一等计价" },
   { label: "外观欠佳", value: "外观色差霉粒偏多，现场议价下调" },
-  { label: "无生效价目", value: "该品种该等级暂无生效价目，手工定价" },
+  { label: "无生效价目", value: "该商品该等级暂无生效价目，手工定价" },
   { label: "随行就市议价", value: "与售粮人现场议价，价格与价目表不同" },
 ];
 
@@ -263,7 +263,7 @@ export const REJECT_REASONS: { label: string; value: string }[] = [
   { label: "气味异常", value: "气味异常有异味，现场退粮" },
   { label: "杂质太多", value: "杂质过多含土含秆，现场退粮" },
   { label: "掺假掺杂", value: "疑似掺假掺杂，现场退粮并报站长" },
-  { label: "品种不符", value: "实物与登记品种不符，现场退粮" },
+  { label: "商品不符", value: "实物与登记商品不符，现场退粮" },
 ];
 
 /** 流转卡注销原因（`CardsPage`，服务端要求 ≥4 字） */
@@ -530,17 +530,17 @@ export const DISBURSEMENT_CONTRACT_STATUS: Record<DisbursementContractStatus, { 
 /* ------------------------------------------------------------------ 等级/判定 */
 
 /**
- * 等级从前是写死的 5 档枚举（`GRADES`），0039 起改为**按品种各定一套**存 `variety_grade`
+ * 等级从前是写死的 5 档枚举（`GRADES`），0039 起改为**按商品各定一套**存 `variety_grade`
  * 字典（03 §9.29）：红枣可加「通货 / 混枣」、非粮品类各配各的，界面下拉与校验都按所选
- * 品种取数（见 `useGradesForVariety`）。这里只留一份「新建品种时自动补齐」的默认模板，
+ * 商品取数（见 `useGradesForVariety`）。这里只留一份「新建商品时自动补齐」的默认模板，
  * 与后端 `masters::DEFAULT_GRADE_TEMPLATE` 逐字一致，不再是值域上限。
  */
 export const DEFAULT_GRADE_TEMPLATE = ["一等", "二等", "三等", "四等", "等外"];
-/** 等级是自由文本（值域由品种字典在应用层约束），不再是固定联合类型。 */
+/** 等级是自由文本（值域由商品字典在应用层约束），不再是固定联合类型。 */
 export type Grade = string;
 
 /**
- * 品种「类别」的预置候选，只是下拉的默认项：现场能新建别的值，库里存的仍是自由文本。
+ * 商品「类别」的预置候选，只是下拉的默认项：现场能新建别的值，库里存的仍是自由文本。
  * 不建 `variety_category` 字典表——这一列目前唯一的消费者是票面「货物类别」那一格。
  */
 export const VARIETY_CATEGORIES = ["主粮", "杂粮", "油料", "其它"] as const;
@@ -781,7 +781,7 @@ export const UNLOAD_WEIGHT_BASIS: Record<UnloadWeightBasis, string> = {
 
 export const UNLOAD_RATE_SOURCE: Record<UnloadRateSource, string> = {
   worker_rate: "工人专属价",
-  variety_rate: "品种通用价",
+  variety_rate: "商品通用价",
   station_default: "站点默认价",
   override: "授权改价",
 };

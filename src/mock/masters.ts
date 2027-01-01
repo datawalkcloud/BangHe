@@ -1,5 +1,5 @@
 /**
- * 主数据（基础档案）：站点、员工、品种、仓房货位、价目表、售粮人、设备、系统参数。
+ * 主数据（基础档案）：站点、员工、商品、仓房货位、价目表、售粮人、设备、系统参数。
  * 全部一次性生成并常驻，字段与 docs/design/03 §9 表结构逐字对齐。
  */
 import type {
@@ -97,7 +97,7 @@ export function userName(id: number | null | undefined): string {
   return users.find((u) => u.id === id)?.display_name ?? "—";
 }
 
-/* --------------------------------------------------------------- 品种字典 */
+/* --------------------------------------------------------------- 商品字典 */
 
 export interface VarietySpec {
   code: string;
@@ -173,16 +173,25 @@ export const varieties: GrainVariety[] = VARIETY_SPECS.map((v, i) => ({
   default_package_deduct_001pct: null,
   sort_order: (i + 1) * 10,
   is_active: 1,
-  // 与真库同口径：值不在品种行上，读的时候从那张堆现挂（见 `varieties()`）
+  // 0068 商品主档与双画像默认：存量粮食商品全部按原料、都参与进销、默认必检、按重量
+  kind: "raw",
+  base_unit: "kg",
+  purchase_enabled: 1,
+  sale_enabled: 1,
+  qc_required: 1,
+  sale_mode: "weight",
+  default_bag_type_id: null,
+  default_piece_weight_01kg: null,
+  // 与后端同口径的值表在下面挂，保存时由接口写回；这里只放空的。
   custom_fields: [],
 }));
 
-/* ------------------------------------------------------ 品种分类字典（§9.30） */
+/* ------------------------------------------------------ 商品分类字典（§9.30） */
 
 /**
  * 「类别」这一级的可维护候选清单（浏览器预览常驻小表；桌面端读 variety_category 表）。
- * 种子从上面演示品种的 category 去重生成（主粮 / 油料），与 0041 迁移灌库口径一致；
- * 之后可在「基础档案 › 品种分类」增删改停用，改动只活在本会话内存里、重启回种子。
+ * 种子从上面演示商品的 category 去重生成（主粮 / 油料），与 0041 迁移灌库口径一致；
+ * 之后可在「基础档案 › 商品分类」增删改停用，改动只活在本会话内存里、重启回种子。
  */
 export const varietyCategories: VarietyCategory[] = [
   ...new Set(varieties.map((v) => v.category).filter((c) => c !== "")),
@@ -227,7 +236,7 @@ export const varietySpec = (id: number): VarietySpec => VARIETY_SPECS[id - 1];
 /* ------------------------------------------------------------ 仓房与货位 */
 
 const WAREHOUSE_SEED = [
-  // 期初是"建库那一刻手里已有的实存"。四行刻意铺成三种状态：细分到品种 / 申报 0（空仓起账）
+  // 期初是"建库那一刻手里已有的实存"。四行刻意铺成三种状态：细分到商品 / 申报 0（空仓起账）
   // / 从没申报，界面上「没填」与「填了 0」必须长得不一样，否则站长分不清哪间仓建过账。
   { code: "C01", name: "1号仓库", kind: "house" as const, capacity: 3000, opening: 800, openingVariety: 1, slots: 6 },
   { code: "C02", name: "2号仓库", kind: "house" as const, capacity: 2500, opening: 0, openingVariety: null, slots: 5 },
@@ -270,12 +279,12 @@ export const warehouses: WarehouseSeed[] = WAREHOUSE_SEED.map((w, wi) => ({
 
 export const ALL_SLOTS = warehouses.flatMap((w) => w.slots.map((s) => ({ ...s, warehouse: w })));
 
-/* ------------------------------------------------------ 品种等级字典（§9.29） */
+/* ------------------------------------------------------ 商品等级字典（§9.29） */
 
 /**
- * 等级从前写死成全局 5 档，现在按品种各定一套（浏览器预览的常驻小表；桌面端读
- * `variety_grade` 表）。种子给每个演示品种灌入 `DEFAULT_GRADE_TEMPLATE` 那 5 档，
- * 与 0040 迁移灌库口径一致；之后可在「基础档案 › 品种」里增删（红枣加「通货 / 混枣」等），
+ * 等级从前写死成全局 5 档，现在按商品各定一套（浏览器预览的常驻小表；桌面端读
+ * `variety_grade` 表）。种子给每个演示商品灌入 `DEFAULT_GRADE_TEMPLATE` 那 5 档，
+ * 与 0040 迁移灌库口径一致；之后可在「基础档案 › 商品」里增删（红枣加「通货 / 混枣」等），
  * 改动只活在本会话内存里、重启回种子。
  */
 export const varietyGrades: VarietyGrade[] = [];
@@ -286,7 +295,7 @@ varieties.forEach((v) => {
   });
 });
 
-/** 某品种当前可选（启用、按 sort_order）的等级名。variety_id 空 → 空数组（无字典可查）。 */
+/** 某商品当前可选（启用、按 sort_order）的等级名。variety_id 空 → 空数组（无字典可查）。 */
 export function gradesForVariety(varietyId: number | null | undefined): string[] {
   if (varietyId == null) return [];
   return varietyGrades
@@ -306,7 +315,7 @@ const deltaOf = (g: string): number => GRADE_DELTA[g] ?? 0;
 let priceSeq = 0;
 export const priceLists: PriceList[] = [];
 VARIETY_SPECS.forEach((v, vi) => {
-  // 每个品种两段生效期，模拟"调价"，价目表页能看到历史区间与现行区间
+  // 每个商品两段生效期，模拟"调价"，价目表页能看到历史区间与现行区间
   const phases = [
     { from: dateKey(addDays(TODAY, -HISTORY_DAYS - 30)), to: dateKey(addDays(TODAY, -6)), delta: -8000, note: "调价前" },
     { from: dateKey(addDays(TODAY, -5)), to: "9999-12-31", delta: 0, note: "" },

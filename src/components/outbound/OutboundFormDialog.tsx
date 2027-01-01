@@ -32,6 +32,7 @@ import {
   type OutboundDraft,
 } from "@/lib/outbound-form";
 import { useBagTypes, useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
+import { saleProfilePatch, saleProducts } from "@/lib/product";
 import { actorId } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { NewPartyButton } from "@/components/outbound/NewPartyButton";
@@ -70,7 +71,7 @@ export function OutboundFormDialog({
   const parties = useMemo(() => (partiesQ.data ?? []).filter((p) => p.status === "active"), [partiesQ.data]);
 
   const [d, setD] = useState<OutboundDraft>(EMPTY_OUTBOUND_DRAFT);
-  // 出库等级下拉按所选品种的等级字典取数（§9.29）
+  // 出库等级下拉按所选商品的等级字典取数（§9.29）
   const { options: gradeOptions } = useGradesForVariety(Number(d.variety_id) || null);
   const patch = (p: Partial<OutboundDraft>) => setD((v) => ({ ...v, ...p }));
   // 每次打开都按当前编辑对象重置：改单和新建复用同一份表单，留着上一次的残值是串单的头号来源
@@ -131,7 +132,7 @@ export function OutboundFormDialog({
   const scaleGross = editing?.gross_weight_01kg == null ? "—" : weight(editing.gross_weight_01kg);
   const scaleTare = editing?.tare_weight_01kg == null ? "—" : weight(editing.tare_weight_01kg);
 
-  /** 参考数：该仓房该品种的账面结存。查不到就整行不显示，不拿 0 唬人。 */
+  /** 参考数：该仓房该商品的账面结存。查不到就整行不显示，不拿 0 唬人。 */
   const balanceQ = useQuery({
     queryKey: ["stock-balance"],
     queryFn: () => api.stockBalance(),
@@ -155,7 +156,7 @@ export function OutboundFormDialog({
   });
 
   /**
-   * 还差哪几项 = 后端 `validate_save` 的必填集（仓房、品种，销售出库再加领出方档案）。
+   * 还差哪几项 = 后端 `validate_save` 的必填集（仓房、商品，销售出库再加领出方档案）。
    * 制单那颗按钮从前只是灰着不说明原因，现场只能一颗颗格子点过去试——把缺的项念出来，
    * 顺带在标签上标「必填」，与「货位（选填）」那两格同一套写法。
    */
@@ -266,14 +267,17 @@ export function OutboundFormDialog({
           </Label>
 
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            品种（必填）
+            商品（必填）
             <Choose
-              aria-label="品种"
+              aria-label="商品"
               value={d.variety_id}
-              onChange={(v) => patch({ variety_id: v })}
+              onChange={(v) => {
+                const picked = varieties.find((x) => String(x.id) === v);
+                patch({ variety_id: v, ...saleProfilePatch(picked, bagTypes) });
+              }}
               options={[
                 { value: "", label: "请选择" },
-                ...varieties.filter((v) => v.is_active === 1).map((v) => ({ value: String(v.id), label: v.name })),
+                ...saleProducts(varieties, d.variety_id).map((v) => ({ value: String(v.id), label: v.name })),
               ]}
             />
           </Label>
@@ -466,7 +470,7 @@ export function OutboundFormDialog({
                   {cell.balance_01kg < (net01 ?? 0) ? <span className="ml-1 text-amber-600">（不够出，仍可提交）</span> : null}
                 </>
               ) : (
-                "选定仓房与品种后可看账面结存"
+                "选定仓房与商品后可看账面结存"
               )}
             </span>
           </div>

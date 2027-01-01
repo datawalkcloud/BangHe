@@ -84,7 +84,7 @@ export function PartiesPage() {
   const [seed, setSeed] = useState<PartyForm>(emptyForm);
   /** 框内表单的句柄：读卡命中档案当场补写人像落库后，刷新表单那一格要用 */
   const formApi = useRef<PartyFormDialogApi | null>(null);
-  /** 待确认的删除对象：确认弹窗与品种删除同一形状 */
+  /** 待确认的删除对象：确认弹窗与商品删除同一形状 */
   const [pendingDelete, setPendingDelete] = useState<Party | null>(null);
 
   const { data: rows = [], isPending } = useQuery({

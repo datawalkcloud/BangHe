@@ -2,7 +2,7 @@
  * 「制单」弹窗（05 §4.0 / 06 §3）。
  *
  * 身份与制单不再常驻工作台——来新人点「制单」（或 F7）弹这个框：框内读身份证认人 /
- * 搜档案 / 手录证号建档 → 选品种车牌 → 取号制单 → 关框。表单体直接复用 `IdentityPanel`
+ * 搜档案 / 手录证号建档 → 选商品车牌 → 取号制单 → 关框。表单体直接复用 `IdentityPanel`
  * （`order` 恒为 null 即"制单草稿态"，读卡回填 / 去向折叠 / 权限闸门全在那份里），
  * 草稿状态收在弹窗本地，不污染工作台。
  *
@@ -35,7 +35,7 @@ export function RegistrationDialog({
   varieties: GrainVariety[];
   warehouses: Warehouse[];
   slots: StorageSlot[];
-  /** 沿用上张单的品种做默认值（磅房最省手，05 §4 ①） */
+  /** 沿用上张单的商品做默认值（磅房最省手，05 §4 ①） */
   lastVarietyId: number | null;
   /**
    * 已经贴在感应区上的那张卡：后台刷卡编排器发现"没有等发卡的在途单"时把它交下来，
@@ -48,7 +48,7 @@ export function RegistrationDialog({
   const patch = (p: Partial<OrderDraft>) => setDraft((d) => ({ ...d, ...p }));
   const setRegHolding = useDeviceStore((s) => s.setRegHolding);
 
-  // 关框即重置草稿，避免"这张单制完忘了清、下一张带着上一张的品种/车牌"
+  // 关框即重置草稿，避免"这张单制完忘了清、下一张带着上一张的商品/车牌"
   const close = () => {
     setRegHolding(false);
     setDraft(emptyDraft(lastVarietyId));

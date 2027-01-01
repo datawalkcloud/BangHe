@@ -61,7 +61,7 @@ const OPEN = new Set(["draft", "registered", "qc_done", "gross_weighed", "tare_w
  * 首页看板聚合。`from`/`to` 是 business_date 闭区间（`YYYY-MM-DD`，含端点），
  * 由页面时间选择器解析后传入（今天/昨天/近 7 天/近 30 天/本月/上月）。
  *
- * 区间只作用于"历史类"数字：汇总卡、趋势、品种占比、售粮人构成、时段分布。
+ * 区间只作用于"历史类"数字：汇总卡、趋势、商品占比、售粮人构成、时段分布。
  * 在途作业、告警、设备状态是"当下此刻"的事实，与所选区间无关，保持实时。
  */
 export function buildDashboard(from: string, to: string): Dashboard {
@@ -77,7 +77,7 @@ export function buildDashboard(from: string, to: string): Dashboard {
       order_no: o.order_no,
       party_name: o.party_name,
       status: o.status,
-      variety_name: o.variety_name ?? "未定品种",
+      variety_name: o.variety_name ?? "未定商品",
       since_minutes: minutesSince(o.registered_at),
       overdue: minutesSince(o.registered_at) > alertMinutes,
     }))
@@ -193,8 +193,8 @@ function varietySpecAll() {
 
 export function buildDaily(date: string): DailyReport {
   /**
-   * 一组订单出一行明细。抽成函数是为了"未定品种"那一组走**同一套算法**，不是抄一遍再少算几列。
-   * 与 Rust `reports.rs` 同一口径：没品种的单（存量单，或事后被清空的那类）必须自己占一行，
+   * 一组订单出一行明细。抽成函数是为了"未定商品"那一组走**同一套算法**，不是抄一遍再少算几列。
+   * 与 Rust `reports.rs` 同一口径：没商品的单（存量单，或事后被清空的那类）必须自己占一行，
    * 否则日报总额里有它、明细里没有它——那是最要命的"数字对不上"。
    */
   const rowOf = (
@@ -240,9 +240,9 @@ export function buildDaily(date: string): DailyReport {
   }
   const noVar = orders.filter((o) => o.business_date === date && o.variety_code == null);
   if (noVar.some(stat2)) {
-    rows.push(rowOf("未定品种", "—", noVar.filter(stat2), noVar.filter((o) => o.status === "rejected").length));
+    rows.push(rowOf("未定商品", "—", noVar.filter(stat2), noVar.filter((o) => o.status === "rejected").length));
   }
-  // 未定品种恒排末位（它不是一种粮，混在产量榜里会被读成"本站收了这个品种"），组内仍按净重倒序
+  // 未定商品恒排末位（它不是一种粮，混在产量榜里会被读成"本站收了这个商品"），组内仍按净重倒序
   rows.sort((a, b) => (a.variety_code === "—" ? 1 : 0) - (b.variety_code === "—" ? 1 : 0) || b.net_01kg - a.net_01kg);
   const all = orders.filter((o) => o.business_date === date).filter(stat2);
   return {
@@ -279,7 +279,7 @@ export function buildLedger(from: string, to: string): LedgerRow[] {
       id_card_no: o.id_card_no,
       party_id: o.party_id,
       address: partyOf(o.party_id).address,
-      variety_name: o.variety_name ?? "未定品种",
+      variety_name: o.variety_name ?? "未定商品",
       grade: o.grade,
       vehicle_no: o.vehicle_no,
       warehouse_name: o.warehouse_name,
@@ -310,7 +310,7 @@ export function buildQuality(from: string, to: string): QualityReport {
 
   /**
    * 一组磅单 → 一行质量汇总。数字口径与 Rust `ledger::fold_agg` + `quality_category_row` 逐字对齐：
-   * 均值"先求值再平均"、超标按**每单各自品种**的国标判（分类跨品种时不能用单一 spec）。
+   * 均值"先求值再平均"、超标按**每单各自商品**的国标判（分类跨商品时不能用单一 spec）。
    */
   function aggRows(sub: typeof list) {
     const stat = sub.filter(stat2);
@@ -354,8 +354,8 @@ export function buildQuality(from: string, to: string): QualityReport {
     ...aggRows(list.filter((o) => o.variety_code === v.code)),
   }));
 
-  // 按类别 roll-up（03 §9.30）：品种 category 文本就是上级，按它分组；空类别并入「未分类」放最后。
-  // 与 Rust 同口径——各类别之和 == 全体品种之和。
+  // 按类别 roll-up（03 §9.30）：商品 category 文本就是上级，按它分组；空类别并入「未分类」放最后。
+  // 与 Rust 同口径——各类别之和 == 全体商品之和。
   const catByCode = new Map<string, string>();
   for (const v of varieties) catByCode.set(v.code, v.category.trim());
   const catOrder: string[] = [];

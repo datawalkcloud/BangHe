@@ -157,7 +157,7 @@ export type CustomFieldEntity = "party" | "grain_variety" | "weigh_order";
 /** 对象在界面上的说法与是否已接通，照后端那份表写死一份给纯前端用（左侧列表、灰显、提示） */
 export const CUSTOM_FIELD_ENTITY: Record<CustomFieldEntity, { label: string; enabled: boolean }> = {
   party: { label: "农户单位", enabled: true },
-  grain_variety: { label: "品种", enabled: true },
+  grain_variety: { label: "商品", enabled: true },
   weigh_order: { label: "磅单", enabled: true },
 };
 
@@ -179,9 +179,25 @@ export interface GrainVariety {
   default_package_deduct_001pct: number | null;
   sort_order: number;
   is_active: 0 | 1;
+  /** 商品类型（0068）：raw 原料 / finished 成品 / byproduct 副产品 / goods 一般商品 */
+  kind: "raw" | "finished" | "byproduct" | "goods";
+  /** 基本计量单位（0068）：kg / piece 件 / bag 袋 */
+  base_unit: "kg" | "piece" | "bag";
+  /** 是否参与进货/收购场景（0068）；存量默认 1 */
+  purchase_enabled: 0 | 1;
+  /** 是否参与销售/出库场景（0068）；存量默认 1 */
+  sale_enabled: 0 | 1;
+  /** 进货画像：是否强制质检（关掉后检测项目可为空） */
+  qc_required: 0 | 1;
+  /** 销售画像：weight 按重量 / piece 按件或按袋 */
+  sale_mode: "weight" | "piece";
+  /** 销售画像：默认袋型（bag_type.id，可空） */
+  default_bag_type_id: number | null;
+  /** 销售画像：默认单件/单袋重量（0.1kg，可空） */
+  default_piece_weight_01kg: number | null;
   /**
-   * 站长按 §9.31 给「品种」这个对象加的自定义字段值（含已停用字段的旧值）。
-   * 与 Rust `masters::Variety.custom_fields` 逐字一致，也是 `entity="grain_variety"` 那套值。
+   * 站长按 §9.31 给「商品」这个对象加的自定义字段值（停用字段的旧值保留）。
+   * 与 Rust `masters::Variety.custom_fields` 逐字一致，也同 `entity="grain_variety"` 的值表。
    */
   custom_fields: CustomFieldValue[];
 }
@@ -198,7 +214,7 @@ export interface Warehouse {
   // `is_opening` 入库流水，结存含期初，待入账不并进结存但真实占容积。
   /** 期初建账量（0.1kg）。null＝从没申报过；0 是一句明确的「空仓起账」 */
   opening_01kg: number | null;
-  /** 期初登记到哪个品种；null＝没细分（仓房总量照计，按品种的出库账面看不见它） */
+  /** 期初登记到哪个商品；null＝没细分（仓房总量照计，按商品的出库账面看不见它） */
   opening_variety_id: number | null;
   /** 账面结存（0.1kg）＝ Σ入 − Σ出，含期初 */
   balance_01kg: number;
@@ -236,7 +252,7 @@ export interface QuickOption {
 }
 
 /**
- * 品种等级字典（03 §9.29，迁移 0039/0040）。等级从前是写死的 5 档枚举，现在按品种各定
+ * 商品等级字典（03 §9.29，迁移 0039/0040）。等级从前是写死的 5 档枚举，现在按商品各定
  * 一套：红枣可加「通货 / 混枣」，非粮品类各配各的。DTO 字段与 Rust `masters::VarietyGrade`
  * 逐字一致。业务表（价目 / 磅单 / 化验 / 出库）的 `grade` 列存的仍是这串文本本身，
  * 不引用本表行 id——删字典行不动历史。
@@ -250,10 +266,10 @@ export interface VarietyGrade {
 }
 
 /**
- * 品种分类字典（03 §9.30，迁移 0041）。「类别」这一级的可维护候选清单：站长在
- * 「基础档案 › 品种分类」增删改停用，品种的 `category` 文本就从这里选。DTO 字段与 Rust
+ * 商品分类字典（03 §9.30，迁移 0041）。「类别」这一级的可维护候选清单：站长在
+ * 「基础档案 › 商品分类」增删改停用，商品的 `category` 文本就从这里选。DTO 字段与 Rust
  * `masters::VarietyCategory` 逐字一致。与 `variety_grade` 同构：业务表存文本、不引用本表行 id，
- * 删字典行不动历史、票面「货物类别」照旧印品种原来那串。报表按 category 文本 roll-up。
+ * 删字典行不动历史、票面「货物类别」照旧印商品原来那串。报表按 category 文本 roll-up。
  */
 export interface VarietyCategory {
   id: ID;
@@ -370,13 +386,13 @@ export interface WeighOrder {
   party_type: PartyType;
   id_card_no: string;
   /**
-   * 收购品种：制单起必填（2026-09-14），这一列本身仍可空——存量单、以及事后被
-   * `setOrderVariety` 清空的那类都在库里，空值界面一律显「未定品种」。
+   * 收购商品：制单起必填（2026-09-14），这一列本身仍可空——存量单、以及事后被
+   * `setOrderVariety` 清空的那类都在库里，空值界面一律显「未定商品」。
    * 结算与录化验前必填这两道闸也一条没撤。
    */
   variety_id: ID | null;
   variety_code: string | null;
-  /** 品种归类（主粮/杂粮/油料）：票面「货物类别」那一格取它，不取编码 */
+  /** 商品归类（主粮/杂粮/油料）：票面「货物类别」那一格取它，不取编码 */
   variety_category: string | null;
   variety_name: string | null;
   grade: Grade | null;
@@ -931,9 +947,9 @@ export interface OrderFilters {
   dateTo?: string;
   status?: OrderStatus | "all";
   varietyId?: ID | "all";
-  /** 按品种的「类别」（品种多级分类的父级文本）过滤；"all" / 缺省 = 不筛。与 varietyId 各自独立 */
+  /** 按商品的「类别」（商品多级分类的父级文本）过滤；"all" / 缺省 = 不筛。与 varietyId 各自独立 */
   category?: string | "all";
-  /** 按质检等级（磅单 `grade` 文本）过滤；"all" / 缺省 = 不筛。等级字典按品种各定一套，跨品种时比的是等级名本身 */
+  /** 按质检等级（磅单 `grade` 文本）过滤；"all" / 缺省 = 不筛。等级字典按商品各定一套，跨商品时比的是等级名本身 */
   grade?: string | "all";
   paymentStatus?: PaymentStatus | "all";
   weightSource?: WeightSource | "all";
@@ -1043,7 +1059,7 @@ export interface QualityReport {
   byVariety: {
     variety_name: string;
     variety_code: string;
-    /** 期间内该品种全部磅单数（含拒收），拒收率的分母 */
+    /** 期间内该商品全部磅单数（含拒收），拒收率的分母 */
     orders: number;
     /** 有生效质检单的样本数，超基准率的分母 */
     samples: number;
@@ -1059,7 +1075,7 @@ export interface QualityReport {
     net_01kg: number;
     deduct_01kg: number;
   }[];
-  /** 按上级分类 roll-up（03 §9.30）：字段与 byVariety 同构、去掉品种编码；未归类并入「未分类」。
+  /** 按上级分类 roll-up（03 §9.30）：字段与 byVariety 同构、去掉商品编码；未归类并入「未分类」。
    *  各分类之和 == byVariety 全体之和。 */
   byCategory: {
     category_name: string;
@@ -1277,7 +1293,7 @@ export interface OutboundDetail extends OutboundOrder {
   prints: PrintLog[];
 }
 
-/** 结存矩阵一行（仓房 × 品种）。与 `stock.rs::BalanceRow` 逐字一致。 */
+/** 结存矩阵一行（仓房 × 商品）。与 `stock.rs::BalanceRow` 逐字一致。 */
 export interface StockBalanceRow {
   warehouse_id: number;
   warehouse_code: string;

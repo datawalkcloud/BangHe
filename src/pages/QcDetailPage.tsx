@@ -66,7 +66,7 @@ export function QcDetailBody({
   });
 
   const openQuickDetail = useQuickDetail((s) => s.open);
-  // 等级按品种各定一套（§9.29）：这张化验单所属品种的等级数，供下方"档等级制"徽章
+  // 等级按商品各定一套（§9.29）：这张化验单所属商品的等级数，供下方"档等级制"徽章
   const varietyGrades = useGradesForVariety(data?.report.variety_id);
 
   if (isLoading) {

@@ -12,9 +12,9 @@
  * 就地更新它——否则填水分、定级、改扣杂各存一轮，一车粮会堆出一串"复检（已失效）"；
  * 换单再回来算新会话，改动会另立复检单，旧单照旧降级留档。
  *
- * **化验前必须先定品种**（新单在制单时就带着品种，这一行是给存量单 / 被清空的单兜底的）：
- * 化验的指标集与扣量基准全部来自品种档案（`variety.enabled_indicators` / `std_*`），
- * 没有品种的化验单连"超没超基准"都无从谈起。所以这一屏在品种为空时先给一个就地品种下拉
+ * **化验前必须先定商品**（新单在制单时就带着商品，这一行是给存量单 / 被清空的单兜底的）：
+ * 化验的指标集与扣量基准全部来自商品档案（`variety.enabled_indicators` / `std_*`），
+ * 没有商品的化验单连"超没超基准"都无从谈起。所以这一屏在商品为空时先给一个就地商品下拉
  * （走 `order_set_variety`），选定后指标集与基准自己回来；服务端 `qc_save` 同口径拦一道，
  * 前端只是让人少跑一步。
  *
@@ -33,6 +33,7 @@ import type { GrainVariety, QcReport, WeighOrder } from "@/mock/types";
 import type { Grade, IndicatorMeta, QcDecision, TestMethod } from "@/lib/constants";
 import { INDICATORS, QC_DECISION, REASON_MIN, TEST_METHOD } from "@/lib/constants";
 import { density, fromPercent, percent, weight } from "@/lib/format";
+import { purchaseProducts } from "@/lib/product";
 import { actorId, useSession } from "@/store/session";
 import { useGradesForVariety, useQuickOptions, useVarieties } from "@/hooks/useLookups";
 import { useHotkey } from "@/hooks/useHotkey";
@@ -180,13 +181,13 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
   const qc = useQueryClient();
   const { options: rejectOptions } = useQuickOptions("reject");
   const { data: allVarieties = [] } = useVarieties();
-  // 化验定级下拉按本单品种的等级字典取数（§9.29）
+  // 化验定级下拉按本单商品的等级字典取数（§9.29）
   const { options: gradeOptions } = useGradesForVariety(order?.variety_id);
 
   /**
-   * 就地给本单补定品种（制单可以不带，见文件头）。选完即回读：`variety` 由页面查询跟着变，
+   * 就地给本单补定商品（制单可以不带，见文件头）。选完即回读：`variety` 由页面查询跟着变，
    * 指标集与国标基准自己长回来，化验员不用离开这一屏去别处设置。
-   * 事由留空即可——这不是改判（同一张单换品种在制单后属补录），真要留痕的改判在结算框那一路。
+   * 事由留空即可——这不是改判（同一张单换商品在制单后属补录），真要留痕的改判在结算框那一路。
    */
   const setVariety = useMutation({
     mutationFn: (variety_id: number) =>
@@ -199,9 +200,9 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
       qc.invalidateQueries({ queryKey: ["order", o.order_no] });
       qc.invalidateQueries({ queryKey: ["orders"] });
       qc.invalidateQueries({ queryKey: ["open-orders"] });
-      announce("品种已选定，请按项目录入化验", `qc-variety:${o.order_no}`);
+      announce("商品已选定，请按项目录入化验", `qc-variety:${o.order_no}`);
     },
-    onError: (e: Error) => toast.error(`品种没选定：${e.message || "请重试"}`),
+    onError: (e: Error) => toast.error(`商品没选定：${e.message || "请重试"}`),
   });
 
   const { data: reports = [] } = useQuery({
@@ -291,7 +292,7 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
   }, [orderNo, existing, sig, metas]);
 
   // 闸门缺哪一项，自动保存就等在哪一项（缺项期间不发请求，避免一次打字一串报错）。
-  // 不属于任何表单项的原因（未制单/无权限）走底部状态行；品种/拒收原因这些字段级缺项
+  // 不属于任何表单项的原因（未制单/无权限）走底部状态行；商品/拒收原因这些字段级缺项
   // 直接红框+红字长在对应控件上，状态行不再重复（F5 手动保存时仍会把整句原因 toast 出来）。
   const needVariety = !!order && variety == null;
   const needReason = decision === "reject" && rejectReason.trim().length < REASON_MIN;
@@ -302,7 +303,7 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
       : null;
   const gateMiss = statusGate
     ?? (needVariety
-      ? "本单还没有定收购品种，选定品种后才会保存化验"
+      ? "本单还没有定收购商品，选定商品后才会保存化验"
       : needReason
         ? `拒收需填写原因（不少于 ${REASON_MIN} 字），填好后自动保存`
         : null);
@@ -381,12 +382,12 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
     save.mutate();
   });
 
-  /** 品种的国标基准可以是"尚未核定"（真库种子留空），此时不能渲染成一串破折号 */
+  /** 商品的国标基准可以是"尚未核定"（真库种子留空），此时不能渲染成一串破折号 */
   const standards =
     variety == null
-      ? "未选品种"
+      ? "未选商品"
       : variety.std_moisture_001pct == null && variety.std_impurity_001pct == null
-        ? `${variety.name} · 尚未核定国标基准（基础档案 › 品种与指标）`
+        ? `${variety.name} · 尚未核定国标基准（基础档案 › 商品与指标）`
         : `${variety.name} · 基准 水分 ${percent(variety.std_moisture_001pct, "")}／杂质 ${percent(variety.std_impurity_001pct, "")}`;
 
   const status = !editable
@@ -406,13 +407,13 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
         <CardAction className="self-center text-xs text-muted-foreground">{standards}</CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-1.5 p-2">
-        {/* 没定品种就没有指标集与基准（现在露的是"水分/杂质"这个兜底组合），
-            所以这一行挡在最上面：选完指标格与基准立刻按新品种重排 */}
+        {/* 没定商品就没有指标集与基准（现在露的是"水分/杂质"这个兜底组合），
+            所以这一行挡在最上面：选完指标格与基准立刻按新商品重排 */}
         {needVariety && order && (
           <Label className="flex items-center gap-1.5 border bg-muted/30 p-1.5 text-xs text-muted-foreground">
-            <span className="shrink-0 text-destructive">请先选择收购品种：</span>
+            <span className="shrink-0 text-destructive">请先选择收购商品：</span>
             <Choose
-              aria-label="收购品种"
+              aria-label="收购商品"
               size="sm"
               invalid
               className="min-w-0 flex-1 text-xs"
@@ -420,8 +421,8 @@ export function QcPanel({ order, variety }: { order: WeighOrder | null; variety:
               disabled={setVariety.isPending}
               onChange={(v) => v && setVariety.mutate(Number(v))}
               options={[
-                { value: "", label: "请选择品种…" },
-                ...allVarieties.filter((v) => v.is_active !== 0).map((v) => ({ value: String(v.id), label: v.name })),
+                { value: "", label: "请选择商品…" },
+                ...purchaseProducts(allVarieties, order?.variety_id).map((v) => ({ value: String(v.id), label: v.name })),
               ]}
             />
           </Label>

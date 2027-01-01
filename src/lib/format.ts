@@ -310,12 +310,12 @@ export function orDash(v: string | number | null | undefined): string {
 }
 
 /**
- * 品种名（这一列可空：新单在制单那一刻就必填了，空着的是存量单与事后被清空的那类）。
+ * 商品名（这一列可空：新单在制单那一刻就必填了，空着的是存量单与事后被清空的那类）。
  * 空着不给破折号——磅单、码单、台账上那一格留白会被读成"数据丢了"，
- * 打成「未定品种」才是一句能对着看的话。
+ * 打成「未定商品」才是一句能对着看的话。
  */
 export function varietyLabel(name: string | null | undefined): string {
-  return name ? name : "未定品种";
+  return name ? name : "未定商品";
 }
 
 export function todayISO(): string {

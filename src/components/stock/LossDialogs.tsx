@@ -9,7 +9,7 @@
  *  2. 库存版本（revision）+ 可用量在确认时复核，库存变了就刷新预览要求重新确认；
  *  3. 全部损耗（=当前可用量）必须勾选二次确认；结存 ≤ 0、停用档案禁止登记；
  *  4. 作业后重量是**本次作业产出**，不是整仓实盘数（§7.1 加粗提醒进界面）；
- *  5. 同日同仓同品种出现相同数量的盘亏/登记出库/损耗 → 列出单号提示核实，
+ *  5. 同日同仓同商品出现相同数量的盘亏/登记出库/损耗 → 列出单号提示核实，
  *     但**允许**确认不同作业后继续（相同重量可能来自不同批次，不作唯一判据）。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -55,7 +55,7 @@ interface DialogProps {
 /* ============================================================== 新建损耗单 */
 
 export interface LossPreset {
-  /** 结存行「损耗」带入并锁定的仓房与品种 */
+  /** 结存行「损耗」带入并锁定的仓房与商品 */
   warehouse_id: number;
   variety_id: number;
 }
@@ -134,7 +134,7 @@ export function LossCreateDialog({
     (mode === "before_after" && ((beforeText.trim() !== "" && before == null) || (afterText.trim() !== "" && after == null))) ||
     (mode === "direct" && lossText.trim() !== "" && directLoss == null);
 
-  // 同日同仓同品种同数量的重复提示（§7.2）：查重交给服务端按量过滤，不再截断在前 200 条；
+  // 同日同仓同商品同数量的重复提示（§7.2）：查重交给服务端按量过滤，不再截断在前 200 条；
   // 键带上库存版本——本单提交、红冲或任何同格变化都会换版本，缓存不会让重开弹窗的人
   // 在 20s 内沿用提交前的旧查重结果（复查 §6.1：漏提示＝可能重复扣减）
   const dupQ = useQuery({
@@ -247,12 +247,12 @@ export function LossCreateDialog({
             )}
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">品种</Label>
+            <Label className="text-xs">商品</Label>
             {preset ? (
               <Input value={`${activeVarieties.find((v) => v.id === preset.variety_id)?.name ?? ""}（带入锁定）`} readOnly disabled className="h-8" />
             ) : (
               <Choose
-                aria-label="品种"
+                aria-label="商品"
                 value={variety == null ? ALL : String(variety)}
                 onChange={(v) => setVariety(v === ALL ? null : Number(v))}
                 options={[{ value: ALL, label: "请选择" }, ...activeVarieties.map((v) => ({ value: String(v.id), label: v.name }))]}
@@ -379,12 +379,12 @@ export function LossCreateDialog({
         ) : null}
         {dupActive && dupHits.length > 0 ? (
           <p className="rounded-md border border-amber-300/60 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
-            同日同仓同品种已有相同数量的记录：{dupHits.join("、")}。请核实是否为同一次作业——确属不同作业可继续提交（相同重量可能来自不同批次）。
+            同日同仓同商品已有相同数量的记录：{dupHits.join("、")}。请核实是否为同一次作业——确属不同作业可继续提交（相同重量可能来自不同批次）。
           </p>
         ) : null}
         {/* 查重没有结果时不许静默放行：进行中要说明，查询失败要显式提醒人工核实（复查 §6.1） */}
         {dupActive && dupQ.isPending ? (
-          <p className="text-xs text-muted-foreground">正在核对同日同仓同品种的相同数量记录…</p>
+          <p className="text-xs text-muted-foreground">正在核对同日同仓同商品的相同数量记录…</p>
         ) : null}
         {dupActive && dupQ.isError ? (
           <div className="flex items-center justify-between rounded-md border border-destructive/40 px-3 py-2">
@@ -394,10 +394,10 @@ export function LossCreateDialog({
             </Button>
           </div>
         ) : null}
-        {/* 同仓同品种近期流水入口（§7.2）：先看清楚这本账最近怎么动的，再决定扣不扣 */}
+        {/* 同仓同商品近期流水入口（§7.2）：先看清楚这本账最近怎么动的，再决定扣不扣 */}
         {onOpenLedger && wh != null && variety != null ? (
           <button type="button" className="self-start text-xs underline-offset-2 hover:underline text-muted-foreground" onClick={() => onOpenLedger(wh, variety)}>
-            查看该仓该品种近期流水 ▸
+            查看该仓该商品近期流水 ▸
           </button>
         ) : null}
 
@@ -426,7 +426,7 @@ export function LossCreateDialog({
         {fullLoss ? (
           <label className="flex items-center gap-2 rounded-md border border-destructive/40 px-3 py-2 text-xs">
             <Checkbox checked={fullAck} onCheckedChange={(v) => { setFullAck(v === true); setAckKey(snapKey); }} aria-label="确认全部损耗" />
-            <span>本次将扣光该仓该品种全部库存（{available != null ? tonPrecise(available) : "—"}），请勾选「确认全部损耗」</span>
+            <span>本次将扣光该仓该商品全部库存（{available != null ? tonPrecise(available) : "—"}），请勾选「确认全部损耗」</span>
           </label>
         ) : null}
 
@@ -531,7 +531,7 @@ export function LossReverseDialog({ open, onOpenChange, loss }: DialogProps & { 
         <InfoGrid
           cols={2}
           items={[
-            { label: "仓房 · 品种", value: `${loss.warehouse_name} · ${loss.variety_name}`, span: 2 },
+            { label: "仓房 · 商品", value: `${loss.warehouse_name} · ${loss.variety_name}`, span: 2 },
             { label: "类型", value: STOCK_LOSS_TYPE[loss.loss_type]?.label ?? loss.loss_type },
             { label: "损耗量", value: tonPrecise(loss.loss_01kg) },
           ]}
@@ -540,7 +540,7 @@ export function LossReverseDialog({ open, onOpenChange, loss }: DialogProps & { 
         <table className="w-full rounded-md border px-3 py-2 text-xs">
           <thead>
             <tr className="text-muted-foreground">
-              <th className="py-1 text-left font-normal">仓房 · 品种</th>
+              <th className="py-1 text-left font-normal">仓房 · 商品</th>
               <th className="py-1 text-right font-normal">当前结存</th>
               <th className="py-1 text-right font-normal">红冲后预计</th>
             </tr>
@@ -650,7 +650,7 @@ export function LossDetailSheet({
                   ),
                 },
                 { label: "仓房", value: detail.warehouse_name },
-                { label: "品种", value: detail.variety_name },
+                { label: "商品", value: detail.variety_name },
                 { label: "类型", value: STOCK_LOSS_TYPE[detail.loss_type]?.label ?? detail.loss_type },
                 { label: "计算方式", value: STOCK_LOSS_CALC_MODE[detail.calc_mode]?.label ?? detail.calc_mode },
                 { label: "作业前重量", value: detail.before_weight_01kg == null ? "—" : tonPrecise(detail.before_weight_01kg) },

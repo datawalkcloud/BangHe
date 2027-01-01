@@ -3,7 +3,7 @@
  *
  * 实现在 `src-tauri/src/ledger.rs`，覆盖 `ReportsPage` 的四个 tab：
  *  - `report_ledger`：收购明细台账（逐单全字段，报送与稽查用）；
- *  - `report_quality`：质量分析（品种汇总 + 等级分布 + 水分分箱）；
+ *  - `report_quality`：质量分析（商品汇总 + 等级分布 + 水分分箱）；
  *  - `report_parties`：售粮人排行（含全历史皮重均值）；
  *  - `report_staff`：作业量与异常（手录占比、作废、皮重授权、补打）。
  *

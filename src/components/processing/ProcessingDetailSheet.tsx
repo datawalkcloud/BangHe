@@ -25,13 +25,13 @@ export function procMoveLabel(m: StockMovementRow): string {
 
 const inputColumns: Column<ProcessingInputRow>[] = [
   { key: "wh", header: "领料仓房", cell: (r) => r.warehouse_name },
-  { key: "var", header: "原料品种", cell: (r) => `${r.variety_name}${r.grade ? ` · ${r.grade}` : ""}` },
+  { key: "var", header: "原料商品", cell: (r) => `${r.variety_name}${r.grade ? ` · ${r.grade}` : ""}` },
   { key: "w", header: "投入重量", align: "right", cell: (r) => <span className="tnum">{tonPrecise(r.weight_01kg)}</span> },
 ];
 
 const outputColumns: Column<ProcessingOutputRow>[] = [
   { key: "wh", header: "入库仓房", cell: (r) => r.warehouse_name },
-  { key: "var", header: "产出品种", cell: (r) => `${r.variety_name}${r.grade ? ` · ${r.grade}` : ""}` },
+  { key: "var", header: "产出商品", cell: (r) => `${r.variety_name}${r.grade ? ` · ${r.grade}` : ""}` },
   {
     key: "role", header: "主/副", cell: (r) => (
       <ToneBadge tone={r.output_role === "main" ? "info" : "neutral"}>{PROCESSING_OUTPUT_ROLE[r.output_role]?.label ?? r.output_role}</ToneBadge>
@@ -50,7 +50,7 @@ const moveColumns: Column<StockMovementRow>[] = [
     ),
   },
   { key: "wh", header: "仓房", cell: (r) => orDash(r.warehouse_name) },
-  { key: "var", header: "品种", cell: (r) => orDash(r.variety_name) },
+  { key: "var", header: "商品", cell: (r) => orDash(r.variety_name) },
   {
     key: "qty", header: "变动量", align: "right", cell: (r) => (
       <span className={cn("tnum font-medium", r.signed_01kg < 0 && "text-destructive")}>

@@ -27,20 +27,20 @@ export type MastersSection =
   | "unloadRates";
 /** 这些分区已迁走（05 §3）：options/settings 并入系统设置；unloadWorkers 并入「卸货管理」页。
  *  名字留着只为把旧链接——收藏夹、聊天里贴过的地址、文档里的 `/masters/unloadWorkers`——跳到新位置，
- *  而不是落回品种页让人以为点错了。 */
+ *  而不是落回商品页让人以为点错了。 */
 export type MastersLegacySection = "options" | "settings" | "unloadWorkers";
 export type MastersSectionInput = MastersSection | MastersLegacySection;
 
 /** 真正成 tab、可被检索的功能分区（不含上面两个旧链接兼容段） */
 export const MASTERS_TABS: { key: MastersSection; label: string; desc?: string }[] = [
-  { key: "varieties", label: "品种与指标", desc: "按品种挂水分、杂质等指标" },
-  { key: "categories", label: "品种分类" },
-  { key: "grades", label: "品种等级" },
+  { key: "varieties", label: "商品与指标", desc: "按商品挂水分、杂质等指标" },
+  { key: "categories", label: "商品分类" },
+  { key: "grades", label: "商品等级" },
   { key: "bagTypes", label: "袋型", desc: "出库按袋计量的固定重量包装袋（吨袋、25kg小袋…）" },
   { key: "banks", label: "开户银行", desc: "结算付款的银行名单" },
   { key: "warehouses", label: "仓房与货位", desc: "仓房、货位与核定容量" },
-  { key: "prices", label: "收购价目表", desc: "分品种分等级的挂牌收购价" },
-  { key: "unloadRates", label: "卸货单价", desc: "按品种、工人维护卸货吨价" },
+  { key: "prices", label: "收购价目表", desc: "分商品分等级的挂牌收购价" },
+  { key: "unloadRates", label: "卸货单价", desc: "按商品、工人维护卸货吨价" },
 ];
 
 /* ──────────────────────────────  台账报表 /reports  ────────────────────────────── */
@@ -49,7 +49,7 @@ export type ReportKind = "ledger" | "daily" | "quality" | "parties" | "staff";
 
 export const REPORT_TABS: { key: ReportKind; label: string; desc: string }[] = [
   { key: "ledger", label: "收购明细台账", desc: "逐单全字段，报送与稽查用" },
-  { key: "daily", label: "日报", desc: "按品种汇总，同比环比" },
+  { key: "daily", label: "日报", desc: "按商品汇总，同比环比" },
   { key: "quality", label: "质量分析", desc: "水分杂质分布、等级占比" },
   { key: "parties", label: "农户排行", desc: "售粮排行与未付对账" },
   { key: "staff", label: "作业量与异常", desc: "手录占比、作废补打" },

@@ -12,7 +12,7 @@
  * （或本站压根不用流转卡）才回到"无卡制单、事后靠后台监听发卡"。
  *
  * **主按钮左边还有一颗「无卡制单」**（同一节，仅在本站强制绑卡而手上没卡时出现）：读卡器坏了、
- * 卡池见底这类现场救急，不该等站长去改全站参数。它只放开"必须刷到卡"这一道闸（品种、售粮人、
+ * 卡池见底这类现场救急，不该等站长去改全站参数。它只放开"必须刷到卡"这一道闸（商品、售粮人、
  * 卡在册/未注销/没挂着未完成单照旧），出来的单 `card_no` 为空并在审计里写明"无卡制单"，事后由
  * 磅单详情「补绑流转卡」或工作台后台监听发卡认领（06 §4.1）。岗位权限闸门暂未加，排在后面。
  *
@@ -28,14 +28,14 @@
  *     同一个人建两张档案，对账时就是两个余额（`party_save` 的"一人一档"闸门同一条理由）。
  * 三条出路最终都回到同一句 `autoCreate`：卡与人都就位，号就取掉。
  *
- * **品种是必填的**：结算的单价要对回价目表、化验的指标集与扣量基准全来自品种档案，
- * 这两件事都等不起（车卸完了才发现没品种，价格已经错过一次对照）。所以品种与售粮人同级，
- * 缺了就不出号。沿用的上一张单的品种（`emptyDraft` 的初值，磅房最省手）覆盖绝大多数场合，
+ * **商品是必填的**：结算的单价要对回价目表、化验的指标集与扣量基准全来自商品档案，
+ * 这两件事都等不起（车卸完了才发现没商品，价格已经错过一次对照）。所以商品与售粮人同级，
+ * 缺了就不出号。沿用的上一张单的商品（`emptyDraft` 的初值，磅房最省手）覆盖绝大多数场合，
  * 只有当天第一单、或从顶栏直接开单时才要磅员动一下手。服务端 `orders.rs::create_order`
  * 有同一道闸兜底，别只靠这里。
  *
- * **制单后品种仍可就地改判**（02 §F1）：摘要态那一格在结算前（PRE_SETTLE）且岗位有权
- * （`order.variety`，与 Rust `VARIETY_ROLES` 同源）时直接换成品种下拉，走同一条 `order_set_variety`
+ * **制单后商品仍可就地改判**（02 §F1）：摘要态那一格在结算前（PRE_SETTLE）且岗位有权
+ * （`order.variety`，与 Rust `VARIETY_ROLES` 同源）时直接换成商品下拉，走同一条 `order_set_variety`
  * 落库留痕——过完磅才发现按错了粮，不必把人赶去结算框或化验区绕一圈。已结算/作废则退回静态文本。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -49,6 +49,7 @@ import type { GrainVariety, Party, StorageSlot, Warehouse, WeighOrder } from "@/
 import { OPEN_STATUSES, PARTY_TYPE, ROLE, isManualWeightSource, weightSourceLabel } from "@/lib/constants";
 import { ton, weight } from "@/lib/format";
 import { backfillPartyPhotoFromCard } from "@/lib/party-photo";
+import { purchaseProducts } from "@/lib/product";
 import { upgradeVerifiedFromCard } from "@/lib/party-verify";
 import { enrollFromIdCard } from "@/lib/party-auto-register";
 import { tareDev01kg, tareOverTolerance, tareRefRows, type TareRefRow } from "@/lib/tare-ref";
@@ -93,7 +94,7 @@ export function emptyDraft(varietyId: number | null = null): OrderDraft {
   return { party: null, varietyId, vehicleNo: "", warehouseId: null, slotId: null, remark: "", feeChoices: {}, custom: {} };
 }
 
-/** 从上一张单沿用品种/去向，是磅房最省手的默认值来源（05 §4 ①）。自定义字段与卸货人不沿用——那是这一车自己的事 */
+/** 从上一张单沿用商品/去向，是磅房最省手的默认值来源（05 §4 ①）。自定义字段与卸货人不沿用——那是这一车自己的事 */
 export function draftFromOrder(o: WeighOrder): OrderDraft {
   return {
     party: null,
@@ -171,14 +172,14 @@ export function IdentityPanel({
   cardNoRef.current = cardNo;
   /**
    * `draft.varietyId` 的镜像，与 `cardNoRef` 同一条理由：`enrollFromCard` 里那个 `await`
-   * 之后、以及读卡那一路的副作用里，闭包拿到的可能是上一轮草稿。品种现在是出号的硬条件，
+   * 之后、以及读卡那一路的副作用里，闭包拿到的可能是上一轮草稿。商品现在是出号的硬条件，
    * 判"此刻到底选没选"必须读现值的 ref。
    */
   const varietyIdRef = useRef<number | null>(draft.varietyId);
   varietyIdRef.current = draft.varietyId;
-  /** 点过「取卡并制单」却还缺品种时把那一格标红：提示过一次之后才亮，不预先红着吓人 */
+  /** 点过「取卡并制单」却还缺商品时把那一格标红：提示过一次之后才亮，不预先红着吓人 */
   const [varietyMissing, setVarietyMissing] = useState(false);
-  // 品种一旦补上就撤掉红框。写在 effect 里是为了连"父层换草稿时直接塞进一个品种"
+  // 商品一旦补上就撤掉红框。写在 effect 里是为了连"父层换草稿时直接塞进一个商品"
   // （`emptyDraft(lastVarietyId)`）也能撤——那条路不经过下拉的 onChange
   useEffect(() => {
     if (draft.varietyId != null) setVarietyMissing(false);
@@ -216,7 +217,7 @@ export function IdentityPanel({
   useEffect(() => {
     setFeeMissing((prev) => prev.filter((id) => !draft.feeChoices[String(id)]));
   }, [draft.feeChoices]);
-  /** 与品种同一条理由：自动取号那一路的闭包可能拿到上一轮草稿，判"选没选"要读现值 */
+  /** 与商品同一条理由：自动取号那一路的闭包可能拿到上一轮草稿，判"选没选"要读现值 */
   const feeChoicesRef = useRef(draft.feeChoices);
   feeChoicesRef.current = draft.feeChoices;
 
@@ -314,14 +315,14 @@ export function IdentityPanel({
 
   const create = useMutation({
     /**
-     * 卡号、售粮人、品种三样都走 mutation 变量：刷卡弹窗的回调里 `setCardNo` 还没生效、
-     * 读卡那一路更是刚把档案挑出来，两种场合从闭包读 `draft` 都会拿到上一个人 / 上一个品种——
-     * 取号不可逆，把上一个人的名字或上一个品种做成这一单，比制不出单严重得多。
+     * 卡号、售粮人、商品三样都走 mutation 变量：刷卡弹窗的回调里 `setCardNo` 还没生效、
+     * 读卡那一路更是刚把档案挑出来，两种场合从闭包读 `draft` 都会拿到上一个人 / 上一个商品——
+     * 取号不可逆，把上一个人的名字或上一个商品做成这一单，比制不出单严重得多。
      */
     mutationFn: (input: { card: string | null; party: Party; varietyId: number; allowNoCard?: boolean; feeChoices: Record<string, string> }) =>
       api.createOrder({
         party_id: input.party.id,
-        // 品种是必填项（与 Rust `create_order` 同一道闸）：出号前一律先过 `createNow` 的齐备检查
+        // 商品是必填项（与 Rust `create_order` 同一道闸）：出号前一律先过 `createNow` 的齐备检查
         variety_id: input.varietyId,
         vehicle_no: draft.vehicleNo.trim() || null,
         warehouse_id: draft.warehouseId,
@@ -360,7 +361,7 @@ export function IdentityPanel({
       setCardNo(null); // 被服务端拦下的卡不许原地重试，重新刷一张（并发下它可能刚被别人发走）
       setIdWatching(false); // 同理，人也没定下来：监听窗口一起收，回到"等下一张卡"
       autoFired.current = null;
-      toast.error(`取号失败：${e.message || "请检查档案与品种是否齐全"}`);
+      toast.error(`取号失败：${e.message || "请检查档案与商品是否齐全"}`);
       // 服务端原因带条款，念出来没人听得懂；只念"没取到号"+ 卡要重新刷这一条现场动作
       announce("这张单没能取到号，卡要重新刷一张");
     },
@@ -371,38 +372,38 @@ export function IdentityPanel({
     onDraft({ party: p, vehicleNo: draft.vehicleNo || p.default_vehicle_no || "" });
 
   /**
-   * 制单后摘要态就地改判品种（02 §F1、06 §7.1-18）。写错品种是现场常态——过完磅才发现
+   * 制单后摘要态就地改判商品（02 §F1、06 §7.1-18）。写错商品是现场常态——过完磅才发现
    * 这一单按错了粮，不必把人赶去结算框或化验区绕一圈。走与那两处同一条 `order_set_variety`：
    * 服务端按 PRE_SETTLE 拦终态、值未变不留痕。事由这里留空（摘要改判＝补正，真要追责由审计
-   * 的 old→new 说话；正式改判事由仍留在结算框那一路）。改完重带本单查询，单价由结算按新品种再算。
+   * 的 old→new 说话；正式改判事由仍留在结算框那一路）。改完重带本单查询，单价由结算按新商品再算。
    */
   const setVariety = useMutation({
     mutationFn: (variety_id: number) =>
       api.setOrderVariety({ order_no: order!.order_no, variety_id, reason: "", operator_id: actorId() }),
     onSuccess: (o) => {
       if (!o) {
-        toast.error("这张单已经不在系统里了，请刷新后再改品种");
+        toast.error("这张单已经不在系统里了，请刷新后再改商品");
         return;
       }
       qc.invalidateQueries({ queryKey: ["order", o.order_no] });
       qc.invalidateQueries({ queryKey: ["orders"] });
       qc.invalidateQueries({ queryKey: ["open-orders"] });
       qc.invalidateQueries({ queryKey: ["audits"] });
-      toast.success(`品种已改为「${o.variety_name ?? "未定品种"}」，结算单价将按新品种重带`);
-      announce("品种已修改", `ws-variety:${o.order_no}`);
+      toast.success(`商品已改为「${o.variety_name ?? "未定商品"}」，结算单价将按新商品重带`);
+      announce("商品已修改", `ws-variety:${o.order_no}`);
     },
-    // 真库闸门回的是人话（"已结算的单改品种请先由站长红冲"），原样送到眼前
-    onError: (e: Error) => toast.error(`品种没改成：${e.message || "请重试"}`),
+    // 真库闸门回的是人话（"已结算的单改商品请先由站长红冲"），原样送到眼前
+    onError: (e: Error) => toast.error(`商品没改成：${e.message || "请重试"}`),
   });
 
   /**
-   * 品种那一格还空着：把话说在眼前，光标也直接送到那个下拉上——不让人自己在一屏控件里
+   * 商品那一格还空着：把话说在眼前，光标也直接送到那个下拉上——不让人自己在一屏控件里
    * 找是哪儿没填。固定 toast id 去重：卡与人的自动流程跑起来会连着调它两次。
    */
   const needVariety = () => {
     setVarietyMissing(true);
-    toast.warning("请先选收购品种：制单必填", { id: "ws-variety-required" });
-    announce("请先选收购品种");
+    toast.warning("请先选收购商品：制单必填", { id: "ws-variety-required" });
+    announce("请先选收购商品");
     document.getElementById("ws-variety")?.focus();
   };
 
@@ -416,9 +417,9 @@ export function IdentityPanel({
   const missingRequiredFee = (choices: Record<string, string>) => feeRequiredItems.find((it) => !choices[String(it.id)]);
 
   /**
-   * 卡、人、品种三样齐了才出号，零点击（06 §4.0 两刷一条流）。缺哪样都不在本函数里代劳：
+   * 卡、人、商品三样齐了才出号，零点击（06 §4.0 两刷一条流）。缺哪样都不在本函数里代劳：
    * **卡不在位一律不动**——没刷到流转卡就自动出号，等于绕过本站的绑卡闸门；
-   * **品种没选也只提示不动手**——品种是必填项，等磅员点一下那个下拉再按主按钮。
+   * **商品没选也只提示不动手**——商品是必填项，等磅员点一下那个下拉再按主按钮。
    */
   const autoCreate = (p: Party) => {
     const card = cardNoRef.current;
@@ -454,16 +455,16 @@ export function IdentityPanel({
   };
 
   /**
-   * 制单闸门对按钮只有**岗位权限**一道：品种必填、售粮人由那一轮自动监听去拿，这两样
+   * 制单闸门对按钮只有**岗位权限**一道：商品必填、售粮人由那一轮自动监听去拿，这两样
    * 都不该把按钮按死——按死了 F7 就变成"点了没反应的灰按钮"，只剩彻底静默失败。
-   * 所以缺品种 / 缺人时按钮照常可点，点了会把缺的那一样说出声（见 `submit`）。
+   * 所以缺商品 / 缺人时按钮照常可点，点了会把缺的那一样说出声（见 `submit`）。
    */
   const blocked = !can("order.create")
     ? `当前岗位「${actor ? ROLE[actor.role] : "—"}」无权制单，需磅员、登记员或站长`
     : null;
 
   /**
-   * 「取卡并制单」缺什么补什么，顺序按柜面上的先后：先看品种（形式最上面那一格，也是唯一
+   * 「取卡并制单」缺什么补什么，顺序按柜面上的先后：先看商品（形式最上面那一格，也是唯一
    * 板上钉钉的必填项），再要卡（本站强制绑卡而卡还没就位 → 弹刷卡框），再要人（人还没定 →
    * 起那一轮 15 秒行内监听，听不到才退回人工读卡 / 搜档案），三样都在才把这单制掉（06 §4.0）。
    *
@@ -508,7 +509,7 @@ export function IdentityPanel({
   };
 
   /** 停用只挡住新单：制单下拉一律排除 is_active = 0 的档案，历史磅单上仍按当时快照显示 */
-  const activeVarieties = varieties.filter((v) => v.is_active !== 0);
+  const activeVarieties = purchaseProducts(varieties, draft.varietyId);
   const activeWarehouses = warehouses.filter((w) => w.is_active !== 0);
   const activeSlots = slots.filter((s) => s.is_active !== 0);
   const slotPool = activeSlots.filter((s) => draft.warehouseId == null || s.warehouse_id === draft.warehouseId);
@@ -558,12 +559,12 @@ export function IdentityPanel({
     // 查不到只可能是档案已软删——那就整行不摆，不摆一个点了必然报错的控件骗人。
     const orderParty = parties.find((p) => p.id === order.party_id);
     /**
-     * 摘要态就地改判品种的闸门：岗位有权 + 本单还没结算/作废（与 Rust PRE_SETTLE 同源，终态服务端也拦，
-     * 这里只是不把一颗点了必报错的控件摆上去）。停用品种只挡新建，但本单已定过的那个即便事后停用也要露出
-     * （否则一张定过品种的单会在界面上显示成"没定品种"）。
+     * 摘要态就地改判商品的闸门：岗位有权 + 本单还没结算/作废（与 Rust PRE_SETTLE 同源，终态服务端也拦，
+     * 这里只是不把一颗点了必报错的控件摆上去）。停用商品只挡新建，但本单已定过的那个即便事后停用也要露出
+     * （否则一张定过商品的单会在界面上显示成"没定商品"）。
      */
     const canChangeVariety = can("order.variety") && OPEN_STATUSES.includes(order.status);
-    const varietyPool = varieties.filter((v) => v.is_active !== 0 || v.id === order.variety_id);
+    const varietyPool = purchaseProducts(varieties, order.variety_id);
     return (
       <Card size="sm" className="py-0 gap-0">
         <CardHeader className="card-header-compact px-2.5">
@@ -587,9 +588,9 @@ export function IdentityPanel({
             {orderParty ? <PartyPhoneField key={orderParty.id} party={orderParty} editable={can("order.create")} /> : null}
             {canChangeVariety ? (
               <div className="flex items-center gap-1.5">
-                <InlineField label="品种" className="min-w-0 flex-1">
+                <InlineField label="商品" className="min-w-0 flex-1">
                   <Choose
-                    aria-label="收购品种"
+                    aria-label="收购商品"
                     className={cn(bareControl, "text-xs")}
                     value={String(order.variety_id ?? "")}
                     disabled={setVariety.isPending}
@@ -601,9 +602,9 @@ export function IdentityPanel({
               </div>
             ) : (
               <p className="text-muted-foreground">
-                品种{" "}
+                商品{" "}
                 <span className={order.variety_name ? "text-foreground" : undefined}>
-                  {order.variety_name ?? "未定品种"}
+                  {order.variety_name ?? "未定商品"}
                 </span>
                 {order.grade ? <span className="text-foreground">{order.grade}</span> : null}
               </p>
@@ -652,7 +653,7 @@ export function IdentityPanel({
         <CardTitle className="text-xs font-semibold">身份与制单</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-1.5 p-2">
-        {/* 三颗入口按钮等分通栏、随容器自适应，与下方售粮人卡片、收购品种同宽 */}
+        {/* 三颗入口按钮等分通栏、随容器自适应，与下方售粮人卡片、收购商品同宽 */}
         <div className="grid grid-cols-3 gap-1.5">
           <Button
             size="sm"
@@ -723,10 +724,10 @@ export function IdentityPanel({
         </div>
 
         <div className="grid gap-1.5">
-          <InlineField label="收购品种" required>
-            {/* 沿用的上一张单的品种已经预填（`emptyDraft` 的初值），多数时候磅员不用动这一格 */}
+          <InlineField label="收购商品" required>
+            {/* 沿用的上一张单的商品已经预填（`emptyDraft` 的初值），多数时候磅员不用动这一格 */}
             <Choose
-              aria-label="收购品种"
+              aria-label="收购商品"
               id="ws-variety"
               invalid={varietyMissing && draft.varietyId == null}
               className={bareControl}
@@ -737,7 +738,7 @@ export function IdentityPanel({
                 onDraft({ varietyId: id });
               }}
               options={[
-                { value: "", label: "请选择品种" },
+                { value: "", label: "请选择商品" },
                 ...activeVarieties.map((v) => ({ value: String(v.id), label: v.name })),
               ]}
             />
@@ -890,7 +891,7 @@ export function IdentityPanel({
           setBindOpen(false);
           setCardNo(sn);
           // 强制绑卡的站点：卡一就位就把这单制掉，省一次点击（弹窗文案就是这么说的）。
-          // 品种还没选就退回主按钮那条路——由它先把缺的品种说出来，别在这儿闷着不响
+          // 商品还没选就退回主按钮那条路——由它先把缺的商品说出来，别在这儿闷着不响
           if (requireCard && draft.party) {
             const varietyId = varietyIdRef.current;
             if (varietyId == null) needVariety();

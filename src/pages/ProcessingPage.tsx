@@ -86,7 +86,7 @@ export function ProcessingPage() {
     queryFn: () => api.processingList(filters),
   });
 
-  // 照此单再开：先取整单详情再进「复制」表单——重量清空但仓/品种/角色结构原样带过去
+  // 照此单再开：先取整单详情再进「复制」表单——重量清空但仓/商品/角色结构原样带过去
   const copyQ = useMutation({
     mutationFn: async (id: number) => {
       const d = await api.processingDetail(id);

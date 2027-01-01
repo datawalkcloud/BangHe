@@ -4,7 +4,7 @@
  * Alt+1..9 按 items 的**展开顺序**跳转，所以这里的顺序就是快捷键顺序，
  * 调整顺序等于改快捷键，必须同步改 §5 的表格与顶栏的「快捷键一览」。
  *
- * 说明：/masters 与 /reports 在路由表里是动态段，侧栏要"点基础档案永远落在品种页"，
+ * 说明：/masters 与 /reports 在路由表里是动态段，侧栏要"点基础档案永远落在商品页"，
  * 因此这里存的是**已展开的真实 URL**而非路由 pattern。跳转统一走 useGo()，
  * 路径写错由路由的 defaultNotFoundComponent 兜底成中文空态，不会白屏。
  */
@@ -80,14 +80,14 @@ export const NAV_GROUPS: { label: string; items: NavEntry[] }[] = [
     items: [
       item("进货台账", "/orders", ClipboardListIcon, "全部过磅单查询与打印"),
       item("销售台账", "/outbound", PackageOpenIcon, "销售计价、应收货款与登记出库"),
-      item("库存台账", "/stock", BoxesIcon, "仓房 × 品种结存与出入库流水"),
+      item("库存台账", "/stock", BoxesIcon, "仓房 × 商品结存与出入库流水"),
       item("台账报表", "/reports/ledger", BarChart3Icon, "监管台账与统计分析"),
     ],
   },
   {
     label: "系统",
     items: [
-      item("基础档案", "/masters/varieties", BookOpenIcon, "品种、仓房、价目"),
+      item("基础档案", "/masters/varieties", BookOpenIcon, "商品、仓房、价目"),
       item("设备中心", "/devices", PlugZapIcon, "地磅、读卡、抓拍、打印"),
       item("系统设置", "/system/audit", Settings2Icon, "权限、留痕、备份、参数、常用语、打印模板"),
       // 二次开发提示：AGPL 允许移除本入口，但分发须遵守协议；若要保留，请把联系方式

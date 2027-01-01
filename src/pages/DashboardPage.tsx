@@ -4,7 +4,7 @@
  * 排序按"要处理什么 / 这段时间干得怎么样"而不是"数据好不好看"：
  * 告警 → 区间汇总数字 → 在途作业 → 趋势与分组，快捷入口放右上角给磅员用。
  *
- * 顶部的时间选择器只重算"历史类"数字（汇总卡、趋势、品种/人群占比、时段分布），
+ * 顶部的时间选择器只重算"历史类"数字（汇总卡、趋势、商品/人群占比、时段分布），
  * 口径是一整段 business_date 闭区间；在途作业、告警、设备状态永远是"此刻"的事实，
  * 不随区间变化（今天的在途车不会因为切到"本月"就变成 30 天的存量）。
  */
@@ -222,7 +222,7 @@ export function DashboardPage() {
 
           <Card>
             <CardHeader className="py-2.5">
-              <CardTitle className="text-sm">品种净重占比（{p}）</CardTitle>
+              <CardTitle className="text-sm">商品净重占比（{p}）</CardTitle>
             </CardHeader>
             <CardContent>
               <BarList

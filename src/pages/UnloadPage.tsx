@@ -262,7 +262,7 @@ function FeeRecordDetailDialog({ record, onClose }: { record: FeeRecord; onClose
     ["单据", record.doc_kind === "inbound" ? "入库" : "出库"],
     ["业务日期", <span className="tnum">{record.business_date}</span>],
     ["车牌", orDash(record.vehicle_no)],
-    ["品种", orDash(record.variety_name)],
+    ["商品", orDash(record.variety_name)],
     ["费用项目", record.fee_item_name],
     ["收款对象", record.is_exempt === 1 ? "免收" : orDash(record.provider_name)],
     ["承担方", record.payer === "counterparty" ? "对方承担" : record.payer === "station" ? "粮站承担" : "—"],
@@ -735,7 +735,7 @@ function RatesTab({ bindAction }: { bindAction: (a: HeaderAction | null) => void
   const columns: Column<FeeRate>[] = [
     { key: "item", header: "费用项目", cell: (r) => r.fee_item_name },
     { key: "doc", header: "方向", cell: (r) => r.doc_kind === "inbound" ? "入库" : r.doc_kind === "outbound" ? "出库" : "不限" },
-    { key: "variety", header: "品种", cell: (r) => r.variety_name ?? "全部品种" },
+    { key: "variety", header: "商品", cell: (r) => r.variety_name ?? "全部商品" },
     { key: "provider", header: "适用对象", cell: (r) => r.provider_name ?? "通用价" },
     { key: "rate", header: "单价", align: "right", cell: (r) => <span className="tnum">{(r.rate_fen / 100).toFixed(2)} 元</span> },
     { key: "enabled", header: "状态", cell: (r) => <ToneBadge tone={r.enabled === 1 ? "success" : "neutral"}>{r.enabled === 1 ? "启用" : "停用"}</ToneBadge> },
@@ -750,21 +750,21 @@ function RatesTab({ bindAction }: { bindAction: (a: HeaderAction | null) => void
   ];
   return (
     <>
-      <p className="text-xs text-muted-foreground">取价顺序：本单改价 → 对象专属价 → 品种通用价 → 全部品种通用价 → 费用项目默认价。启用规则按「费用项目 + 方向 + 品种 + 对象」唯一。</p>
+      <p className="text-xs text-muted-foreground">取价顺序：本单改价 → 对象专属价 → 商品通用价 → 全部商品通用价 → 费用项目默认价。启用规则按「费用项目 + 方向 + 商品 + 对象」唯一。</p>
       {!editable && <CallOut tone="info" title="当前岗位只读">维护费率规则需要「人工费用管理（fee.manage）」权限。</CallOut>}
       <DataTable columns={columns} rows={ratesQ.data ?? []} rowKey={(r) => r.id} loading={ratesQ.isLoading}
-        empty={<EmptyState title="还没有费率规则" description="未命中费率规则时使用费用项目默认单价；也可以在这里按品种/收款对象设置专属价。" />} />
+        empty={<EmptyState title="还没有费率规则" description="未命中费率规则时使用费用项目默认单价；也可以在这里按商品/收款对象设置专属价。" />} />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{form.id ? "编辑费率规则" : "新增费率规则"}</DialogTitle>
-            <DialogDescription>费用项目、方向、品种、适用对象共同决定适用规则；单价单位为元。</DialogDescription>
+            <DialogDescription>费用项目、方向、商品、适用对象共同决定适用规则；单价单位为元。</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5"><Label>费用项目</Label><Choose value={form.fee_item_id} onChange={(v) => setForm({ ...form, fee_item_id: v })} options={(itemsQ.data ?? []).map((i) => ({ value: String(i.id), label: i.name }))} /></div>
               <div className="space-y-1.5"><Label>方向</Label><Choose value={form.doc_kind} onChange={(v) => setForm({ ...form, doc_kind: v })} options={[{ value: "", label: "不限" }, { value: "inbound", label: "入库" }, { value: "outbound", label: "出库" }]} /></div>
-              <div className="space-y-1.5"><Label>品种</Label><Choose value={form.variety_id} onChange={(v) => setForm({ ...form, variety_id: v })} options={[{ value: "", label: "全部品种" }, ...(varietiesQ.data ?? []).map((v: { id: number; name: string }) => ({ value: String(v.id), label: v.name }))]} /></div>
+              <div className="space-y-1.5"><Label>商品</Label><Choose value={form.variety_id} onChange={(v) => setForm({ ...form, variety_id: v })} options={[{ value: "", label: "全部商品" }, ...(varietiesQ.data ?? []).map((v: { id: number; name: string }) => ({ value: String(v.id), label: v.name }))]} /></div>
               <div className="space-y-1.5"><Label>适用对象</Label><Choose value={form.provider_id} onChange={(v) => setForm({ ...form, provider_id: v })} options={[{ value: "", label: "通用价" }, ...(providersQ.data ?? []).map((p) => ({ value: String(p.id), label: p.name }))]} /></div>
               <div className="space-y-1.5"><Label>单价（元）</Label><Input type="number" min={0} step="0.01" value={form.rateYuan ?? ""} onChange={(e) => setForm({ ...form, rateYuan: e.target.value === "" ? null : Number(e.target.value) })} /></div>
               <div className="space-y-1.5"><Label>状态</Label><Choose value={form.enabled === 1 ? "1" : "0"} onChange={(v) => setForm({ ...form, enabled: v === "1" ? 1 : 0 })} options={[{ value: "1", label: "启用" }, { value: "0", label: "停用" }]} /></div>

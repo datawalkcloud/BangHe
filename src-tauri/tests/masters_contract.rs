@@ -17,12 +17,12 @@ use rusqlite::{params, Connection};
 use banghe_lib::auth::{self, authenticate, Kind, PWD_UNSET};
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
 use banghe_lib::masters::{
-    apply_custom_field_values, custom_field_values, delete_custom_field, delete_slot, delete_variety_category,
+    apply_custom_field_values, custom_field_values, delete_bag_type, delete_custom_field, delete_slot, delete_variety_category,
     delete_variety, delete_warehouse, get_station,
     list_custom_field_value_rows, list_custom_fields, list_prices, list_settings,
-    list_staff, list_varieties, list_variety_categories, list_variety_grades, list_warehouses, save_custom_field,
-    save_price, save_setting, save_slot, save_staff, save_variety, save_variety_category, save_variety_grade,
-    save_warehouse, CustomFieldInput, CustomFieldValue, DeleteCustomFieldInput,
+    list_staff, list_varieties, list_variety_categories, list_variety_grades, list_warehouses, save_bag_type,
+    save_custom_field, save_price, save_setting, save_slot, save_staff, save_variety, save_variety_category, save_variety_grade,
+    save_warehouse, BagTypeInput, CustomFieldInput, CustomFieldValue, DeleteCustomFieldInput,
     PriceInput, Setting, SettingInput, SlotInput, StaffInput, VarietyCategoryInput, VarietyGradeInput, VarietyInput,
     WarehouseInput, CUSTOM_FIELD_ENTITIES,
 };
@@ -61,6 +61,15 @@ fn variety_input(code: &str) -> VarietyInput {
         default_package_deduct_001pct: None,
         sort_order: 90,
         is_active: 1,
+        // 老测试不传 0068 商品画像字段 = 沿用后端保守默认（进货/销售都开、质检必检、按重量）
+        kind: None,
+        base_unit: None,
+        purchase_enabled: None,
+        sale_enabled: None,
+        qc_required: None,
+        sale_mode: None,
+        default_bag_type_id: None,
+        default_piece_weight_01kg: None,
         // None＝这次不碰值表；要测字段值的用例自己带上
         custom_values: None,
     }
@@ -1771,4 +1780,79 @@ fn renaming_a_farmer_syncs_historical_name_snapshots() {
     // 改名动了财务留痕，须有一条可追溯的审计
     let audit_n: i64 = conn.query_row("SELECT COUNT(*) FROM audit_log WHERE action='party.rename_sync' AND entity_no = (SELECT code FROM party WHERE id=?1)", params![farmer], |r| r.get(0)).unwrap();
     assert_eq!(audit_n, 1, "同步历史快照要留审计");
+}
+
+/// 0068 商品画像：老品种默认仍是可进可销的原料（保证老站点升级后行为不变）；
+/// 新建非粮商品可关掉质检、只销售并按袋建档。销售画像引用的袋型不能被静默删掉。
+#[test]
+fn product_profiles_backfill_existing_items_and_support_generic_goods() {
+    let conn = db();
+    let seed = list_varieties(&conn)
+        .unwrap()
+        .into_iter()
+        .find(|v| v.code == "YM")
+        .expect("种子玉米应存在");
+    assert_eq!(seed.kind, "raw");
+    assert_eq!(seed.base_unit, "kg");
+    assert_eq!(seed.purchase_enabled, 1);
+    assert_eq!(seed.sale_enabled, 1);
+    assert_eq!(seed.qc_required, 1);
+    assert_eq!(seed.sale_mode, "weight");
+
+    let mut input = variety_input("GEN");
+    input.name = "测试一般商品".into();
+    input.kind = Some("goods".into());
+    input.base_unit = Some("piece".into());
+    input.purchase_enabled = Some(0);
+    input.sale_enabled = Some(1);
+    input.qc_required = Some(0);
+    input.enabled_indicators.clear();
+    input.sale_mode = Some("piece".into());
+    let bag_id: i64 = conn
+        .query_row("SELECT id FROM bag_type WHERE name = '吨袋'", [], |r| r.get(0))
+        .unwrap();
+    input.default_bag_type_id = Some(bag_id);
+    input.default_piece_weight_01kg = Some(10_000);
+    let saved = save_variety(&conn, &actor(), input).expect("非粮商品关掉质检后应可无检测项目保存");
+    assert_eq!(saved.kind, "goods");
+    assert_eq!(saved.base_unit, "piece");
+    assert_eq!(saved.purchase_enabled, 0);
+    assert_eq!(saved.sale_enabled, 1);
+    assert_eq!(saved.qc_required, 0);
+    assert!(saved.enabled_indicators.is_empty());
+    assert_eq!(saved.sale_mode, "piece");
+    assert_eq!(saved.default_bag_type_id, Some(bag_id));
+    assert_eq!(saved.default_piece_weight_01kg, Some(10_000));
+
+    // 旧列同步保留：旧查询/旧备份即便不 JOIN 画像表，也不会看到空档案。
+    let old_columns: (String, String, i64, i64) = conn
+        .query_row(
+            "SELECT kind, base_unit, purchase_enabled, sale_enabled FROM grain_variety WHERE id = ?1",
+            params![saved.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(old_columns, ("goods".into(), "piece".into(), 0, 1));
+    let profile_rows: (i64, i64, i64) = conn
+        .query_row(
+            "SELECT pp.qc_required, sp.sale_mode = 'piece', sp.default_piece_weight_01kg
+               FROM product_purchase_profile pp
+               JOIN product_sale_profile sp ON sp.product_id = pp.product_id
+              WHERE pp.product_id = ?1",
+            params![saved.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(profile_rows, (0, 1, 10_000));
+
+    let err = err_of(delete_bag_type(&conn, &actor(), bag_id));
+    assert!(err.contains("销售属性") || err.contains("引用"), "商品画像引用的袋型应拒删：{err}");
+
+    let clean = save_bag_type(
+        &conn,
+        &actor(),
+        BagTypeInput { id: None, name: "测试袋".into(), weight_01kg: 500, remark: None, sort_order: 90, is_active: 1, operator_id: None },
+    )
+    .expect("新增未引用袋型应成功");
+    delete_bag_type(&conn, &actor(), clean.id).expect("未引用袋型应可删除");
 }

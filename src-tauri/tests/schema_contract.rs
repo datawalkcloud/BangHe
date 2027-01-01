@@ -538,7 +538,7 @@ fn doc_section9_table_set_matches_database() {
         declared, actual,
         "§9 声明的表与实际库不一致（左=文档 右=实际）。schema_migration 已由执行器建，不参与比对"
     );
-    assert_eq!(declared.len(), 51, "§9 应当是 51 张表（含 0064 费用六表、0061 调拨、0062 盘点/损耗、0065 加工三表、0067 袋型）");
+    assert_eq!(declared.len(), 53, "§9 应当是 53 张表（含 0064 费用六表、0061 调拨、0062 盘点/损耗、0065 加工三表、0067 袋型、0068 商品进销画像两表）");
 }
 
 /// 剥掉部分索引写法带来的 `WHERE ...` 尾巴：`UNIQUE WHERE NOT NULL` 描述的是

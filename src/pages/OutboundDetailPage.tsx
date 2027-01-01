@@ -346,7 +346,7 @@ export function OutboundDetailBody({
                   { label: doc.kind === "sale" ? "客户" : "领出方", value: orDash(doc.party_name ?? doc.counterparty_label) },
                   { label: "车牌", value: <span className="tnum">{orDash(doc.vehicle_no)}</span> },
                   { label: "司机名", value: orDash(doc.driver_name) },
-                  { label: "品种", value: orDash(doc.variety_name) },
+                  { label: "商品", value: orDash(doc.variety_name) },
                   { label: "等级", value: orDash(doc.grade) },
                   { label: "出仓仓房 / 货位", value: orDash(doc.slot_label ? `${doc.warehouse_name} / ${doc.slot_label}` : doc.warehouse_name) },
                   { label: "重量来源", value: <WeightSourceBadge source={doc.weight_source} /> },
@@ -423,7 +423,7 @@ export function OutboundDetailBody({
                 红冲另补一条「红冲回仓」，
                 <b>被冲掉的那条出仓记录保留、不涂改</b>。要核对整个仓房的账，去
                 <Link to="/stock" onClick={() => embedded && closeDetail()} className="mx-1 underline underline-offset-2">库存账</Link>
-                按仓房与品种下钻。
+                按仓房与商品下钻。
               </p>
             </CardContent>
           </Card>

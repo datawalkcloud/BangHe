@@ -818,7 +818,7 @@ export function PartyFormDialog({
           {/*
             站长自建的档案字段（03 §9.31）。放在内置字段之后、启停与备注之前：
             这一屏是"本地要额外记的那些事"，不该插进证件/银行/挂账这条主线里打断录入节奏。
-            控件与整块外壳都在 `CustomFieldControl` 里，与品种表单共用同一份。
+            控件与整块外壳都在 `CustomFieldControl` 里，与商品表单共用同一份。
           */}
           <CustomFieldBlock
             fields={customFields}

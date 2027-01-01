@@ -92,7 +92,7 @@ export function outboundDraftOf(o: OutboundOrder | null): OutboundDraft {
 }
 
 /**
- * 还差哪几项 = 后端 `validate_save` 的必填集（仓房、品种，销售出库再加领出方档案；
+ * 还差哪几项 = 后端 `validate_save` 的必填集（仓房、商品，销售出库再加领出方档案；
  * 按件档再加件数三件套）。灰按钮不解释自己只会让人反复点，所以两边都把缺的项念出来。
  */
 export function missingOutboundFields(d: OutboundDraft): string[] {
@@ -109,7 +109,7 @@ export function missingOutboundFields(d: OutboundDraft): string[] {
     : [];
   return [
     d.warehouse_id === "" && "出仓仓房",
-    d.variety_id === "" && "品种",
+    d.variety_id === "" && "商品",
     d.kind === "sale" && d.party_id === "" && "客户档案",
     ...pieceMissing,
   ].filter(Boolean) as string[];

@@ -82,7 +82,7 @@ export const PERMISSION_LABELS: Record<string, string> = {
   "order.reverse": "红冲",
   "order.destination": "登记入仓去向",
   "order.grade": "调整等级",
-  "order.variety": "调整品种",
+  "order.variety": "调整商品",
   "order.post_settle": "结算后改单",
   "tare.override": "皮重越差放行",
   "price.edit": "维护价目表",

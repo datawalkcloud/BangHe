@@ -94,7 +94,7 @@ const retired = seedField({ label: "已废字段", entity: "party", scope: "farm
 const anyScope = seedField({ label: "所属村集体经济组织(不限)", entity: "party", scope: "", sort_order: 999, scope_values: [] });
 // 同一个 sort_order 区间、不同对象：验证字典按对象隔离，不会串到农户的可见集里
 const vtNote = seedField({ label: "产地证明", entity: "grain_variety", scope: "主粮", sort_order: 15 });
-// 品种的「不限范围」那条：与农户同一条判据，接第二个对象时最容易只测半边
+// 商品的「不限范围」那条：与农户同一条判据，接第二个对象时最容易只测半边
 const vtAny = seedField({ label: "质检备注(不限分类)", entity: "grain_variety", scope: "", sort_order: 999, scope_values: [] });
 
 // 磅单对象（本轮接通 weigh_order）：本轮无子集维，新建一律 scope_values=[]（不限）
@@ -105,10 +105,10 @@ ok("可见集按 sort_order 排、不按 id", visibleFieldsFor("party", "farmer"
 ok("停用的字段不进可见集", !visibleFieldsFor("party", "farmer").some((f) => f.id === retired.id));
 ok("别的范围的字段不进可见集", !visibleFieldsFor("party", "farmer").some((f) => f.id === corp.id));
 ok("别的对象的字段绝不串进来（泛化后最容易出的错）", !visibleFieldsFor("party", "farmer").some((f) => f.id === vtNote.id), visibleFieldsFor("party", "farmer").map((f) => f.label));
-ok("品种那边只看得到自己的字段", visibleFieldsFor("grain_variety", "主粮").map((f) => f.id).join() === [vtNote.id, vtAny.id].join(), visibleFieldsFor("grain_variety", "主粮").map((f) => f.id));
-ok("品种换个分类就看不到限定了的字段", !visibleFieldsFor("grain_variety", "杂粮").some((f) => f.id === vtNote.id));
+ok("商品那边只看得到自己的字段", visibleFieldsFor("grain_variety", "主粮").map((f) => f.id).join() === [vtNote.id, vtAny.id].join(), visibleFieldsFor("grain_variety", "主粮").map((f) => f.id));
+ok("商品换个分类就看不到限定了的字段", !visibleFieldsFor("grain_variety", "杂粮").some((f) => f.id === vtNote.id));
 ok("磅单只看得到自己的启用字段（停用那根不进可见集）", visibleFieldsFor("weigh_order", null).map((f) => f.id).join() === String(woTeam.id), visibleFieldsFor("weigh_order", null).map((f) => f.id));
-ok("磅单字段绝不串进农户/品种可见集", !visibleFieldsFor("party", "farmer").some((f) => f.id === woTeam.id) && !visibleFieldsFor("grain_variety", "主粮").some((f) => f.id === woTeam.id));
+ok("磅单字段绝不串进农户/商品可见集", !visibleFieldsFor("party", "farmer").some((f) => f.id === woTeam.id) && !visibleFieldsFor("grain_variety", "主粮").some((f) => f.id === woTeam.id));
 ok("磅单值按对象坐标归堆：读农户读不到磅单那条", (() => {
   submit("weigh_order", 9009, null, cf(woTeam.id, "白班"));
   return valuesOfEntity("weigh_order", 9009).length === 1 && valuesOfEntity("party", 9009).length === 0;
@@ -144,13 +144,13 @@ ok("另一格不受影响", valuesOfParty(P).find((v) => v.field_id === org.id)?
 // 集外一律不动：先塞一行「企业范围」的值与一行「停用字段」的值，再按农户范围保存
 customFieldValues.push({ entity: "party", entity_id: P, field_id: corp.id, value_text: "老数据" });
 customFieldValues.push({ entity: "party", entity_id: P, field_id: retired.id, value_text: "停用前的值" });
-// 同一 id 的另一对象行：验证按 (entity, entity_id) 归堆，不会把品种的值当农户的
-customFieldValues.push({ entity: "grain_variety", entity_id: P, field_id: vtNote.id, value_text: "品种的值" });
+// 同一 id 的另一对象行：验证按 (entity, entity_id) 归堆，不会把商品的值当农户的
+customFieldValues.push({ entity: "grain_variety", entity_id: P, field_id: vtNote.id, value_text: "商品的值" });
 submit("party", P, "farmer", cf(org.id, "石桥村"));
 ok("别的范围时期的值不被清掉", valuesOfParty(P).some((v) => v.field_id === corp.id && v.value_text === "老数据"), valuesOfParty(P));
 ok("已停用字段的值不被清掉（停用只挡表单、绝不动历史）", valuesOfParty(P).some((v) => v.field_id === retired.id), valuesOfParty(P));
-ok("值按对象坐标归堆：读农户读不到品种那条", valuesOfEntity("grain_variety", P).length === 1 && valuesOfEntity("grain_variety", P)[0].field_id === vtNote.id, valuesOfEntity("grain_variety", P));
-ok("农户那条没被品种的写入带歪", valuesOfParty(P).some((v) => v.field_id === org.id && v.value_text === "石桥村"));
+ok("值按对象坐标归堆：读农户读不到商品那条", valuesOfEntity("grain_variety", P).length === 1 && valuesOfEntity("grain_variety", P)[0].field_id === vtNote.id, valuesOfEntity("grain_variety", P));
+ok("农户那条没被商品的写入带歪", valuesOfParty(P).some((v) => v.field_id === org.id && v.value_text === "石桥村"));
 
 /* -------------------------------------------------- 必填与形状 */
 
@@ -204,8 +204,8 @@ ok(
 );
 ok("没填值的字段不占一行", !shownIds.includes(area.id) && !shownIds.includes(req.id), shownIds);
 ok("customFieldDisplay 把值一并格式化好", customFieldDisplay(customFields, vals).some((x) => x.field.id === org.id && x.text === "三桥村"));
-// 值行本身带对象坐标，展示层不再按 entity 过滤：把品种那条值也交进去，它就该出现
-const valsX = [...vals, { entity: "grain_variety" as const, entity_id: P, field_id: vtNote.id, value_text: "品种的值" }];
+// 值行本身带对象坐标，展示层不再按 entity 过滤：把商品那条值也交进去，它就该出现
+const valsX = [...vals, { entity: "grain_variety" as const, entity_id: P, field_id: vtNote.id, value_text: "商品的值" }];
 const shownX = displayableCustomFields(customFields, valsX).map((f) => f.id);
 ok("展示只看「有没有值」，不按对象过滤（值行本身已带对象坐标）", shownX.includes(vtNote.id), shownX);
 ok("没填值的字段不占一行（换一批值也不该多出来）", !shownIds.includes(vtAny.id), shownIds);

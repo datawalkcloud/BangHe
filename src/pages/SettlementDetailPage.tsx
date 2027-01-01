@@ -113,7 +113,7 @@ export function SettlementDetailBody({
   const orderCols: Column<(typeof orders)[number]>[] = [
     { key: "order_no", header: "磅单号", cell: (o) => <span className="tnum font-medium">{o.order_no}</span> },
     { key: "date", header: "业务日期", cell: (o) => <span className="tnum">{o.business_date}</span> },
-    { key: "variety", header: "品种/等级", cell: (o) => `${varietyLabel(o.variety_name)}${o.grade ? ` ${o.grade}` : ""}` },
+    { key: "variety", header: "商品/等级", cell: (o) => `${varietyLabel(o.variety_name)}${o.grade ? ` ${o.grade}` : ""}` },
     { key: "settle", header: "结算重量", align: "right", cell: (o) => <span className="tnum">{weight(o.settlement_weight_01kg)}</span> },
     {
       key: "price",

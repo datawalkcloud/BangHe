@@ -89,7 +89,7 @@ function PreviewPair({ palette }: { palette: ThemePalette }) {
             <div className="rounded-lg border bg-primary/5 p-1.5"><p className="text-[10px] text-muted-foreground">净重</p><p className="tnum text-xs font-medium">8,420 kg</p></div>
           </div>
           <div className="overflow-hidden rounded-lg border">
-            <div className="grid grid-cols-[1fr_auto_auto] gap-2 border-b bg-muted/50 px-2 py-1 text-[10px] text-muted-foreground"><span>品种 / 等级</span><span>单价</span><span>状态</span></div>
+            <div className="grid grid-cols-[1fr_auto_auto] gap-2 border-b bg-muted/50 px-2 py-1 text-[10px] text-muted-foreground"><span>商品 / 等级</span><span>单价</span><span>状态</span></div>
             <div className="grid grid-cols-[1fr_auto_auto] items-center gap-2 px-2 py-1.5 text-[11px]"><span>小麦 · 二等</span><span className="tnum">2.65</span><ToneBadge tone="success">合格</ToneBadge></div>
           </div>
           <div className="rounded-lg border p-2">

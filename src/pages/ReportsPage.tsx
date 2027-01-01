@@ -265,7 +265,7 @@ function LedgerReport() {
       { key: "ptype", header: "身份", cell: (r) => <span className="text-xs">{PARTY_TYPE[r.party_type]}</span> },
       { key: "id", header: "证件号", cell: (r) => <IdCardText value={r.id_card_no} partyId={r.party_id} className="tnum text-xs" /> },
       { key: "addr", header: "住址", cell: (r) => <span className="text-xs text-muted-foreground">{r.address}</span> },
-      { key: "var", header: "品种", cell: (r) => r.variety_name, sortValue: (r) => r.variety_name },
+      { key: "var", header: "商品", cell: (r) => r.variety_name, sortValue: (r) => r.variety_name },
       { key: "grade", header: "等级", cell: (r) => (r.grade ? <ToneBadge tone={GRADE_TONE[r.grade]}>{r.grade}</ToneBadge> : <span className="text-muted-foreground">未检</span>) },
       { key: "veh", header: "车号", cell: (r) => <span className="tnum text-xs">{orDash(r.vehicle_no)}</span> },
       { key: "wh", header: "仓房/货位", cell: (r) => <span className="text-xs">{orDash(r.warehouse_name)}</span> },
@@ -328,7 +328,7 @@ function LedgerReport() {
     const phoneById = new Map(parties.map((p) => [p.id, p.phone]));
     const cfFields = customFields.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
     return exportGuard(
-      ["序号", "业务日期", "磅单号", "售粮人", "身份", "证件号", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "品种", "等级", "车号", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣量kg", "结算重量kg", "水分%", "杂质%", "元/公斤", "粮款元", "扣款元", "应付元", "已付元", "未付元", "付款方式", "称重来源", "磅员", "化验员", "状态"],
+      ["序号", "业务日期", "磅单号", "售粮人", "身份", "证件号", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "商品", "等级", "车号", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣量kg", "结算重量kg", "水分%", "杂质%", "元/公斤", "粮款元", "扣款元", "应付元", "已付元", "未付元", "付款方式", "称重来源", "磅员", "化验员", "状态"],
       data.map((r) => [
         r.seq,
         r.business_date,
@@ -339,7 +339,7 @@ function LedgerReport() {
         r.id_card_no,
         phoneById.get(r.party_id) ?? "",
         r.address,
-        // 自定义字段列插在住址之后、品种之前：住址与它们同属"这个人是谁"，别把品种那条粮的线索挤散。
+        // 自定义字段列插在住址之后、商品之前：住址与它们同属"这个人是谁"，别把商品那条粮的线索挤散。
         // 值走导出专用口径：数字给裸值（单位已在表头），Excel 里那一列还能求和
         ...cfFields.map((f) => formatCustomFieldBareValue(f, valueIndex.get(r.party_id)?.get(f.id))),
         r.variety_name,
@@ -471,7 +471,7 @@ function DailyReportView() {
 
   const columns = useMemo<Column<DailyRow>[]>(
     () => [
-      { key: "code", header: "品种", cell: (r) => <span className="font-medium">{r.variety_name}</span>, sortValue: (r) => r.variety_code },
+      { key: "code", header: "商品", cell: (r) => <span className="font-medium">{r.variety_name}</span>, sortValue: (r) => r.variety_code },
       { key: "orders", header: "单数", align: "right", cell: (r) => <Num>{r.orders}</Num>, sortValue: (r) => r.orders, footer: (rows) => <Num>{rows.reduce((n, x) => n + x.orders, 0)}</Num> },
       { key: "parties", header: "售粮人数", align: "right", cell: (r) => <Num>{r.parties}</Num> },
       { key: "gross", header: "毛重", align: "right", cell: (r) => <Num>{weight(r.gross_01kg)}</Num> },
@@ -494,7 +494,7 @@ function DailyReportView() {
   function doExport() {
     if (!data) return;
     exportGuard(
-      ["品种", "单数", "售粮人数", "毛重kg", "皮重kg", "净重kg", "扣量kg", "结算重量kg", "平均水分%", "粮款元", "扣款元", "应付元", "已付元", "挂账元", "手录单数", "拒收单数"],
+      ["商品", "单数", "售粮人数", "毛重kg", "皮重kg", "净重kg", "扣量kg", "结算重量kg", "平均水分%", "粮款元", "扣款元", "应付元", "已付元", "挂账元", "手录单数", "拒收单数"],
       data.rows.map((r) => [
         r.variety_name,
         r.orders,
@@ -574,10 +574,10 @@ function DailyReportView() {
               rows={data.rows}
               rowKey={(r) => r.variety_code}
               empty={<EmptyState title="当天没有收购记录" description="换一个日期；跨天单登记在过磅完成日。" />}
-              toolbar={<span className="text-xs text-muted-foreground">合计行为当日全品种汇总，含红冲负值。</span>}
+              toolbar={<span className="text-xs text-muted-foreground">合计行为当日全商品汇总，含红冲负值。</span>}
             />
             <Card size="sm" className="gap-2 p-3">
-              <SectionTitle>品种净重占比</SectionTitle>
+              <SectionTitle>商品净重占比</SectionTitle>
               <div>
                 {data.rows.length === 0 ? (
                   <p className="text-sm text-muted-foreground">无数据。</p>
@@ -623,7 +623,7 @@ function QualityReportView() {
 
   const columns = useMemo<Column<QualityRow>[]>(
     () => [
-      { key: "v", header: "品种", cell: (r) => <span className="font-medium">{r.variety_name}</span> },
+      { key: "v", header: "商品", cell: (r) => <span className="font-medium">{r.variety_name}</span> },
       {
         key: "o",
         header: "磅单",
@@ -685,7 +685,7 @@ function QualityReportView() {
     [],
   );
 
-  // 按上级分类 roll-up（03 §9.30）：多品种时先看分类合计，未归类并入「未分类」桶。
+  // 按上级分类 roll-up（03 §9.30）：多商品时先看分类合计，未归类并入「未分类」桶。
   const categoryColumns = useMemo<Column<QualityCategoryRow>[]>(
     () => [
       { key: "c", header: "分类", cell: (r) => <span className="font-medium">{r.category_name}</span> },
@@ -727,7 +727,7 @@ function QualityReportView() {
   function doExport() {
     if (!data) return;
     exportGuard(
-      ["品种", "磅单", "有效样本", "平均水分%", "平均杂质%", "平均不完善粒%", "超基准样本", "水分超基准", "杂质超基准", "超基准率%", "扣量率%", "拒收", "拒收率%"],
+      ["商品", "磅单", "有效样本", "平均水分%", "平均杂质%", "平均不完善粒%", "超基准样本", "水分超基准", "杂质超基准", "超基准率%", "扣量率%", "拒收", "拒收率%"],
       data.byVariety.map((r) => [
         r.variety_name,
         r.orders,
@@ -781,7 +781,7 @@ function QualityReportView() {
             columns={categoryColumns}
             rows={data.byCategory}
             rowKey={(r) => r.category_name}
-            toolbar={<span className="text-xs text-muted-foreground">多品种时先看分类合计；未归类的品种并入「未分类」，各分类之和与下方品种明细全体一致。</span>}
+            toolbar={<span className="text-xs text-muted-foreground">多商品时先看分类合计；未归类的商品并入「未分类」，各分类之和与下方商品明细全体一致。</span>}
           />
         </>
       )}
@@ -802,7 +802,7 @@ function QualityReportView() {
           ) : (
             <p className="text-sm text-muted-foreground">该期间没有可统计的水分样本。</p>
           )}
-          <p className="text-xs text-muted-foreground">基准线按各品种的国标值，见上表。</p>
+          <p className="text-xs text-muted-foreground">基准线按各商品的国标值，见上表。</p>
         </Card>
 
         <Card size="sm" className="gap-3 p-3">

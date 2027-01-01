@@ -66,7 +66,7 @@ interface DialogProps {
 /* ============================================================== 新建调拨单 */
 
 export interface TransferPreset {
-  /** 结存行「调拨」带入并锁定的调出仓房与品种 */
+  /** 结存行「调拨」带入并锁定的调出仓房与商品 */
   warehouse_id: number;
   variety_id: number;
 }
@@ -83,7 +83,7 @@ export function TransferCreateDialog({ open, onOpenChange, preset }: DialogProps
   const [weightText, setWeightText] = useState("");
   const [remark, setRemark] = useState("");
 
-  // 打开即重置：页头入口从空白表单开始；结存行入口带入并锁定调出仓房与品种
+  // 打开即重置：页头入口从空白表单开始；结存行入口带入并锁定调出仓房与商品
   useEffect(() => {
     if (!open) return;
     setDate(todayISO());
@@ -210,12 +210,12 @@ export function TransferCreateDialog({ open, onOpenChange, preset }: DialogProps
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">调拨品种</Label>
+            <Label className="text-xs">调拨商品</Label>
             {preset ? (
               <Input value={`${rows.find((r) => r.variety_id === preset.variety_id)?.variety_name ?? ""}（带入锁定）`} readOnly disabled className="h-8" />
             ) : (
               <Choose
-                aria-label="调拨品种"
+                aria-label="调拨商品"
                 value={variety == null ? ALL : String(variety)}
                 onChange={(v) => setVariety(v === ALL ? null : Number(v))}
                 options={[{ value: ALL, label: "请选择" }, ...activeVarieties.map((v) => ({ value: String(v.id), label: v.name }))]}
@@ -265,7 +265,7 @@ export function TransferCreateDialog({ open, onOpenChange, preset }: DialogProps
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-muted-foreground">
-                  <th className="py-0.5 text-left font-normal">仓房 · 品种</th>
+                  <th className="py-0.5 text-left font-normal">仓房 · 商品</th>
                   <th className="py-0.5 text-right font-normal">调拨前</th>
                   <th className="py-0.5 text-right font-normal">调拨后</th>
                 </tr>
@@ -398,7 +398,7 @@ export function TransferReverseDialog({
           cols={2}
           items={[
             { label: "原单", value: `${transfer.transfer_no}（${STOCK_TRANSFER_STATUS[transfer.status]?.label ?? transfer.status}）` },
-            { label: "品种", value: transfer.variety_name },
+            { label: "商品", value: transfer.variety_name },
             { label: "反向调拨路径", value: `${transfer.to_warehouse_name} → ${transfer.from_warehouse_name}`, span: 2 },
             { label: "重量", value: tonPrecise(transfer.weight_01kg) },
           ]}
@@ -407,7 +407,7 @@ export function TransferReverseDialog({
         <table className="w-full rounded-md border px-3 py-2 text-xs">
           <thead>
             <tr className="text-muted-foreground">
-              <th className="py-1 text-left font-normal">仓房 · 品种</th>
+              <th className="py-1 text-left font-normal">仓房 · 商品</th>
               <th className="py-1 text-right font-normal">当前结存</th>
               <th className="py-1 text-right font-normal">红冲后预计</th>
             </tr>
@@ -529,7 +529,7 @@ export function TransferDetailSheet({
                 },
                 { label: "调出仓房", value: detail.from_warehouse_name },
                 { label: "调入仓房", value: detail.to_warehouse_name },
-                { label: "品种", value: detail.variety_name },
+                { label: "商品", value: detail.variety_name },
                 { label: "重量", value: tonPrecise(detail.weight_01kg) },
                 { label: "业务日期", value: detail.business_date },
                 { label: "经办人", value: detail.operator_name },

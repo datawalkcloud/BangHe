@@ -307,7 +307,7 @@ async function main() {
     bearer: "station", override_rate_fen_per_ton: null, override_reason: null, remark: null,
   });
   ok(
-    "M19 未换工人/方式/品种且未改价时保持锁定 15 元/吨，不跟随 16 元价目漂移",
+    "M19 未换工人/方式/商品且未改价时保持锁定 15 元/吨，不跟随 16 元价目漂移",
     sameAgain.rate.rate_fen_per_ton === 1500 && sameAgain.estimate.amount_fen === 30000,
     sameAgain.rate,
   );

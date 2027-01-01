@@ -29,7 +29,7 @@ import type { OutboundOrder } from "@/mock/types";
 const TEXT = {
   void: { title: "作废", reason: "作废原因", confirm: "确认作废", done: "已作废", hint: "如：对方取消提货，本单未实际出库" },
   reverse: { title: "红冲", reason: "红冲原因", confirm: "确认红冲", done: "已红冲", hint: "如：重量录入错误，已按复磅结果另开新单" },
-  delete: { title: "删除", reason: "删除原因", confirm: "确认删除", done: "已删除", hint: "选填，一句就够：如手滑多点了一张、品种选错已另开" },
+  delete: { title: "删除", reason: "删除原因", confirm: "确认删除", done: "已删除", hint: "选填，一句就够：如手滑多点了一张、商品选错已另开" },
 } as const;
 
 export function CloseOutboundDialog({
@@ -131,7 +131,7 @@ export function CloseOutboundDialog({
           {reasonOptional ? (
             <span className="text-[11px] text-muted-foreground">
               原因可以不填，也只用填这一次；<b>删除这个动作本身一定进审计</b>——单号、经办人、时间，
-              连这张单当时的性质 / 仓房 / 品种 / 往来方 / 净重一起留档，审计页据此回答「这个号为什么没了」。
+              连这张单当时的性质 / 仓房 / 商品 / 往来方 / 净重一起留档，审计页据此回答「这个号为什么没了」。
             </span>
           ) : null}
         </div>

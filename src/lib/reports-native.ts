@@ -3,7 +3,7 @@
  *
  * 目前只覆盖「日结交班」这个页面用得上的两个读接口，实现在
  * `src-tauri/src/reports.rs`：
- *  - `report_daily`：按 `business_date` 归日的品种汇总（跨零点作业的单归过磅那天）；
+ *  - `report_daily`：按 `business_date` 归日的商品汇总（跨零点作业的单归过磅那天）；
  *  - `settlement_list`：未付清的挂账清单，含 `payment_status` 筛选。
  * 两者都不改数据，所以没有角色闸门，与看板一样只读。
  *

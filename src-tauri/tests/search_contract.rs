@@ -328,10 +328,11 @@ fn orders_come_newest_first_and_party_name_hits_outrank_field_hits() {
     let early = weighed_order(&conn, a, xm, None);
     let late = weighed_order(&conn, a, xm, None);
 
-    // 同一天先按单号倒序（取号日内单调），再把前一张推到更晚的业务日验证日期优先
+    // 同一天先按单号倒序（取号日内单调），再把前一张推到更晚的业务日验证日期优先。
+    // 日期不能用固定自然日，否则到当天后两个日期会相等，退化成单号倒序。
     let r = global_search(&conn, &late).unwrap();
     assert_eq!(r.orders[0].order_no, late);
-    conn.execute("UPDATE weigh_order SET business_date = '2027-01-01' WHERE order_no = ?1", params![&early]).unwrap();
+    conn.execute("UPDATE weigh_order SET business_date = '2999-12-31' WHERE order_no = ?1", params![&early]).unwrap();
     let r = global_search(&conn, "王小明").unwrap();
     assert_eq!(order_nos(&r.orders), vec![early.clone(), late.clone()], "业务日期近的在前");
 

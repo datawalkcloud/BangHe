@@ -524,20 +524,20 @@ const WEIGH_FIELDS: FieldDef[] = [
   mk("party_contact", "地址及电话", "售粮人", "text"),
   mk("vehicle_no", "车牌", "车辆", "text"),
   mk("driver_name", "驾驶员", "车辆", "text"),
-  mk("variety_name", "品种", "品种等级", "text"),
-  // 粮站票样常把「货物类别」与「品名」分两格：类别印品种归类（主粮/杂粮/油料），
+  mk("variety_name", "商品", "商品等级", "text"),
+  // 粮站票样常把「货物类别」与「品名」分两格：类别印商品归类（主粮/杂粮/油料），
   // 品名仍印 variety_name。站里没维护归类时印「—」，站长可把那格改成手写空白。
-  // 编码（DG/XM）以前占用这一格，看着像把 id 印上去了，现另立「品种编码」字段。
-  mk("goods_type", "货物类别", "品种等级", "text"),
-  mk("variety_code", "品种编码", "品种等级", "text"),
-  mk("grade", "等级(业务)", "品种等级", "enum"),
-  mk("grade_from_qc", "等级(化验)", "品种等级", "enum"),
-  mk("moisture_pct", "水分", "品种等级", "percent"),
-  mk("impurity_pct", "杂质", "品种等级", "percent"),
+  // 编码（DG/XM）以前占用这一格，看着像把 id 印上去了，现另立「商品编码」字段。
+  mk("goods_type", "货物类别", "商品等级", "text"),
+  mk("variety_code", "商品编码", "商品等级", "text"),
+  mk("grade", "等级(业务)", "商品等级", "enum"),
+  mk("grade_from_qc", "等级(化验)", "商品等级", "enum"),
+  mk("moisture_pct", "水分", "商品等级", "percent"),
+  mk("impurity_pct", "杂质", "商品等级", "percent"),
   // 收购凭证票面上的化验三项：容重 / 霉变 / 不完善粒都读质检指标，没化验过的指标印「—」
-  mk("bulk_density", "容重(g/L)", "品种等级", "text"),
-  mk("mold_pct", "霉变", "品种等级", "percent"),
-  mk("unsound_pct", "不完善粒", "品种等级", "percent"),
+  mk("bulk_density", "容重(g/L)", "商品等级", "text"),
+  mk("mold_pct", "霉变", "商品等级", "percent"),
+  mk("unsound_pct", "不完善粒", "商品等级", "percent"),
   mk("warehouse", "仓房/货位", "仓储状态", "text"),
   mk("status_label", "状态", "仓储状态", "enum"),
   mk("weight_source_label", "称重方式", "仓储状态", "enum"),
@@ -595,7 +595,7 @@ const WEIGH_FIELDS: FieldDef[] = [
   mk("ticket_code", "凭票码载荷（＝单号）", "凭据", "text"),
 ];
 
-const WEIGH_GROUPS = ["售粮人", "车辆", "品种等级", "仓储状态", "重量明细", "金额", "人工费用", "时间线", "署名", "凭据"];
+const WEIGH_GROUPS = ["售粮人", "车辆", "商品等级", "仓储状态", "重量明细", "金额", "人工费用", "时间线", "署名", "凭据"];
 
 /* ----------------------------------------------------------- 场景 2：质检单 */
 
@@ -698,7 +698,7 @@ const LEDGER_TABLES: ScenarioSpec["tables"] = [
       { key: "business_date", label: "业务日期", kind: "text" },
       { key: "order_no", label: "磅单号", kind: "text" },
       { key: "party_name", label: "售粮人", kind: "text" },
-      { key: "variety_name", label: "品种", kind: "text" },
+      { key: "variety_name", label: "商品", kind: "text" },
       { key: "net", label: "净重", kind: "weight" },
       { key: "payable", label: "应付", kind: "money" },
       { key: "paid", label: "已付", kind: "money" },
@@ -723,9 +723,9 @@ const LEDGER_FIELDS: FieldDef[] = [
 const DAILY_TABLES: ScenarioSpec["tables"] = [
   {
     dataset: "dailyVariety",
-    label: "分品种日报",
+    label: "分商品日报",
     columns: [
-      { key: "variety_name", label: "品种", kind: "text" },
+      { key: "variety_name", label: "商品", kind: "text" },
       { key: "orders", label: "单数", kind: "enum" },
       { key: "net", label: "净重", kind: "weight" },
       { key: "goods", label: "粮款", kind: "money" },
@@ -759,7 +759,7 @@ const OUTBOUND_FIELDS: FieldDef[] = [
   mk("status_label", "单据状态", "基本信息", "enum"),
   mk("party_name", "领出方", "基本信息", "text"),
   mk("counterparty_label", "领用方 / 用途", "基本信息", "text"),
-  mk("variety_name", "品种", "基本信息", "text"),
+  mk("variety_name", "商品", "基本信息", "text"),
   mk("grade", "等级", "基本信息", "text"),
   mk("warehouse", "出仓仓房 / 货位", "基本信息", "text"),
   mk("vehicle_no", "车牌", "基本信息", "text"),
@@ -800,7 +800,7 @@ const OUTBOUND_FIELDS: FieldDef[] = [
 const VOUCHER_FIELDS: FieldDef[] = [
   mk("order_no", "凭证号", "基本信息", "text"),
   mk("business_date", "日期", "基本信息", "text"),
-  mk("variety_name", "品种", "基本信息", "text"),
+  mk("variety_name", "商品", "基本信息", "text"),
   mk("vehicle_no", "车号", "基本信息", "text"),
   mk("moisture_pct", "水分(%)", "基本信息", "percent"),
   mk("grade", "等级", "基本信息", "enum"),

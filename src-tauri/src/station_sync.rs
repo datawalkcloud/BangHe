@@ -34,10 +34,13 @@ pub const SYNC_TABLES: &[&str] = &[
     "role_permission",
     "station",
     "bank",
+    "bag_type",
     "warehouse",
     "storage_slot",
     "variety_category",
     "grain_variety",
+    "product_purchase_profile",
+    "product_sale_profile",
     "variety_grade",
     "payment_method_def",
     "fund_account",
@@ -72,8 +75,8 @@ pub const SYNC_TABLES: &[&str] = &[
     "user_preference",
 ];
 
-/// 全站快照表（41 张，外键拓扑序：先父后子）。
-/// 在 `SYNC_TABLES`（32 张业务/档案表）基础上补上 6 张此前被排除的表：
+/// 全站快照表（48 张，外键拓扑序：先父后子）。
+/// 在 `SYNC_TABLES`（44 张业务/档案表）基础上补上 app_meta/schema_migration/app_setting/audit_log/device_config/seq_counter 六张此前被排除的表：
 /// - `app_meta` / `schema_migration`：无外键，放最前；
 /// - `app_setting`（updated_by → user_account）、`audit_log`（actor_id/authorized_by → user_account）：放 user_account 之后；
 /// - `device_config`：被 attachment / weigh_record 引用，放在两者之前；
@@ -86,10 +89,13 @@ pub const SNAPSHOT_TABLES: &[&str] = &[
     "app_setting",
     "station",
     "bank",
+    "bag_type",
     "warehouse",
     "storage_slot",
     "variety_category",
     "grain_variety",
+    "product_purchase_profile",
+    "product_sale_profile",
     "variety_grade",
     "payment_method_def",
     "fund_account",

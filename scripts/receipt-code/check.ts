@@ -836,7 +836,7 @@ ok(
 const shipKv = receiptLines(shipA4, SCENARIOS.outbound_voucher.sampleContext()).filter((l) => l.kind === "kv" && l.value !== "＿＿＿＿＿＿").map((l) => l.label);
 const shipExpect = [
   "日期", "凭证号",
-  "品种", "车号", "等级",
+  "商品", "车号", "等级",
   "收货方", "出库仓号",
   "毛重", "皮重", "净重", "公斤价", "市斤价", "司机名称",
   "总金额大写", "金额",
@@ -1204,7 +1204,7 @@ for (const tpl of factoryTemplates) {
   }
 }
 ok("T2 出厂字段行逐字复现 1.2.9 的票面（单位搬进版式了，不是搬没了）", kvDrift.length === 0, kvDrift);
-ok("T2b 出厂表格列逐字复现 1.2.9 的票面（结算明细、质检指标、台账行、分品种）", tableDrift.length === 0, tableDrift);
+ok("T2b 出厂表格列逐字复现 1.2.9 的票面（结算明细、质检指标、台账行、分商品）", tableDrift.length === 0, tableDrift);
 
 // 用户投诉的那一张：241 原料称重结算单。它从前有 5 枚 showUnit:false，照样印「2.86 元/公斤」。
 // 这一版它一格单位都不写，单位只在表头格里出现一次。
@@ -1544,21 +1544,21 @@ ok(
 ok(
   "T9c 存出去的串显示回输入框与打的字一致（来回一次不漂移），目录里没有的旧 key 露出 {{}} 而不是被吞成文字",
   (() => {
-    const typed = `约@计价净重公斤（@品种）`;
+    const typed = `约@计价净重公斤（@商品）`;
     const stored = fromDisplay(typed, weighDict);
     return toDisplay(stored, weighLabel) === typed &&
       toDisplay("{{no_such_key}} kg", weighLabel) === "{{no_such_key}} kg" &&
       toDisplay(undefined, weighLabel) === "" &&
       bindingsOf("{{a}} 与 {{ b }} 与 {{a}}").join(",") === "a,b";
   })(),
-  toDisplay(fromDisplay("约@计价净重公斤（@品种）", weighDict), weighLabel),
+  toDisplay(fromDisplay("约@计价净重公斤（@商品）", weighDict), weighLabel),
 );
 // `@` 只是写法，落盘与渲染认的仍是那一个 `{{字段}}`：编辑器里打的字过一遍存储链路，回来还是那串占位符。
 ok(
   "T9d 编辑器里 @毛重 kg 存成 {{gross_weight}} kg，导出导入原样，未知字段照样被绑不上清单挑出来",
   (() => {
     const t = structuredClone(acqThermal);
-    const typed = fromDisplay("@毛重 kg（@品种）", weighDict);
+    const typed = fromDisplay("@毛重 kg（@商品）", weighDict);
     t.sections = t.sections.map((sec) => (sec.kind === "kv" ? { ...sec, fieldContents: { ...sec.fieldContents, gross_weight: typed } } : sec));
     const back = roundTrip(t).sections.find((s) => s.kind === "kv")?.fieldContents?.gross_weight;
     return typed === "{{gross_weight}} kg（{{variety_name}}）" && back === typed && unavailableTemplateBindings(t).length === 0 &&
@@ -2205,14 +2205,14 @@ ok(
   /patch\(\{ marginMm: toMarginOverride\(PAPER_SPEC\[draft\.paper\], m\) \}\)/.test(editorSrc),
 );
 
-/* ---------------- Z. 「货物类别」取品种归类（2026-12-07 改口径） */
+/* ---------------- Z. 「货物类别」取商品归类（2026-12-07 改口径） */
 // 现场指着票上那格「DG」问是不是把 id 印上去了。它印的一直是 `grain_variety.code`（助记码），
 // 不是自增 id，但字段名叫「货物类别」而库里真有一列 `category`（主粮/油料）——错位就在这。
 // 现在类别取 category，编码另立 `variety_code` 键，谁要哪一格都能绑到。
 const zGoods = String(SCENARIOS.weigh_order.resolveField("goods_type", ctx));
 const zCode = String(SCENARIOS.weigh_order.resolveField("variety_code", ctx));
 ok(
-  "Z1 货物类别=品种归类、品种编码=编码，两个键各取各的（把编码当类别印上票就是这次投诉的形状）",
+  "Z1 货物类别=商品归类、商品编码=编码，两个键各取各的（把编码当类别印上票就是这次投诉的形状）",
   zGoods === String(ctx.order?.variety_category) && zCode === String(ctx.order?.variety_code) && zGoods !== zCode,
   { 类别: zGoods, 编码: zCode },
 );
@@ -2226,7 +2226,7 @@ ok(
   "Z3 字段目录里两枚都在，说法分开（同名「货物类别」出现两次，编辑器里就选不出该绑哪个）",
   zFields.length === 2 &&
     zFields.find((f) => f.key === "goods_type")?.label === "货物类别" &&
-    zFields.find((f) => f.key === "variety_code")?.label === "品种编码",
+    zFields.find((f) => f.key === "variety_code")?.label === "商品编码",
   zFields.map((f) => [f.key, f.label]),
 );
 

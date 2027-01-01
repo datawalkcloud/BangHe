@@ -7,7 +7,7 @@
  *
  * 四条纪律：
  *  1. **取号只在填齐必填之后**：新建态不凭空占号（`next_no` 是消耗品，作废也不复用），
- *     填齐「出仓仓房 / 品种 / 领出方」才发第一次 `saveOutbound`，由服务端当场取 CK 号。
+ *     填齐「出仓仓房 / 商品 / 领出方」才发第一次 `saveOutbound`，由服务端当场取 CK 号。
  *     在那之前人改的只是屏幕上的一份草稿，点「放弃新建」即丢。
  *  2. **回读只跟没改动的表单**：捕完一称重，服务端写的净重要立刻显示在这一格；而人正敲到
  *     一半的数字绝不能被一次 refetch 洗掉。判据是本地草稿指纹与已落库指纹是否一致。
@@ -33,6 +33,7 @@ import {
   type OutboundDraft,
 } from "@/lib/outbound-form";
 import { useBagTypes, useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
+import { saleProfilePatch, saleProducts } from "@/lib/product";
 import { actorId } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { NewPartyButton } from "@/components/outbound/NewPartyButton";
@@ -94,7 +95,7 @@ export function OutboundFormPanel({
   const activeWh = useMemo(() => warehouses.filter((w) => w.is_active === 1), [warehouses]);
 
   const [d, setD] = useState<OutboundDraft>(EMPTY_OUTBOUND_DRAFT);
-  // 出库等级下拉按所选品种的等级字典取数（§9.29）
+  // 出库等级下拉按所选商品的等级字典取数（§9.29）
   const { options: gradeOptions } = useGradesForVariety(Number(d.variety_id) || null);
   /** 这份本地草稿对应库里哪张单（null＝还没落库的新单）：换单、新建、清空都从它判 */
   const [boundNo, setBoundNo] = useState<string | null>(null);
@@ -206,7 +207,7 @@ export function OutboundFormPanel({
       setErr(null);
       submitted.current = null;
       failedFp.current = null;
-      // 草稿队列（含这一单的领出方/品种/重量）与当前单都要跟上新数字
+      // 草稿队列（含这一单的领出方/商品/重量）与当前单都要跟上新数字
       void qc.invalidateQueries({ queryKey: ["outbound"] });
       if (boundNo == null) {
         setBoundNo(row.order_no);
@@ -377,17 +378,20 @@ export function OutboundFormPanel({
                 placeholder={d.kind === "sale" ? "选填，货款记在客户名下" : "如：饲养组、职工食堂"}
               />
             </Row>
-            <Row label="品种">
+            <Row label="商品">
               <Choose
-                aria-label="品种"
+                aria-label="商品"
                 size="sm"
                 disabled={locked}
                 invalid={!locked && d.variety_id === ""}
                 value={d.variety_id}
-                onChange={(v) => patch({ variety_id: v })}
+                onChange={(v) => {
+                  const picked = varieties.find((x) => String(x.id) === v);
+                  patch({ variety_id: v, ...saleProfilePatch(picked, bagTypes) });
+                }}
                 options={[
                   { value: "", label: "请选择（必填）" },
-                  ...varieties.filter((v) => v.is_active === 1).map((v) => ({ value: String(v.id), label: v.name })),
+                  ...saleProducts(varieties, d.variety_id).map((v) => ({ value: String(v.id), label: v.name })),
                 ]}
               />
             </Row>
@@ -617,7 +621,7 @@ export function OutboundFormPanel({
                   {cell.balance_01kg < (nums.net01 ?? 0) ? <span className="text-warning">（不够出，仍可完成）</span> : null}
                 </>
               ) : (
-                "选定仓房与品种后可看账面结存"
+                "选定仓房与商品后可看账面结存"
               )}
             </p>
 
@@ -697,7 +701,7 @@ function ReadOnly({ doc }: { doc: OutboundDetail | null }) {
             : []),
           { label: "业务日期", value: <span className="tnum">{doc.business_date}</span> },
           { label: doc.kind === "sale" ? "客户" : "领出方", value: orDash(doc.party_name ?? doc.counterparty_label) },
-          { label: "品种 / 等级", value: `${orDash(doc.variety_name)}${doc.grade ? ` · ${doc.grade}` : ""}` },
+          { label: "商品 / 等级", value: `${orDash(doc.variety_name)}${doc.grade ? ` · ${doc.grade}` : ""}` },
           { label: "出仓仓房", value: orDash(doc.slot_label ? `${doc.warehouse_name} / ${doc.slot_label}` : doc.warehouse_name) },
           { label: "车牌 / 司机", value: <span className="tnum">{`${orDash(doc.vehicle_no)}${doc.driver_name ? ` · ${doc.driver_name}` : ""}`}</span> },
           {

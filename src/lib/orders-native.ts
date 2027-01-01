@@ -7,8 +7,8 @@
  *   售粮人档案（listParties / getParty / saveParty）
  *   磅单（listOrders / getOrder / openOrders / createOrder / capture）
  *   化验（listQc / saveQc）  结算（settle）  打印留痕（logPrint）
- *   事后改写磅单的定级与定种（setOrderGrade / setOrderVariety；品种在制单时必填，
- *   定种这条留给"存量单没品种"与"磅单上写错了要改判"两种事后场合）
+ *   事后改写磅单的定级与定种（setOrderGrade / setOrderVariety；商品在制单时必填，
+ *   定种这条留给"存量单没商品"与"磅单上写错了要改判"两种事后场合）
  *   磅单定价 / 改价（setOrderPrice）：制单时服务端已按价目表带过挂牌价，这条管化验定级后的
  *   按级修正与现场议价；改价与"改价目表"（`masters: master_save_price`）是两件事，别混
  * 桌面端从此「建档 → 制单 → 称重 → 化验 → 结算 → 打印 → 看板/台账」整条链
@@ -212,8 +212,8 @@ export const ordersApi = {
   settle: routeSave<{ order: WeighOrder; settlement: Settlement } | null, SettleInput>("order_settle", (i) => mock.settle(i)),
   /** 调整等级：只改磅单的业务定级，化验单判定不动（Rust 侧与 settle 同在 orders.rs） */
   setOrderGrade: routeSave<WeighOrder | null, GradeAdjustInput>("order_set_grade", (i) => mock.setOrderGrade(i)),
-  /** 调整收购品种：制单时已是必填，这条留给存量单补定与写错改判；改的都是磅单这一列，
-   *  化验单上当初判定所用的品种快照不动（Rust 侧与 set_grade 同骨架、同 PRE_SETTLE 闸） */
+  /** 调整收购商品：制单时已是必填，这条留给存量单补定与写错改判；改的都是磅单这一列，
+   *  化验单上当初判定所用的商品快照不动（Rust 侧与 set_grade 同骨架、同 PRE_SETTLE 闸） */
   setOrderVariety: routeSave<WeighOrder | null, VarietyAdjustInput>("order_set_variety", (i) => mock.setOrderVariety(i)),
   /** 修改售粮人：改的是磅单上的 `party_id` 活引用；已结算未付的单结算单跟着平移归属（与 set_variety 同闸） */
   setOrderParty: routeSave<WeighOrder | null, PartyAdjustInput>("order_set_party", (i) => mock.setOrderParty(i)),

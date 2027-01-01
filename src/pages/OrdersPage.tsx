@@ -81,8 +81,8 @@ export function OrdersPage() {
     return m;
   }, [partyFieldValues]);
 
-  // 「类别」下拉候选 = 现有品种的 category 去重（每个选项都筛得到行，不列字典里没被任何品种用的空类）。
-  // 与「品种」是父级 / 叶子的关系：先按类别收窄，再按品种定位。
+  // 「类别」下拉候选 = 现有商品的 category 去重（每个选项都筛得到行，不列字典里没被任何商品用的空类）。
+  // 与「商品」是父级 / 叶子的关系：先按类别收窄，再按商品定位。
   const categories = useMemo(() => {
     const s = new Set<string>();
     for (const v of varieties) {
@@ -106,9 +106,9 @@ export function OrdersPage() {
   });
 
   /**
-   * 「等级」下拉候选（质检字段，磅单中心新增）：等级字典按品种各定一套（§9.29），
-   * 所以候选跟着「品种」走——选了品种就列该品种的启用等级；没选品种就列全部品种
-   * 启用等级的名字去重（同名跨品种合并成一个选项，磅单 grade 存的就是名字文本）。
+   * 「等级」下拉候选（质检字段，磅单中心新增）：等级字典按商品各定一套（§9.29），
+   * 所以候选跟着「商品」走——选了商品就列该商品的启用等级；没选商品就列全部商品
+   * 启用等级的名字去重（同名跨商品合并成一个选项，磅单 grade 存的就是名字文本）。
    */
   const selectedVarietyId = typeof filters.varietyId === "number" ? filters.varietyId : null;
   const { data: gradesOfVariety } = useVarietyGrades(selectedVarietyId);
@@ -200,7 +200,7 @@ export function OrdersPage() {
       { col: { key: "party_name", header: "售粮人", cell: (r) => <span className="font-medium">{r.party_name}</span>, sortValue: (r) => r.party_name } },
       { opt: "party_type", col: { key: "party_type", header: "身份", cell: (r) => PARTY_TYPE[r.party_type] } },
       { opt: "id_card", col: { key: "id_card", header: "证号", cell: (r) => <IdCardText value={r.id_card_no} partyId={r.party_id} className="tnum text-muted-foreground" /> } },
-      { col: { key: "variety_name", header: "品种", cell: (r) => varietyLabel(r.variety_name), sortValue: (r) => varietyLabel(r.variety_name) } },
+      { col: { key: "variety_name", header: "商品", cell: (r) => varietyLabel(r.variety_name), sortValue: (r) => varietyLabel(r.variety_name) } },
       { opt: "grade", col: { key: "grade", header: "等级", cell: (r) => orDash(r.grade) } },
       { col: { key: "vehicle_no", header: "车牌", cell: (r) => <span className="tnum">{orDash(r.vehicle_no)}</span> } },
       {
@@ -397,7 +397,7 @@ export function OrdersPage() {
     const parties = await api.listParties("");
     const partyById = new Map(parties.map((p) => [p.id, p]));
     const cfFields = partyFields.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
-    const headers = ["磅单号", "业务日期", "售粮人", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "证号", "品种", "等级", "车牌", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣重kg", "结算重量kg", "单价元/公斤", "粮款元", "扣款元", "人工费用元", "人工费用明细", "应付元", "已付元", "状态", "付款状态", "代发组织", "称重来源", "磅员", "制单时间"];
+    const headers = ["磅单号", "业务日期", "售粮人", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "证号", "商品", "等级", "车牌", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣重kg", "结算重量kg", "单价元/公斤", "粮款元", "扣款元", "人工费用元", "人工费用明细", "应付元", "已付元", "状态", "付款状态", "代发组织", "称重来源", "磅员", "制单时间"];
     const data = rows.map((r) => [
       r.order_no,
       r.business_date,
@@ -696,12 +696,12 @@ export function OrdersPage() {
                 options={[{ value: "all", label: "全部" }, ...(Object.keys(ORDER_STATUS) as OrderStatus[]).map((k) => ({ value: k, label: ORDER_STATUS[k].label }))]}
               />
             </InlineField>
-            <InlineField label="品种" className="w-40">
+            <InlineField label="商品" className="w-40">
               <Choose
-                aria-label="品种"
+                aria-label="商品"
                 className={bareControl}
                 value={filters.varietyId === "all" || filters.varietyId == null ? ALL : String(filters.varietyId)}
-                // 换品种时把等级一起清掉：等级字典按品种各定一套，留着旧品种的等级只会筛出空表
+                // 换商品时把等级一起清掉：等级字典按商品各定一套，留着旧商品的等级只会筛出空表
                 onChange={(v) => patch({ varietyId: v === ALL ? "all" : Number(v), grade: "all" })}
                 options={[{ value: ALL, label: "全部" }, ...varieties.map((v) => ({ value: String(v.id), label: v.name }))]}
               />

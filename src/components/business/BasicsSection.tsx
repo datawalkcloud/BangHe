@@ -4,10 +4,10 @@
  *
  * 放在系统设置里而不是单独一页、也不挂在「基础档案」的 tab 下：它改的是**数据结构**
  * （哪些栏存在），与登录权限、打印模板同类，都是站长配的站点行为；而「基础档案」那几页
- * 改的是数据内容（品种、仓房、价目）。
+ * 改的是数据内容（商品、仓房、价目）。
  *
  * 节内左侧按**对象**分（照云效「项目 / 工作项」那层结构），右侧是所选对象的字段表。
- * 已接通的对象由 `masters.rs::CUSTOM_FIELD_ENTITIES` 给（目前：农户单位、品种），
+ * 已接通的对象由 `masters.rs::CUSTOM_FIELD_ENTITIES` 给（目前：农户单位、商品），
  * 前端不写死第二份清单。若后端将来放一个 `enabled=false` 的占位对象，这里灰显不可点——
  * 宁可列出来也不藏起来：现场一看就明白"这套机制是按对象设计的"，而不是只给农户用的孤立开关；
  * 但灰显项一律不给写入口，否则就做出"字段建了、值没人写也没人读"的空壳对象。
@@ -92,7 +92,7 @@ export function BasicsSection() {
   const { data: entities = [] } = useCustomFieldEntities();
   const [entity, setEntity] = useState<CustomFieldEntity>("party");
   // 兜底只在实体清单还没回来那一瞬生效：名字拿对象码顶上，不写死「农户单位」——
-  // 否则站点切到品种时标题会先闪一下错的对象名，而这不是它自己的清单给的。
+  // 否则站点切到商品时标题会先闪一下错的对象名，而这不是它自己的清单给的。
   const active = entities.find((e) => e.code === entity) ?? { code: entity, label: entity, scope_hint: "", enabled: true };
 
   const { data: rows = [] } = useCustomFields(entity);

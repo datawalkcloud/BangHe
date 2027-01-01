@@ -275,7 +275,7 @@ const allMoves = () => [...inMovements(), ...openingMoves(), ...outLegRows(), ..
 /* --------------------------------------------------------------------- 结存与流水 */
 
 /**
- * 仓房粒度的汇总（跨品种合并），与 `stock::warehouse_totals` 同口径：判据一律复用本模块
+ * 仓房粒度的汇总（跨商品合并），与 `stock::warehouse_totals` 同口径：判据一律复用本模块
  * 的 `allMoves()` 与 `pendingInByCell()`，这里只换聚合粒度，不另写一套「仓里有多少粮」。
  */
 export function warehouseTotals(): Map<
@@ -305,7 +305,7 @@ export function warehouseTotals(): Map<
     if (m.warehouse_id == null) continue; // 与真库一致：归不到仓房的流水不参与容量
     touch(m.warehouse_id).balance_01kg += m.signed_01kg;
   }
-  // 待入账的键是 `仓房|品种`，这里只要仓房那一截
+  // 待入账的键是 `仓房|商品`，这里只要仓房那一截
   for (const [key, qty] of pendingInByCell()) {
     const whId = Number(key.split("|")[0]);
     if (Number.isFinite(whId)) touch(whId).pending_in_01kg += qty;
@@ -383,7 +383,7 @@ export function stockMovements(f: MovementFilters = {}): MovementPage {
 
 /* --------------------------------------------------------------------- 库存调拨（0061）
  *
- * 与 `stock_transfer.rs` 同语义：一张单调一个品种、两仓等量转移，确认即生效。
+ * 与 `stock_transfer.rs` 同语义：一张单调一个商品、两仓等量转移，确认即生效。
  * 结存参与与真库同口径——调拨流水每次现算进 `allMoves()`，`stockBalance()` 与
  * `available01kg()` 自动吃进去，浏览器里那本账与桌面端给出同一个数。
  * 流水 id 取负号段（4M/5M 起）：派生行没有自己的库 id，避开磅单/期初/出库已占的号位。
@@ -557,8 +557,8 @@ export function createStockTransfer(i: StockTransferCreateInput): StockTransferD
   const fromName = requireActiveWarehouse(i.from_warehouse_id, "调出");
   const toName = requireActiveWarehouse(i.to_warehouse_id, "调入");
   const v = varieties.find((x) => x.id === i.variety_id);
-  if (!v) throw new Error("调拨品种不存在，请重新选择");
-  if (v.is_active !== 1) throw new Error(`品种「${v.name}」已停用，不能参与调拨`);
+  if (!v) throw new Error("调拨商品不存在，请重新选择");
+  if (v.is_active !== 1) throw new Error(`商品「${v.name}」已停用，不能参与调拨`);
 
   // 幂等：先按请求标识找已成功操作，与 `stock_transfer.rs::create` 同口径
   const prior = transfers.find((t) => t.request_id === requestId);
@@ -965,15 +965,15 @@ function requireCountableWarehouse(id: number): string {
 
 function requireCountableVariety(id: number): string {
   const v = varieties.find((x) => x.id === id);
-  if (!v) throw new Error("品种不存在，请重新选择");
-  if (v.is_active !== 1) throw new Error(`品种「${v.name}」已停用，不能盘点`);
+  if (!v) throw new Error("商品不存在，请重新选择");
+  if (v.is_active !== 1) throw new Error(`商品「${v.name}」已停用，不能盘点`);
   return v.name;
 }
 
 export function createStockCount(i: StockCountCreateInput): StockCountDetail {
   const requestId = i.request_id.trim();
   if (!requestId) throw new Error("请求标识缺失，请关闭弹窗重新打开后再试");
-  if (i.counted_01kg < 0) throw new Error("实盘重量不能为负数；这一仓这个品种什么都没盘到就填 0");
+  if (i.counted_01kg < 0) throw new Error("实盘重量不能为负数；这一仓这个商品什么都没盘到就填 0");
   const whName = requireCountableWarehouse(i.warehouse_id);
   const varName = requireCountableVariety(i.variety_id);
 
@@ -1001,7 +1001,7 @@ export function createStockCount(i: StockCountCreateInput): StockCountDetail {
   const pending = snap.pending_in_01kg;
   if (pending > 0 && !i.pending_excluded) {
     throw new Error(
-      `该仓该品种还有 ${tonText(pending)} 吨待入账：实盘重量请排除这部分，或勾选「实盘已排除待入账粮食」再确认；无法分开称量时先完成入账再盘点`,
+      `该仓该商品还有 ${tonText(pending)} 吨待入账：实盘重量请排除这部分，或勾选「实盘已排除待入账粮食」再确认；无法分开称量时先完成入账再盘点`,
     );
   }
   const diff = i.counted_01kg - book;
@@ -1166,8 +1166,8 @@ function requireLossWarehouse(id: number): string {
 
 function requireLossVariety(id: number): string {
   const v = varieties.find((x) => x.id === id);
-  if (!v) throw new Error("品种不存在，请重新选择");
-  if (v.is_active !== 1) throw new Error(`品种「${v.name}」已停用，不能登记损耗`);
+  if (!v) throw new Error("商品不存在，请重新选择");
+  if (v.is_active !== 1) throw new Error(`商品「${v.name}」已停用，不能登记损耗`);
   return v.name;
 }
 
@@ -1433,16 +1433,16 @@ function validate(i: OutboundSaveInput): {
     throw new Error("货位不存在或已停用，或不属于所选仓房");
   }
   if (i.variety_id == null) {
-    throw new Error("必须指定品种：库存按 仓房 × 品种 记账，品种空的出库单结存对不上");
+    throw new Error("必须指定商品：库存按 仓房 × 商品 记账，商品空的出库单结存对不上");
   }
   if (!varieties.some((v) => v.id === i.variety_id && v.is_active === 1)) {
-    throw new Error("所选品种不存在或已停用，请改选在用品种");
+    throw new Error("所选商品不存在或已停用，请改选在用商品");
   }
   const grade = i.grade?.trim() || null;
   if (grade) {
     const names = gradesForVariety(i.variety_id);
     if (!names.some((g) => g === grade)) {
-      throw new Error(`等级「${grade}」不属于该品种（当前可选：${names.join(" / ")}）`);
+      throw new Error(`等级「${grade}」不属于该商品（当前可选：${names.join(" / ")}）`);
     }
   }
   if (i.kind === "sale") {
@@ -1675,7 +1675,7 @@ export function completeOutbound(i: OutboundCompleteInput): OutboundOrder {
   }
   const weight = cur.net_weight_01kg;
   if (weight == null || weight <= 0) throw new Error("请先填写净重，再完成单据并扣减库存");
-  if (cur.variety_id == null) throw new Error("本单还没有品种，无法按 仓房 × 品种 扣库存");
+  if (cur.variety_id == null) throw new Error("本单还没有商品，无法按 仓房 × 商品 扣库存");
   if (cur.kind === "sale") {
     if (cur.party_id == null) throw new Error("销售单必须选择客户，请先修改本单");
     // 按件/按袋可 按件[袋]价 或 按公斤价（二选一），与 `outbound.rs::complete` 同判据
@@ -1771,7 +1771,7 @@ export function deleteOutbound(i: OutboundCloseInput): string | null {
   const actor = users.find((u) => u.id === i.operator_id);
   const snapshot =
     `删除出库草稿：${cur.kind === "sale" ? "销售出库" : "登记出库"} ${cur.warehouse_name} · ` +
-    `${cur.variety_name ?? "未定品种"} ${cur.grade ?? "未定级"} · ` +
+    `${cur.variety_name ?? "未定商品"} ${cur.grade ?? "未定级"} · ` +
     `领出方 ${cur.party_name ?? cur.counterparty_label ?? "未填"} · 制单人 ${cur.created_name} · ` +
     `原因：${i.reason.trim() || "未填"}` +
     (cur.net_weight_01kg != null
@@ -2295,7 +2295,7 @@ function procDetail(p: ProcRow): ProcessingDetail {
       warehouse_id: l.warehouse_id,
       warehouse_name: whName(l.warehouse_id) ?? "未知仓房",
       variety_id: l.variety_id,
-      variety_name: vName(l.variety_id) ?? "未知品种",
+      variety_name: vName(l.variety_id) ?? "未知商品",
       grade: l.grade,
       weight_01kg: l.weight_01kg,
     }));
@@ -2307,7 +2307,7 @@ function procDetail(p: ProcRow): ProcessingDetail {
       warehouse_id: l.warehouse_id,
       warehouse_name: whName(l.warehouse_id) ?? "未知仓房",
       variety_id: l.variety_id,
-      variety_name: vName(l.variety_id) ?? "未知品种",
+      variety_name: vName(l.variety_id) ?? "未知商品",
       grade: l.grade,
       output_role: l.output_role,
       weight_01kg: l.weight_01kg,
@@ -2329,8 +2329,8 @@ const procWarn = (avail: number, weight: number): string | null =>
     : null;
 
 function procStockWarning(lines: StoredProcInput[]): string | null {
-  // 与 processing.rs::build_stock_warning 同步：先按 仓房 × 品种 汇总再比结存——
-  // 同仓同品种拆两行各领 4 吨、账面 6 吨时逐行比对两边都不超，警示会漏报
+  // 与 processing.rs::build_stock_warning 同步：先按 仓房 × 商品 汇总再比结存——
+  // 同仓同商品拆两行各领 4 吨、账面 6 吨时逐行比对两边都不超，警示会漏报
   const need = new Map<string, { wh: number; var: number; sum: number }>();
   for (const l of lines) {
     const k = `${l.warehouse_id}|${l.variety_id}`;
@@ -2341,7 +2341,7 @@ function procStockWarning(lines: StoredProcInput[]): string | null {
   const parts: string[] = [];
   for (const n of need.values()) {
     const w = procWarn(available01kg(n.wh, n.var), n.sum);
-    if (w) parts.push(`${whName(n.wh) ?? "未知仓房"} ${vName(n.var) ?? "未知品种"} ${w}`);
+    if (w) parts.push(`${whName(n.wh) ?? "未知仓房"} ${vName(n.var) ?? "未知商品"} ${w}`);
   }
   return parts.length ? parts.join("；") : null;
 }
@@ -2354,8 +2354,8 @@ function procRequireWarehouse(id: number, side: string): string {
 }
 function procRequireVariety(id: number, side: string): string {
   const v = varieties.find((x) => x.id === id);
-  if (!v) throw new Error(`${side}品种不存在，请重新选择`);
-  if (v.is_active !== 1) throw new Error(`${side}品种「${v.name}」已停用，不能参与加工`);
+  if (!v) throw new Error(`${side}商品不存在，请重新选择`);
+  if (v.is_active !== 1) throw new Error(`${side}商品「${v.name}」已停用，不能参与加工`);
   return v.name;
 }
 
@@ -2503,7 +2503,7 @@ export function confirmProcessing(i: ProcessingConfirmInput): ProcessingDetail {
   if (p.status !== "draft") throw new Error(`本单当前为「${PROC_STATUS_LABEL[p.status]}」，只有草稿能完工过账`);
   if (p.proc.inputs.length === 0) throw new Error("投入明细为空或有零重量行，无法过账；请先补全明细");
   if (p.proc.outputs.length === 0) throw new Error("产出明细为空或有零重量行，无法过账；请先补全明细");
-  // 过账前复核档案启用（与 processing.rs::confirm 同步）：草稿放几天后仓房/品种可能已停用
+  // 过账前复核档案启用（与 processing.rs::confirm 同步）：草稿放几天后仓房/商品可能已停用
   for (const l of p.proc.inputs) { procRequireWarehouse(l.warehouse_id, "投料"); procRequireVariety(l.variety_id, "投料"); }
   for (const l of p.proc.outputs) { procRequireWarehouse(l.warehouse_id, "入库"); procRequireVariety(l.variety_id, "入库"); }
   const keeper = KEEPERS[0] ?? users[0];
@@ -2584,7 +2584,7 @@ export function reverseProcessing(i: ProcessingReverseInput): ProcessingDetail {
       p.status === "reversed" ? "本单已红冲，不能再次红冲" : `本单当前为「${PROC_STATUS_LABEL[p.status]}」，只有已完工的加工单能红冲`,
     );
   }
-  // 产出冲回硬闸：按 仓房×品种 汇总核对成品仓可用量（与 Rust reverse 同短句）
+  // 产出冲回硬闸：按 仓房×商品 汇总核对成品仓可用量（与 Rust reverse 同短句）
   const need = new Map<string, { wh: number; var: number; sum: number }>();
   for (const o of p.proc.outputs) {
     const key = `${o.warehouse_id}|${o.variety_id}`;
@@ -2596,7 +2596,7 @@ export function reverseProcessing(i: ProcessingReverseInput): ProcessingDetail {
     const avail = available01kg(n.wh, n.var);
     if (avail < n.sum) {
       throw new Error(
-        `${whName(n.wh) ?? "未知仓房"} ${vName(n.var) ?? "未知品种"} 当前账面结存 ${tonText(Math.max(avail, 0))} 吨，不足冲回本单产出 ${tonText(n.sum)} 吨（缺口 ${tonText(n.sum - avail)} 吨）；成品可能已售出，请先红冲相关销售单再红冲本加工单`,
+        `${whName(n.wh) ?? "未知仓房"} ${vName(n.var) ?? "未知商品"} 当前账面结存 ${tonText(Math.max(avail, 0))} 吨，不足冲回本单产出 ${tonText(n.sum)} 吨（缺口 ${tonText(n.sum - avail)} 吨）；成品可能已售出，请先红冲相关销售单再红冲本加工单`,
       );
     }
   }

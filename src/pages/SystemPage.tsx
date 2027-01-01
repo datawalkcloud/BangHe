@@ -610,8 +610,8 @@ const AUDIT_ACTION: Record<string, string> = {
   "party.photo.clear": "移除档案人像照片",
   // 查看农户人像属于 PII 访问：迎检时这一行要一眼读得懂，不能留成机器码
   "pii.read": "查看个人信息",
-  "variety.create": "新建品种",
-  "variety.update": "修改品种",
+  "variety.create": "新建商品",
+  "variety.update": "修改商品",
   "price.create": "新增价目",
   "price.update": "调价",
   "setting.update": "改站点参数",
@@ -621,7 +621,7 @@ const AUDIT_ACTION: Record<string, string> = {
   "staff.update": "修改员工",
   "password.reset": "重置员工密码",
   // 出库草稿是**真删行**（02 §F11.8）：库里连纸都不剩，审计这条就是号段那个洞唯一的解释，
-  // 所以这一行绝不能留成机器码。reason 里带的是删除那一刻的整张单快照（性质/仓房/品种/
+  // 所以这一行绝不能留成机器码。reason 里带的是删除那一刻的整张单快照（性质/仓房/商品/
   // 领出方/制单人/手填净重/备注 + 那句选填的原因）。
   // 同族的 `outbound.create` / `update` / `capture` / `complete` / `void` / `reverse` 仍在写、
   // 暂未进表（落到下面那行机器码兜底），要一起补话术时按同一口径加。
@@ -648,7 +648,7 @@ const AUDIT_ENTITY: Record<string, string> = {
   qc_report: "质检单",
   settlement: "结算单",
   party: "售粮人",
-  grain_variety: "品种",
+  grain_variety: "商品",
   price_list: "价目",
   app_setting: "站点参数",
   device_config: "设备配置",
@@ -1319,7 +1319,7 @@ function ShiftSection() {
         cell: (o) => <span className="tnum font-medium">{o.order_no}</span>,
       },
       { key: "party", header: "售粮人", cell: (o) => o.party_name },
-      { key: "var", header: "品种", cell: (o) => varietyLabel(o.variety_name) },
+      { key: "var", header: "商品", cell: (o) => varietyLabel(o.variety_name) },
       { key: "status", header: "状态", cell: (o) => <OrderStatusBadge status={o.status} /> },
       { key: "net", header: "净重", align: "right", cell: (o) => <span className="tnum">{weight(o.net_weight_01kg)}</span> },
       { key: "payable", header: "应付", align: "right", cell: (o) => <span className="tnum">{money(o.payable_amount_fen)}</span> },
@@ -1352,7 +1352,7 @@ function ShiftSection() {
       </p>
 
       <StatCardGrid>
-        <StatCard label="当日单数" value={String(daily?.total.orders ?? "—")} unit="单" hint={`${daily?.rows.length ?? 0} 个品种`} />
+        <StatCard label="当日单数" value={String(daily?.total.orders ?? "—")} unit="单" hint={`${daily?.rows.length ?? 0} 个商品`} />
         <StatCard label="当日净重" value={daily ? weight(daily.total.net_01kg, false) : "—"} unit="kg" hint={daily ? `前一日 ${shiftDay(date, -1)}` : undefined} />
         <StatCard label="当日应付" value={daily ? money(daily.total.payable_fen, false) : "—"} unit="元" />
         <StatCard

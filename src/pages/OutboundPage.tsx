@@ -109,7 +109,7 @@ export function OutboundPage() {
         cell: (r) => <span className="font-medium">{orDash(r.party_name ?? r.counterparty_label)}</span>,
         sortValue: (r) => r.party_name ?? r.counterparty_label ?? "",
       },
-      { key: "variety", header: "品种 / 等级", cell: (r) => `${orDash(r.variety_name)}${r.grade ? ` · ${r.grade}` : ""}` },
+      { key: "variety", header: "商品 / 等级", cell: (r) => `${orDash(r.variety_name)}${r.grade ? ` · ${r.grade}` : ""}` },
       { key: "wh", header: "出仓仓房", cell: (r) => orDash(r.slot_label ? `${r.warehouse_name} / ${r.slot_label}` : r.warehouse_name) },
       {
         key: "net",
@@ -244,7 +244,7 @@ export function OutboundPage() {
     }
     // 列顺序与列表一致，人工费用列与后端 OutboundOrder 的派生字段同源（已确认合计 + 逐项明细）
     const headers = [
-      "单号", "业务日期", "类型", "客户/领用方", "品种", "等级", "出仓仓房", "货位",
+      "单号", "业务日期", "类型", "客户/领用方", "商品", "等级", "出仓仓房", "货位",
       "出库净重kg", "件/袋数", "单件/袋重量kg", "袋型", "重量来源", "单价",
       "货款元", "人工费用元", "人工费用明细", "状态", "收款状态", "车牌", "司机", "备注",
     ];

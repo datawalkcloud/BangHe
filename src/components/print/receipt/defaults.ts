@@ -403,7 +403,7 @@ function buildTemplate(scenario: ReceiptScenario): ReceiptTemplate {
         updatedAt: BASELINE,
         sections: [
           { id: uid(), kind: "kv", title: "当日汇总", fields: ["date", "orders", "parties", "net", "settle", "goods", "payable", "paid", "credit"] },
-          { id: uid(), kind: "table", title: "分品种", dataset: "dailyVariety", columns: ["variety_name", "orders", "net", "goods", "payable", "paid", "credit", "manual", "reject"] },
+          { id: uid(), kind: "table", title: "分商品", dataset: "dailyVariety", columns: ["variety_name", "orders", "net", "goods", "payable", "paid", "credit", "manual", "reject"] },
         ],
       };
   }
@@ -508,7 +508,7 @@ export function acquisitionVoucherTemplate(paper: SheetPaper): ReceiptTemplate {
   });
 }
 
-/** 表头格：只印标签、与右侧的值格左右并排（纸质表单「品种 ｜ ＿」那种两格） */
+/** 表头格：只印标签、与右侧的值格左右并排（纸质表单「商品 ｜ ＿」那种两格） */
 function head(label: string, colspan?: number): GridCell {
   return { label, head: true, ...(colspan ? { colspan } : {}) };
 }
@@ -558,7 +558,7 @@ export function outboundWeighTicketTemplate(paper: SheetPaper): ReceiptTemplate 
         // 整表八列：每行 colspan 合计必须是 8（同收购凭证那条，自检脚本按行查）
         rows: [
           { cells: [head("日期"), val("business_date", undefined, 2), head("单位：kg、元", 2), head("凭证号"), val("order_no", undefined, 2)] },
-          { cells: [head("品种"), val("variety_name"), head("车号"), val("vehicle_no", undefined, 2), head("等级"), val("grade", undefined, 2)] },
+          { cells: [head("商品"), val("variety_name"), head("车号"), val("vehicle_no", undefined, 2), head("等级"), val("grade", undefined, 2)] },
           { cells: [head("收货方"), val("receiver", undefined, 3), head("出库仓号"), val("warehouse", undefined, 3)] },
           { cells: [head("毛重"), head("皮重"), head("净重"), head("公斤价"), head("市斤价", 2), head("司机名称", 2)] },
           { cells: [val("gross_weight", "weight"), val("tare_weight", "weight"), val("net_weight", "weight"), val("price_per_kg", "money"), val("price_per_jin", "money", 2), val("driver_name", "text", 2)] },
