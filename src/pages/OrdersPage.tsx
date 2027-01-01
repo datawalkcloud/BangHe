@@ -375,7 +375,7 @@ export function OrdersPage() {
     const parties = await api.listParties("");
     const partyById = new Map(parties.map((p) => [p.id, p]));
     const cfFields = partyFields.slice().sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
-    const headers = ["磅单号", "业务日期", "售粮人", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "证号", "品种", "等级", "车牌", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣重kg", "结算重量kg", "单价元/公斤", "粮款元", "扣款元", "应付元", "已付元", "状态", "付款状态", "称重来源", "磅员", "制单时间"];
+    const headers = ["磅单号", "业务日期", "售粮人", "手机号", "住址", ...cfFields.map(customFieldCsvHeader), "证号", "品种", "等级", "车牌", "仓房/货位", "毛重kg", "皮重kg", "净重kg", "扣重kg", "结算重量kg", "单价元/公斤", "粮款元", "扣款元", "应付元", "已付元", "状态", "付款状态", "代发组织", "称重来源", "磅员", "制单时间"];
     const data = rows.map((r) => [
       r.order_no,
       r.business_date,
@@ -401,6 +401,9 @@ export function OrdersPage() {
       r.paid_amount_fen / 100,
       ORDER_STATUS[r.status].label,
       PAYMENT_STATUS[r.payment_status].label,
+      // 代发组织：与票面/「代发组织」筛选同一口径（已结算=结算单收款组织，未结算=生效签约/默认代发方式），
+      // 后端在磅单行上现算带出；本单不经代发时留空
+      r.agency_payee_name ?? "",
       WEIGHT_SOURCE[r.weight_source].label,
       names(r.weigher_id),
       r.registered_at.slice(0, 19).replace("T", " "),
