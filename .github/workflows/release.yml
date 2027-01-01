@@ -35,28 +35,25 @@ name: Release
 #   - 分发面（2026-10-16 起）：产物直接挂主仓 datawalkcloud/BangHe 的 GitHub Release。
 #     曾用的独立公开发版仓 BangHe-releases + 跨仓 RELEASES_REPO_TOKEN 已退役（主仓公开后
 #     "匿名拉不到主仓产物"这一前提不成立）。
-#   - Gitee 侧发布（2026-11-25 重构）：Gitee 发行版与 raw 更新清单都在 **Gitee 服务器**上
-#     执行，见 .workflow/gitee-publish.yml + scripts/release-notes/{gitee_publish,trigger_gitee_pipeline}.py。
-#     此前由本工作流用私人令牌从 GitHub runner 推库/调 v5 接口——从 GitHub 的 IP 调 Gitee 会撞
-#     风控（不稳定、疑似要登录态）。构建仍只在 GitHub：Gitee Go 云端 runner 没有 Windows。
-#     release job 发完 GitHub Release（含 latest.json 与 release_body.md 两份附件）后，
-#     publish-gitee job 经 go-api 触发 Gitee Go 流水线，由它下载成品、打 tag 建发行版
-#     （安装包挂发行版附件）、把 raw 清单更新成指向该附件的 latest.json；失败会让本工作流变红。
+#   - Gitee 侧发布（2027-01-01 起改为手动，不再挂在 tag 发版链路上）：
+#     原先 release job 发完后 publish-gitee job 经 go-api 触发 Gitee Go 流水线执行
+#     （.workflow/gitee-publish.yml + scripts/release-notes/gitee_publish.py）。两个通道都不可靠：
+#     Gitee Go 构建时长余额太少，用尽后 go-api 直接拒触发（"构建时长余额不足"，v1.6.1 起
+#     每版必红）；兜底的 runner 直传又在 Gitee 附件接口跨海写超时（900s×3 次仍失败）。
+#     所以整个 publish-gitee job 已从本工作流移除——Gitee 不在发布关键路径：客户端
+#     endpoints 会依次退到 GitHub Release，更新不断；只是 Gitee 发行版/官网下载入口
+#     要等手动同步。需要时三选一：
+#       a) 本机跑 scripts/release-notes/gitee_publish.py（环境变量 TARGET_TAG=vX.Y.Z、
+#          GITEE_TOKEN、GITEE_OWNER）：国内网络传附件最稳，**推荐**；
+#       b) 手动跑工作流「Publish Gitee（手工兜底）」（publish-gitee-manual.yml，指定 tag），
+#          与 a 同一脚本，只是跑在 runner 上，附件可能超时、可重跑；
+#       c) Gitee Go 余额充上后，在 Gitee 侧手动跑 .workflow/gitee-publish.yml
+#          （trigger_gitee_pipeline.py 保留，随时可再自动化）。
 #     发行版两个仓各建一份：banghe-release（官网/README 的下载入口）与源码镜像 BangHe
-#     （项目首页「发行版」区直接可见）。BangHe 侧镜像同步滞后、还没有该 tag 时，
-#     流水线会把 tag 从 GitHub 原样取过来推过去。
-#     应用内更新 endpoints 首位是 banghe-release 发行版里的 latest.json
-#     （releases/download/latest/latest.json），安装包也从发行版附件下载；
-#     raw 清单（2026-11-19 起的老入口）与 GitHub Release 依次兜底。
-#     一次性配置（Gitee 侧，不在本仓库）：
-#       1) datawalkcloud/BangHe 已开通 Gitee Go（服务状态 active）；
-#       2) Gitee Go → 通用变量：BH_GITEE_TOKEN（私人令牌，projects 权限；GITEE_ 前缀被
-#          系统保留所以加 BH_；可选 BH_GITEE_USER 填令牌账号登录名，不配则用令牌反查）。
-#          建完还要「编辑流水线 → 变量设置 → 引用变量」勾选并保存，未引用的变量不会进构建；
-#       3) Gitee 镜像仓 master 要同步到含 .workflow/gitee-publish.yml 的提交，
-#          否则触发会报「流水线文件不存在」。该 YAML 里的自举命令会从 GitHub master 现取
-#          scripts/release-notes/ 再跑，所以之后改发布脚本不需要同步镜像；只有改这条
-#          YAML 本身（命令、通用变量引用）才要点一次「同步」。
+#     （项目首页「发行版」区直接可见），gitee_publish.py 两份都管、幂等可重跑。
+#     Gitee 侧一次性配置（手动跑 a/b 仍需要）：GitHub Secret GITEE_TOKEN/GITEE_OWNER；
+#     走 c 还需 Gitee Go 通用变量 BH_GITEE_TOKEN 并在流水线变量设置里引用、
+#     镜像仓 master 同步到含 .workflow/gitee-publish.yml 的提交。
 #
 # Microsoft Store 变体（2026-10-17 加入，build-msix-store job）：
 #   - 商店要求应用更新走商店通道，商店版用 cargo feature `store-build` 掐掉装内
@@ -355,36 +352,7 @@ jobs:
           prerelease: false
           files: artifacts/*
 
-  # Gitee 侧发布（raw 下载镜像 + 发行版页面）搬到 Gitee 自己的机器上执行：
-  # .workflow/gitee-publish.yml（build@python）→ scripts/release-notes/gitee_publish.py。
-  # 这里只按一下按钮（go-api，与官方 gitee-cli 的 `pipeline run` 同一套口径）并等终态，
-  # 失败就让本工作流变红。为什么不在 Gitee 镜像仓打 tag 触发：镜像同步是手动/滞后的
-  # （实测 master 比 GitHub 慢一个提交、tag 停在几个月前），指望它自动触发等于把发版
-  # 挂到一次手动同步上。
-  # 触发接口要求 Gitee 镜像仓 master 上已有 .workflow/gitee-publish.yml——镜像按需同步，
-  # 第一次上线前先在 Gitee 仓库页点「同步」（见文件头「一次性配置」）。
-  publish-gitee:
-    name: 触发 Gitee 发布流水线
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: release
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts/release-notes
+  # Gitee 侧发布不再挂在本工作流上（2027-01-01）：Gitee Go 余额太少、runner 直传附件跨海
+  # 写超时，每版必红。手动同步入口见文件头「Gitee 侧发布」一节（本机 gitee_publish.py /
+  # 「Publish Gitee（手工兜底）」工作流 / Gitee 侧手动跑流水线）。
 
-      - name: 触发并等待 Gitee Go 流水线
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
-        run: python3 scripts/release-notes/trigger_gitee_pipeline.py
-
-      # Gitee Go 构建时长余额不足（"构建时长余额不足，无法触发构建"）时，
-      # go-api 根本不会建构建；退一步直接在 GitHub runner 上用同一份脚本调 Gitee v5 发布。
-      - name: 兜底：Gitee Go 不可用时直接发布到 Gitee
-        if: failure()
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          GITEE_OWNER: ${{ secrets.GITEE_OWNER }}
-          TARGET_TAG: ${{ github.ref_name }}
-        run: python3 scripts/release-notes/gitee_publish.py
