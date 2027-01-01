@@ -843,8 +843,13 @@ export const api = {
     await sleep();
     const o = orderOf(no);
     if (!o) return null;
+    // 详情/打印拿到的磅单对象也必须带人工费用派生摘要，与 Rust ORDER_SELECT 的 order_get 同口径
+    const fee = docFeeSummary("inbound", o.id);
     return {
       ...o,
+      fee_total_fen: fee.total_fen,
+      fee_pending_count: fee.pending_count,
+      fee_detail: fee.detail,
       records: o.records ?? [],
       photos: photosOf(o),
       prints: printsOf(no),

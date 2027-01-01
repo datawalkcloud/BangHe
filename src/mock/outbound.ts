@@ -2005,8 +2005,12 @@ export function getOutbound(no: string): OutboundDetail | null {
   const d = docs.find((x) => x.order_no === no);
   if (!d) return null;
   const records = trail.filter((t) => t.outbound_id === d.id).map((t) => ({ ...t.rec }));
+  const fee = docFeeSummary("outbound", d.id);
   return {
     ...d,
+    fee_total_fen: fee.total_fen,
+    fee_pending_count: fee.pending_count,
+    fee_detail: fee.detail,
     movements: outLegRows().filter((m) => m.outbound_id === d.id).sort((a, b) => (a.operated_at < b.operated_at ? -1 : 1)),
     records,
     photos: photosOfOutbound(records),

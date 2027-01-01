@@ -147,8 +147,9 @@ function FeeItemDialogBody({ iv, docKind, docId, editable, providers, onDone }: 
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["fees", "doc", docKind, docId] });
       qc.invalidateQueries({ queryKey: ["fees", "records"] });
-      // 进货/销售台账列表也带人工费用派生汇总；费用一改，退回列表要立刻看到新合计/待确认数
+      // 进货/销售台账列表与单据详情都带人工费用派生汇总；费用一改，列表和随即打印的票面要立刻跟上新合计/待确认数
       qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["order"] });
       qc.invalidateQueries({ queryKey: ["outbound"] });
       toast.success(`「${item.name}」已保存`);
       onDone();

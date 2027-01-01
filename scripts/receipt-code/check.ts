@@ -706,7 +706,7 @@ const acqExpect = [
   "容重(g/L)", "水分(%)", "杂质(%)", "霉变(%)", "不完善粒(%)",
   "现场扣量", "水扣量", "杂质扣量",
   "毛重", "皮重", "净重", "总扣量", "计价净重", "公斤价", "市斤价", "金额", "合计扣款",
-  "实付大写", "实付", "毛检日期", "皮检日期", "入库仓号", "地址及电话", "备注",
+  "实付大写", "实付", "人工费用", "人工费用明细", "毛检日期", "皮检日期", "入库仓号", "地址及电话", "备注",
 ];
 ok(
   "O6 热敏降级：格子上的字段一个不落、顺序照票面（霉变扣量等空白格不掺进来）",
@@ -774,6 +774,21 @@ ok(
     t80: presetsFor("weigh_order", "thermal80").map((p) => p.name),
   },
 );
+// 人工费用（0064 费用引擎）：票面要支持印合计与明细，默认各纸型都带，取值与台账同口径
+const weighFeeFields = ["fee_total", "fee_detail"];
+ok(
+  "O10 收购磅单默认票面支持人工费用（各纸型都带合计与明细，合计只算已确认项）",
+  (["A4", "A5", "dot241", "thermal80"] as const).every((p) => {
+    const text = JSON.stringify(defaultTemplate("weigh_order", p).sections);
+    return weighFeeFields.every((k) => text.includes(k));
+  }) &&
+    String(SCENARIOS.weigh_order.resolveField("fee_total", ctx)) === "320.00" &&
+    String(SCENARIOS.weigh_order.resolveField("fee_detail", ctx)) === "卸车费 320.00元（张三·粮站承担）",
+  {
+    fee_total: String(SCENARIOS.weigh_order.resolveField("fee_total", ctx)),
+    fee_detail: String(SCENARIOS.weigh_order.resolveField("fee_detail", ctx)),
+  },
+);
 
 /* ---------------- P. 出库磅单固定表格（出库单的票样还原） */
 // 与 O 段同一条道理，但这份的格子是「表头格 ｜ 值格」左右两格：几何一错，整张纸的格线就歪，
@@ -825,6 +840,7 @@ const shipExpect = [
   "收货方", "出库仓号",
   "毛重", "皮重", "净重", "公斤价", "市斤价", "司机名称",
   "总金额大写", "金额",
+  "人工费用", "人工费用明细",
   "毛检时间", "皮检时间",
   "备注",
 ];
@@ -834,6 +850,20 @@ ok(
   { got: shipKv, want: shipExpect },
 );
 ok("P7 出库磅单不带任何码块（带码的票都得过 F6 那道同号闸门）", !shipA4.sections.some((s) => s.kind === "qr"));
+// 人工费用（0064 费用引擎）：出库磅单默认票面同样支持合计与明细，取值与销售台账同口径
+ok(
+  "P8 出库磅单默认票面支持人工费用（各纸型都带合计与明细，明细带对象与承担方）",
+  (["A4", "A5", "dot241", "thermal80"] as const).every((p) => {
+    const text = JSON.stringify(defaultTemplate("outbound_voucher", p).sections);
+    return weighFeeFields.every((k) => text.includes(k));
+  }) &&
+    String(SCENARIOS.outbound_voucher.resolveField("fee_total", salesCtx)) === "150.00" &&
+    String(SCENARIOS.outbound_voucher.resolveField("fee_detail", salesCtx)) === "装车费 150.00元（李四·粮站承担）",
+  {
+    fee_total: String(SCENARIOS.outbound_voucher.resolveField("fee_total", salesCtx)),
+    fee_detail: String(SCENARIOS.outbound_voucher.resolveField("fee_detail", salesCtx)),
+  },
+);
 
 /* ---------------- Q. 出库合一：现场只印一张纸（2026-11-25 拍板） */
 
