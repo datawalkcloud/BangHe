@@ -28,8 +28,9 @@ name: Release
 #     私钥一换，已装出去的老客户端验签即拒装。没配私钥，构建这步直接红。
 #   - release job 把版本 + 签名 + 安装包镜像地址拼成 latest.json 随 Release 上传
 #     （scripts/release-notes/gen_updater_manifest.py）；客户端按 plugins.updater
-#     .endpoints 逐个尝试，首位是 Gitee 镜像仓的 raw latest.json，GitHub（gh-proxy
-#     镜像 + 直连）只作兜底。
+#     .endpoints 逐个尝试，**首位是 GitHub（gh-proxy 镜像 + 直连）**——发版即生效；
+#     Gitee 镜像清单（发行版别名 + raw）只作国内兜底（2027-01-01 起 Gitee 同步是手动，
+#     清单可能滞后，不能再放首位——滞后的有效清单会让更新器止步，判成"已最新"）。
 #   - Release 直接以 draft:false 发布到主仓（本仓已开源公开，内置 GITHUB_TOKEN 即可），
 #     latest.json 与安装包匿名可达，应用内「检查更新」即时生效，无需人工再点发布。
 #   - 分发面（2026-10-16 起）：产物直接挂主仓 datawalkcloud/BangHe 的 GitHub Release。
