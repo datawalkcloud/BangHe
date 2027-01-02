@@ -71,6 +71,7 @@ import { RegistrationDialog } from "@/components/workstation/RegistrationDialog"
 // import { ScanTestBar } from "@/components/workstation/ScanTestBar";
 import { OutboundDraftsPanel } from "@/components/workstation/OutboundDraftsPanel";
 import { OutboundFormPanel } from "@/components/outbound/OutboundFormPanel";
+import { EMPTY_OUTBOUND_DRAFT, type OutboundDraft } from "@/lib/outbound-form";
 import { CloseOutboundDialog } from "@/components/outbound/CloseOutboundDialog";
 import { OutboundWeighPanel } from "@/components/outbound/OutboundWeighPanel";
 import { useWorkstationMode } from "@/hooks/useWorkstationMode";
@@ -169,6 +170,8 @@ export function WorkstationPage() {
     enabled: outboundMode && outboundNo != null,
   });
   const outboundDoc = outboundQuery.data ?? null;
+  /** 出库草稿抬到页面级：销售单区和「计量」区改的是同一份待保存数据 */
+  const [outboundDraft, setOutboundDraft] = useState<OutboundDraft>(EMPTY_OUTBOUND_DRAFT);
   const draftsQuery = useQuery({
     queryKey: ["outbound", "workbench-drafts"],
     queryFn: () => api.listOutbound({ status: "draft", page_size: 200 }),
@@ -1064,6 +1067,8 @@ export function WorkstationPage() {
         completing={completeOutbound.isPending}
         printBlockedReason={printBlockedReason}
         printedCount={outboundPrinted}
+        draft={outboundDraft}
+        setDraft={setOutboundDraft}
         onCreated={(row) => {
           // 新建那张的号是这一刻才从服务端取出来的：取到了就把界面挪到这张单上，
           // 称重与队列随即跟着走，不必回队列里找刚开的号
@@ -1084,6 +1089,8 @@ export function WorkstationPage() {
     weigh: (
       <OutboundWeighPanel
         order={outboundDoc ?? null}
+        outboundDraft={outboundDraft}
+        onPatch={(p) => setOutboundDraft((v) => ({ ...v, ...p }))}
         scales={scales}
         onSelectScale={(code) => switchScale.mutate(code)}
         switchingScale={switchScale.isPending}

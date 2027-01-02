@@ -23,16 +23,25 @@
  * 读数流是全局那一条（`store/device.ts`，由 `AppShell` 挂载）：不需要在本页"先连磅"，
  * 磅房工作台上看到的读数，在这里同样看得到——台账里没启用的真磅时两边一起是"离线 + 同一句原因"。
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { PencilIcon } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { OUTBOUND_STATUS } from "@/lib/constants";
 import { grabCaptureFrames } from "@/lib/local-camera";
-import { dateTime, fromKg, toKg, weight, weightUnit } from "@/lib/format";
+import { dateTime, fromKg, money, toKg, weight, weightUnit } from "@/lib/format";
+import {
+  missingOutboundFields,
+  outboundDraftOf,
+  outboundGoodsFen,
+  outboundNumbers,
+  outboundSaveInput,
+  type OutboundDraft,
+} from "@/lib/outbound-form";
 import { useDeviceStore } from "@/store/device";
 import { actorId, useSession } from "@/store/session";
+import { Choose } from "@/components/business/Choose";
 import { WeightDisplay } from "@/components/business/WeightDisplay";
 import { InlineNumField } from "@/components/business/NumField";
 import { CapturePhotoThumb } from "@/components/business/CapturePhotoThumb";
@@ -40,6 +49,8 @@ import { ToneBadge, WeightSourceBadge } from "@/components/business/badges";
 import { ScaleSwitcher } from "@/components/business/ScaleSwitcher";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { cn } from "cn";
 import type { DeviceConfig, OutboundDetail } from "@/mock/types";
 
@@ -47,8 +58,265 @@ type WeighType = "gross" | "tare";
 
 const LABEL: Record<WeighType, string> = { gross: "毛重", tare: "皮重" };
 
+const PIECE_AUTO_SAVE_MS = 800;
+
+/** 工作台共享草稿版：数量只改 `OutboundDraft`，保存仍由「销售单」区统一自动落库。 */
+function OutboundPieceDraftPanel({
+  draft,
+  patch,
+  editable,
+  order,
+}: {
+  draft: OutboundDraft;
+  patch: (p: Partial<OutboundDraft>) => void;
+  editable: boolean;
+  order: OutboundDetail | null;
+}) {
+  const unit = "件/袋";
+  const nums = outboundNumbers(draft);
+  const goods = outboundGoodsFen(draft);
+  const missing = missingOutboundFields(draft);
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="border bg-muted/20 p-3 text-xs">
+        <p className="font-medium text-foreground">按件 / 按袋计量</p>
+        <p className="mt-1 text-muted-foreground">净重 = {unit}数 × 每{unit}重量，不走地磅；改完由销售单区自动保存。</p>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {unit}数（必填）
+          <Input aria-label={`${unit}数`} inputMode="numeric" className="tnum" disabled={!editable} value={draft.piece_count} onChange={(e) => patch({ piece_count: e.target.value })} placeholder="如 120" />
+        </Label>
+        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          每{unit}重量（kg，必填）
+          <Input aria-label={`每${unit}重量`} inputMode="decimal" className="tnum" disabled={!editable} value={draft.piece_weight_kg} onChange={(e) => patch({ piece_weight_kg: e.target.value, bag_type_id: "" })} placeholder="如 25" />
+        </Label>
+        {draft.kind === "sale" ? (
+          <>
+            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              计价方式
+              <Choose
+                aria-label="按件按袋计价方式"
+                disabled={!editable}
+                value={draft.piece_price_mode}
+                onChange={(v) => {
+                  const pm = v as "piece" | "weight";
+                  patch(pm === "weight" ? { piece_price_mode: pm, price_yuan_piece: "" } : { piece_price_mode: pm, price_yuan_kg: "" });
+                }}
+                options={[{ value: "piece", label: `按${unit}（元/${unit}）` }, { value: "weight", label: "按公斤" }]}
+              />
+            </Label>
+            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              {draft.piece_price_mode === "weight" ? "单价（元/公斤，必填）" : `单价（元/${unit}，必填）`}
+              <Input
+                aria-label={draft.piece_price_mode === "weight" ? "单价（元/公斤）" : `单价（元/${unit}）`}
+                inputMode="decimal"
+                className="tnum"
+                disabled={!editable}
+                value={draft.piece_price_mode === "weight" ? draft.price_yuan_kg : draft.price_yuan_piece}
+                onChange={(e) => patch(draft.piece_price_mode === "weight" ? { price_yuan_kg: e.target.value } : { price_yuan_piece: e.target.value })}
+                placeholder="如 30.00"
+              />
+            </Label>
+          </>
+        ) : null}
+      </div>
+      <div className="grid gap-2 border bg-muted/20 p-3 text-xs sm:grid-cols-3">
+        <div>
+          <span className="block text-muted-foreground">折算净重</span>
+          <span className="tnum font-semibold text-foreground">{nums.net01 == null ? "—" : weight(nums.net01)}</span>
+        </div>
+        {draft.kind === "sale" ? (
+          <div>
+            <span className="block text-muted-foreground">货款试算</span>
+            <span className="tnum font-semibold text-foreground">{money(goods)}</span>
+          </div>
+        ) : (
+          <div>
+            <span className="block text-muted-foreground">单据类型</span>
+            <span className="font-semibold text-foreground">登记出库</span>
+          </div>
+        )}
+        <div>
+          <span className="block text-muted-foreground">还差</span>
+          <span className={cn("font-semibold", missing.length || nums.bad ? "text-warning" : "text-primary")}>{missing.length ? missing.join("、") : nums.bad ?? "可保存"}</span>
+        </div>
+      </div>
+      {!order ? <p className="text-[11px] text-muted-foreground">还没取号：数量先填着，销售单区填齐必填项后会自动取号并保存。</p> : null}
+    </div>
+  );
+}
+
+/**
+ * 按件/按袋商品的「计量」面板：不显示地磅读数，也不要求选袋型。
+ * 这里直接维护数量 × 每件（每袋）重量，净重和货款照出库单同一套折算公式回显。
+ */
+function OutboundPieceMeasurePanel({ order, editable }: { order: OutboundDetail | null; editable: boolean }) {
+  const qc = useQueryClient();
+  const [draft, setDraft] = useState(() => outboundDraftOf(order));
+  const [savedFp, setSavedFp] = useState(() => JSON.stringify(outboundDraftOf(order)));
+  const [err, setErr] = useState<string | null>(null);
+  const submitted = useRef<string | null>(null);
+  const failedFp = useRef<string | null>(null);
+  const mutateRef = useRef<(v: { fp: string; input: ReturnType<typeof outboundSaveInput> }) => void>(() => undefined);
+
+  const patch = useCallback((p: Partial<typeof draft>) => setDraft((v) => ({ ...v, ...p })), []);
+  const fp = JSON.stringify(draft);
+  const dirty = fp !== savedFp;
+  const nums = outboundNumbers(draft);
+  const goods = outboundGoodsFen(draft);
+  const missing = missingOutboundFields(draft);
+  const savable = editable && order != null && missing.length === 0 && nums.bad == null;
+
+  useEffect(() => {
+    const next = outboundDraftOf(order);
+    setDraft(next);
+    setSavedFp(JSON.stringify(next));
+    submitted.current = null;
+    failedFp.current = null;
+    setErr(null);
+  }, [order?.order_no, order?.sale_mode, order?.piece_count, order?.piece_weight_01kg, order?.price_fen_per_piece, order?.price_fen_per_ton]);
+
+  const save = useMutation({
+    mutationFn: (arg: { fp: string; input: ReturnType<typeof outboundSaveInput> }) =>
+      api.saveOutbound(arg.input).then((row) => ({ row, fp: arg.fp })),
+    onSuccess: ({ fp: done }) => {
+      setSavedFp(done);
+      setErr(null);
+      submitted.current = null;
+      failedFp.current = null;
+      void qc.invalidateQueries({ queryKey: ["outbound"] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (e: Error, arg) => {
+      failedFp.current = arg.fp;
+      submitted.current = null;
+      setErr(e.message);
+    },
+  });
+  mutateRef.current = save.mutate;
+
+  useEffect(() => {
+    if (!savable || !dirty || failedFp.current === fp) return;
+    const t = setTimeout(() => {
+      if (submitted.current === fp) return;
+      submitted.current = fp;
+      mutateRef.current({ fp, input: outboundSaveInput(draft, order?.order_no ?? null, actorId(), {}) });
+    }, PIECE_AUTO_SAVE_MS);
+    return () => clearTimeout(t);
+  }, [savable, dirty, fp, draft, order?.order_no]);
+
+  const unit = "件/袋";
+  const statusText = err
+    ? `没存上：${err}`
+    : save.isPending || submitted.current === fp
+      ? "保存中…"
+      : dirty
+        ? savable ? "待保存…" : `还差：${missing.join("、") || nums.bad}`
+        : "已保存";
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="border bg-muted/20 p-3 text-xs">
+        <p className="font-medium text-foreground">按件 / 按袋计量</p>
+        <p className="mt-1 text-muted-foreground">
+          净重 = {unit}数 × 每{unit}重量，不走地磅；库存按折算净重扣账。
+        </p>
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          {unit}数（必填）
+          <Input
+            aria-label={`${unit}数`}
+            inputMode="numeric"
+            className="tnum"
+            disabled={!editable}
+            value={draft.piece_count}
+            onChange={(e) => patch({ piece_count: e.target.value })}
+            placeholder="如 120"
+          />
+        </Label>
+        <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+          每{unit}重量（kg，必填）
+          <Input
+            aria-label={`每${unit}重量`}
+            inputMode="decimal"
+            className="tnum"
+            disabled={!editable}
+            value={draft.piece_weight_kg}
+            onChange={(e) => patch({ piece_weight_kg: e.target.value, bag_type_id: "" })}
+            placeholder="如 10"
+          />
+        </Label>
+        {draft.kind === "sale" ? (
+          <>
+            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              计价方式
+              <Choose
+                aria-label="按件按袋计价方式"
+                disabled={!editable}
+                value={draft.piece_price_mode}
+                onChange={(v) => {
+                  const pm = v as "piece" | "weight";
+                  patch(pm === "weight" ? { piece_price_mode: pm, price_yuan_piece: "" } : { piece_price_mode: pm, price_yuan_kg: "" });
+                }}
+                options={[{ value: "piece", label: `按${unit}（元/${unit}）` }, { value: "weight", label: "按公斤" }]}
+              />
+            </Label>
+            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              {draft.piece_price_mode === "weight" ? "单价（元/公斤，必填）" : `单价（元/${unit}，必填）`}
+              <Input
+                aria-label={draft.piece_price_mode === "weight" ? "单价（元/公斤）" : `单价（元/${unit}）`}
+                inputMode="decimal"
+                className="tnum"
+                disabled={!editable}
+                value={draft.piece_price_mode === "weight" ? draft.price_yuan_kg : draft.price_yuan_piece}
+                onChange={(e) => patch(draft.piece_price_mode === "weight" ? { price_yuan_kg: e.target.value } : { price_yuan_piece: e.target.value })}
+                placeholder="如 30.00"
+              />
+            </Label>
+          </>
+        ) : null}
+      </div>
+
+      <div className="grid gap-2 border bg-muted/20 p-3 text-xs sm:grid-cols-3">
+        <div>
+          <span className="block text-muted-foreground">折算净重</span>
+          <span className="tnum font-semibold text-foreground">{nums.net01 == null ? "—" : weight(nums.net01)}</span>
+        </div>
+        {draft.kind === "sale" ? (
+          <div>
+            <span className="block text-muted-foreground">货款试算</span>
+            <span className="tnum font-semibold text-foreground">{money(goods)}</span>
+          </div>
+        ) : (
+          <div>
+            <span className="block text-muted-foreground">单据类型</span>
+            <span className="font-semibold text-foreground">登记出库</span>
+          </div>
+        )}
+        <div>
+          <span className="block text-muted-foreground">保存状态</span>
+          <span className={cn("font-semibold", err ? "text-destructive" : save.isPending ? "text-primary" : "text-foreground")}>{statusText}</span>
+        </div>
+      </div>
+
+      {!order ? (
+        <p className="text-xs text-muted-foreground">还没选单据：左边点一张草稿，或先新建一张销售单。</p>
+      ) : !editable ? (
+        <p className="text-xs text-muted-foreground">
+          {order.status === "draft" ? "当前岗位不能修改数量，需要值仓 / 站长 / 磅员 / 登记员。" : "本单已过账，数量与重量不能再改；要更正只能红冲后另开一张。"}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function OutboundWeighPanel({
   order,
+  outboundDraft,
+  onPatch,
   scales = [],
   onSelectScale,
   switchingScale = false,
@@ -57,6 +325,9 @@ export function OutboundWeighPanel({
 }: {
   /** 当前选中的出库单；工作台在**没点中草稿**时也铺这一格，那时传 null：读数与切磅照看，捕获灰着 */
   order: OutboundDetail | null;
+  /** 工作台共享的出库草稿；有它时「计量」区直接改这份待保存数据 */
+  outboundDraft?: OutboundDraft | null;
+  onPatch?: (p: Partial<OutboundDraft>) => void;
   /**
    * 台账里启用的真磅（`kind='scale' && is_enabled=1 && is_mock=0`）。
    * 两台以上时头部给「切换当前磅」下拉，与工作台③称重区同一套：切的是台账里的当前磅，
@@ -240,39 +511,32 @@ export function OutboundWeighPanel({
 
   const records = order?.records ?? [];
   const weighed = order?.gross_weight_01kg != null || order?.tare_weight_01kg != null;
+  const pieceMode = outboundDraft?.sale_mode === "piece" || order?.sale_mode === "piece";
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">地磅称重</CardTitle>
+        <CardTitle className="text-sm">计量</CardTitle>
         <CardAction className="flex items-center gap-2 text-xs text-muted-foreground">
-          {/* 一站两磅：与③称重区同一处切，切的是台账"当前磅"，落库归属跟着一起挪 */}
-          <ScaleSwitcher scales={scales} liveCode={scale.code} onSelect={onSelectScale} switching={switchingScale} />
-          {/* 读数归属说清是哪台磅：一站两磅时"这条读数是哪个坑称的"是要问得出来的 */}
-          {scale.code ? `${scale.code}${scale.port ? ` · ${scale.port}` : ""}` : "未取到设备读数"}
+          {pieceMode ? (
+            <span>按件 / 按袋</span>
+          ) : (
+            <>
+              {/* 一站两磅：与③称重区同一处切，切的是台账"当前磅"，落库归属跟着一起挪 */}
+              <ScaleSwitcher scales={scales} liveCode={scale.code} onSelect={onSelectScale} switching={switchingScale} />
+              {/* 读数归属说清是哪台磅：一站两磅时"这条读数是哪个坑称的"是要问得出来的 */}
+              {scale.code ? `${scale.code}${scale.port ? ` · ${scale.port}` : ""}` : "未取到设备读数"}
+            </>
+          )}
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {order?.sale_mode === "piece" ? (
-          /*
-            按件单不走地磅（0066，与 `outbound.rs::capture` 那句拒绝同一道闸的两面）：
-            净重由 件数 × 每件折算重量 折算并已在制单时落库，称重只会把折算值洗成毛 − 皮。
-            这一块整段换成说明，读数与切磅留给别的单用。
-          */
-          <div className="border bg-muted/20 p-3 text-xs">
-            <p className="font-medium text-foreground">
-              {order.bag_type_name ? `按袋出库（${order.bag_type_name}），不走地磅` : "按件出库，不走地磅"}
-            </p>
-            <p className="mt-1 text-muted-foreground">
-              {order.bag_type_name
-                ? "本单按袋计量：净重由 袋数 × 单袋固定重量 折算"
-                : "本单按件计量：净重由 件数 × 每件折算重量 折算"}
-              {order.piece_count != null && order.piece_weight_01kg != null && order.net_weight_01kg != null
-                ? `（${order.piece_count} ${order.bag_type_name ? "袋" : "件"} × 每${order.bag_type_name ? "袋" : "件"} ${weight(order.piece_weight_01kg)} = ${weight(order.net_weight_01kg)}）`
-                : ""}
-              ，库存照折算重量扣账。要改数请回表单改{order.bag_type_name ? "袋数或袋型" : "件数或每件重量"}，服务端会按{order.bag_type_name ? "袋" : "件"}整体复算。
-            </p>
-          </div>
+        {pieceMode ? (
+          outboundDraft && onPatch ? (
+            <OutboundPieceDraftPanel draft={outboundDraft} patch={onPatch} editable={editable} order={order} />
+          ) : (
+            <OutboundPieceMeasurePanel order={order} editable={editable} />
+          )
         ) : (
         <div
           className={cn(
@@ -395,33 +659,35 @@ export function OutboundWeighPanel({
         </div>
         )}
 
-        {!editable ? (
-          <p className="text-xs text-muted-foreground">
-            {!order
-              ? "还没选单据：左边点一张草稿，或按上方「新建销售单」现开一张。取到号之后这里才落重量，实时读数与切磅现在就能看。"
-              : order.status === "draft"
-                ? "当前岗位不能称重，需要值仓 / 站长 / 磅员 / 登记员。"
-                : `本单${OUTBOUND_STATUS[order.status].label}，重量已进库存账，不能再称重；要更正只能红冲后另开一张。`}
-          </p>
-        ) : null}
+        {!pieceMode && (
+          <>
+            {!editable ? (
+              <p className="text-xs text-muted-foreground">
+                {!order
+                  ? "还没选单据：左边点一张草稿，或按上方「新建销售单」现开一张。取到号之后这里才落重量，实时读数与切磅现在就能看。"
+                  : order.status === "draft"
+                    ? "当前岗位不能称重，需要值仓 / 站长 / 磅员 / 登记员。"
+                    : `本单${OUTBOUND_STATUS[order.status].label}，重量已进库存账，不能再称重；要更正只能红冲后另开一张。`}
+              </p>
+            ) : null}
 
-        {editable && scaleDown && (
-          <p className="text-xs text-destructive">
-            仪表离线{scale.error ? `：${scale.error}` : ""}。照仪表小票上的数敲进「毛重 / 皮重」两格，按回车即可。
-          </p>
-        )}
-        {/*
-          手录的后果**只在框里真有数的时候说**：没捕过的那一格本来就是框，空着的时候说这句是噪音。
-          出库侧与磅单不同——`outbound.rs` 判 `weight_source` **看证据不粘滞**（当前采用的那一捕
-          是不是手录），所以这里可以写明"仪表恢复后重捕一次即改回地磅"；那句话在③称重区是假的。
-        */}
-        {editable && (draft.gross.trim() !== "" || draft.tare.trim() !== "") && (
-          <p className="text-[11px] text-warning">
-            框里这个数按「手录」记在本单的「重量来源」上；仪表恢复后重新捕获一次即改回「地磅」，旧记录保留。
-          </p>
-        )}
+            {editable && scaleDown && (
+              <p className="text-xs text-destructive">
+                仪表离线{scale.error ? `：${scale.error}` : ""}。照仪表小票上的数敲进「毛重 / 皮重」两格，按回车即可。
+              </p>
+            )}
+            {/*
+              手录的后果**只在框里真有数的时候说**：没捕过的那一格本来就是框，空着的时候说这句是噪音。
+              出库侧与磅单不同——`outbound.rs` 判 `weight_source` **看证据不粘滞**（当前采用的那一捕
+              是不是手录），所以这里可以写明"仪表恢复后重捕一次即改回地磅"；那句话在③称重区是假的。
+            */}
+            {editable && (draft.gross.trim() !== "" || draft.tare.trim() !== "") && (
+              <p className="text-[11px] text-warning">
+                框里这个数按「手录」记在本单的「重量来源」上；仪表恢复后重新捕获一次即改回「地磅」，旧记录保留。
+              </p>
+            )}
 
-        {records.length > 0 ? (
+            {records.length > 0 ? (
           <div className="flex flex-col gap-1">
             <p className="text-[11px] font-medium text-muted-foreground">
               称重轨迹 {records.length} 次
@@ -448,6 +714,8 @@ export function OutboundWeighPanel({
               : "还没上过磅，当前净重是手填的。上过磅后改重量只走这一块，表单里的净重格会锁定。"}
           </p>
         ) : null}
+          </>
+        )}
 
         {(() => {
           const photos = order?.photos ?? [];

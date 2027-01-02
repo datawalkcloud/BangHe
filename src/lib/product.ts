@@ -26,10 +26,20 @@ export function saleProducts(varieties: GrainVariety[], keepId?: number | string
  */
 export function saleProfilePatch(
   v: GrainVariety | null | undefined,
-): { sale_mode?: "weight" | "piece"; piece_weight_kg?: string } {
-  if (!v || v.sale_enabled === 0 || v.sale_mode !== "piece") return {};
-  return {
-    sale_mode: "piece",
-    ...(v.default_piece_weight_01kg != null ? { piece_weight_kg: String(v.default_piece_weight_01kg / 10) } : {}),
-  };
+): {
+  sale_mode?: "weight" | "piece";
+  piece_weight_kg?: string;
+  piece_count?: string;
+  price_yuan_piece?: string;
+  piece_price_mode?: "piece" | "weight";
+} {
+  if (!v || v.sale_enabled === 0) return {};
+  if (v.sale_mode === "piece") {
+    return {
+      sale_mode: "piece",
+      ...(v.default_piece_weight_01kg != null ? { piece_weight_kg: String(v.default_piece_weight_01kg / 10) } : {}),
+    };
+  }
+  // 从按件商品切回按重量商品：清掉数量档残值，计量区随即回到地磅称重界面。
+  return { sale_mode: "weight", piece_count: "", piece_weight_kg: "", price_yuan_piece: "", piece_price_mode: "piece" };
 }

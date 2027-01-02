@@ -97,7 +97,7 @@ export const PANELS: readonly PanelSpec[] = [
   { id: "open", title: "在途作业", hint: "手上压着的单，点一张接着干", box: { x: 0, y: 0, w: 2, h: 24 }, min: { w: 2, h: 4 }, defaultHidden: true },
   { id: "identity", title: "身份与制单", hint: "读卡、选农户、取号制单", box: { x: 2, y: 0, w: 3, h: 16 }, min: { w: 2, h: 8 }, defaultHidden: true },
   { id: "tare", title: "皮重参考", hint: "历史皮重与容差告警", box: { x: 2, y: 16, w: 3, h: 8 }, min: { w: 2, h: 4 } },
-  { id: "weigh", title: "称重区", hint: "读数与捕获", box: { x: 5, y: 0, w: 4, h: 13 }, min: { w: 3, h: 8 } },
+  { id: "weigh", title: "计量", hint: "按商品自动显示称重或数量录入", box: { x: 5, y: 0, w: 4, h: 13 }, min: { w: 3, h: 8 } },
   { id: "qc", title: "化验区", hint: "指标录入与等级判定", box: { x: 5, y: 13, w: 4, h: 11 }, min: { w: 3, h: 5 } },
   { id: "camera", title: "车上磅画面", hint: "实时预览与上磅抓拍", box: { x: 9, y: 0, w: 3, h: 10 }, min: { w: 3, h: 4 } },
   // 「凭票与打印」不再是格子面板：出票/补打入口收进第三刷结算弹窗（TicketPrintSection）。
@@ -115,7 +115,7 @@ const SPEC_BY_ID = new Map<string, PanelSpec>(PANELS.map((p) => [p.id, p]));
 export const OUT_PANELS: readonly PanelSpec<OutboundPanelId>[] = [
   { id: "queue", title: "单据草稿", hint: "现场手里那张纸，点一张接着称", box: { x: 0, y: 0, w: 2, h: 24 }, min: { w: 2, h: 4 } },
   { id: "form", title: "销售单", hint: "制单与改单都在这里，改完自动存", box: { x: 2, y: 0, w: 3, h: 24 }, min: { w: 2, h: 9 } },
-  { id: "weigh", title: "地磅称重", hint: "毛重皮重与过磅抓拍", box: { x: 5, y: 0, w: 4, h: 24 }, min: { w: 3, h: 8 } },
+  { id: "weigh", title: "计量", hint: "按商品自动显示地磅称重或数量录入", box: { x: 5, y: 0, w: 4, h: 24 }, min: { w: 3, h: 8 } },
   { id: "camera", title: "过磅画面", hint: "实时预览，压没压边靠眼睛", box: { x: 9, y: 0, w: 3, h: 24 }, min: { w: 3, h: 4 } },
 ];
 

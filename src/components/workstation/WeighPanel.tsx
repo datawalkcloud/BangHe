@@ -491,7 +491,7 @@ export function WeighPanel({
   return (
     <Card size="sm" className="min-w-0 py-0 gap-0">
       <CardHeader className="card-header-compact grid-cols-[1fr_auto] items-center px-2.5">
-        <CardTitle className="text-xs font-semibold">称重区</CardTitle>
+        <CardTitle className="text-xs font-semibold">计量</CardTitle>
         <CardAction className="flex items-center gap-1.5 self-center text-xs text-muted-foreground">
           {/* 现场配了两台以上地磅：这一车开上哪台秤就在这儿切哪台（判据见 `business/ScaleSwitcher`） */}
           <ScaleSwitcher scales={scales} liveCode={scale.code} onSelect={onSelectScale} switching={switchingScale} />

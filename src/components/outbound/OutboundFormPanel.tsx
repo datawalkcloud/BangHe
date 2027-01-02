@@ -16,14 +16,13 @@
  *  4. **保存结果要看得见**：状态条显示服务端原话（`validate_save` 回的都是人话），
  *     不静默重试也不假装存上；那格再改一下即自动重发。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangleIcon, CheckIcon, PrinterIcon, XIcon } from "lucide-react";
 import { api } from "@/lib/api";
 import { OUTBOUND_KIND, OUTBOUND_SALE_MODE, OUTBOUND_STATUS, PARTY_TYPE, type OutboundKind, type OutboundSaleMode } from "@/lib/constants";
 import { money, orDash, price, time, ton, weight } from "@/lib/format";
 import {
-  EMPTY_OUTBOUND_DRAFT,
   missingOutboundFields,
   outboundDraftOf,
   outboundGoodsFen,
@@ -59,6 +58,8 @@ export function OutboundFormPanel({
   completing,
   printBlockedReason,
   printedCount,
+  draft: d,
+  setDraft: setD,
   onCreated,
   onCancelNew,
   onComplete,
@@ -74,6 +75,9 @@ export function OutboundFormPanel({
   /** null＝可以打；否则就是按钮上悬停要说的那句"为什么灰"（05 §5） */
   printBlockedReason: string | null;
   printedCount: number;
+  /** 工作台把草稿抬到页面级，让「计量」区与销售单区共用同一份待保存数据 */
+  draft: OutboundDraft;
+  setDraft: Dispatch<SetStateAction<OutboundDraft>>;
   /** 新建那张第一次落库、拿到号之后交回页面选中它：队列与称重随即跟到这张单 */
   onCreated: (row: OutboundOrder) => void;
   onCancelNew: () => void;
@@ -94,7 +98,6 @@ export function OutboundFormPanel({
   const parties = useMemo(() => (partiesQ.data ?? []).filter((p) => p.status === "active"), [partiesQ.data]);
   const activeWh = useMemo(() => warehouses.filter((w) => w.is_active === 1), [warehouses]);
 
-  const [d, setD] = useState<OutboundDraft>(EMPTY_OUTBOUND_DRAFT);
   // 出库等级下拉按所选商品的等级字典取数（§9.29）
   const { options: gradeOptions } = useGradesForVariety(Number(d.variety_id) || null);
   /** 这份本地草稿对应库里哪张单（null＝还没落库的新单）：换单、新建、清空都从它判 */
@@ -472,76 +475,11 @@ export function OutboundFormPanel({
               )}
             </Row>
             {pieceMode ? (
-              <>
-                <Row label={`${unit}数`}>
-                  <Input
-                    aria-label={`${unit}数`}
-                    inputMode="numeric"
-                    className="tnum h-7 min-w-0 text-xs"
-                    disabled={locked}
-                    value={d.piece_count}
-                    onChange={(e) => patch({ piece_count: e.target.value })}
-                    placeholder="如 120"
-                  />
-                </Row>
-                <Row label={`每${unit} kg`}>
-                  <Input
-                    aria-label={`每${unit}重量（kg）`}
-                    inputMode="decimal"
-                    className="tnum h-7 min-w-0 text-xs"
-                    disabled={locked}
-                    value={d.piece_weight_kg}
-                    onChange={(e) => patch({ piece_weight_kg: e.target.value, bag_type_id: "" })}
-                    placeholder="照包装标注或抽样称量，如 10"
-                  />
-                </Row>
-                {d.kind === "sale" ? (
-                  <>
-                    <Row label="计价">
-                      <Choose
-                        aria-label="按件按袋计价方式"
-                        size="sm"
-                        disabled={locked}
-                        className="w-auto min-w-0 flex-1"
-                        value={d.piece_price_mode}
-                        onChange={(v) => {
-                          const pm = v as "piece" | "weight";
-                          patch(pm === "weight" ? { piece_price_mode: pm, price_yuan_piece: "" } : { piece_price_mode: pm, price_yuan_kg: "" });
-                        }}
-                        options={[
-                          { value: "piece", label: `按${unit}（元/${unit}）` },
-                          { value: "weight", label: "按公斤" },
-                        ]}
-                      />
-                    </Row>
-                    {d.piece_price_mode === "weight" ? (
-                      <Row label="单价 元/kg">
-                        <Input
-                          aria-label="单价（元/公斤）"
-                          inputMode="decimal"
-                          className="tnum h-7 min-w-0 text-xs"
-                          disabled={locked}
-                          value={d.price_yuan_kg}
-                          onChange={(e) => patch({ price_yuan_kg: e.target.value })}
-                          placeholder="如 2.60"
-                        />
-                      </Row>
-                    ) : (
-                      <Row label={`单价 元/${unit}`}>
-                        <Input
-                          aria-label={`单价（元/${unit}）`}
-                          inputMode="decimal"
-                          className="tnum h-7 min-w-0 text-xs"
-                          disabled={locked}
-                          value={d.price_yuan_piece}
-                          onChange={(e) => patch({ price_yuan_piece: e.target.value })}
-                          placeholder="如 30.00"
-                        />
-                      </Row>
-                    )}
-                  </>
-                ) : null}
-              </>
+              <Row label="数量计量">
+                <span className="text-xs text-muted-foreground" title="商品选择按件/按袋后，数量、每件重量和单价都在右侧「计量」区直接维护">
+                  请在「计量」区填写件/袋数、每件重量和单价
+                </span>
+              </Row>
             ) : (
               <Row label="单价 元/kg">
                 <Input
