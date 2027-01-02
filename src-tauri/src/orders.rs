@@ -688,7 +688,14 @@ pub(crate) const ORDER_SELECT: &str = "SELECT o.id, o.order_no, o.business_date,
             ELSE (SELECT s.payee_name FROM settlement_order so JOIN settlement s ON s.id = so.settlement_id
                   WHERE so.order_id = o.id AND (s.agency_method_code IS NOT NULL OR s.payee_choice = 'org') AND s.status = 'normal') END,
          o.fee_deduction_fen,
-          COALESCE((SELECT SUM(fr.amount_fen) FROM fee_record fr
+          COALESCE((SELECT SUM(CASE
+                     WHEN fr.amount_fen > 0 THEN fr.amount_fen
+                     WHEN fr.rate_fen IS NULL
+                       OR COALESCE(CASE fr.weight_basis WHEN 'settlement' THEN o.settlement_weight_01kg
+                                                        WHEN 'net' THEN o.net_weight_01kg ELSE 10000 END, 0) <= 0 THEN 0
+                     ELSE (CASE fr.weight_basis WHEN 'settlement' THEN o.settlement_weight_01kg
+                                                WHEN 'net' THEN o.net_weight_01kg ELSE 10000 END * fr.rate_fen + 5000) / 10000
+                   END) FROM fee_record fr
                      WHERE fr.doc_kind = 'inbound' AND fr.doc_id = o.id AND fr.status = 'recorded'), 0),
           COALESCE((SELECT group_concat(x.s, '；') FROM (
               SELECT fr.fee_item_name ||
@@ -696,6 +703,14 @@ pub(crate) const ORDER_SELECT: &str = "SELECT o.id, o.order_no, o.business_date,
                           THEN ' ' || printf('%.2f', fr.amount_fen / 100.0) || '元（' ||
                                COALESCE(NULLIF(fr.provider_name, ''), '未指定对象') || '·' ||
                                CASE WHEN fr.payer = 'counterparty' THEN '对方承担' ELSE '粮站承担' END || '）'
+                          WHEN fr.rate_fen IS NOT NULL
+                           AND COALESCE(CASE fr.weight_basis WHEN 'settlement' THEN o.settlement_weight_01kg
+                                                             WHEN 'net' THEN o.net_weight_01kg ELSE 10000 END, 0) > 0
+                          THEN ' ' || printf('%.2f',
+                                 ((CASE fr.weight_basis WHEN 'settlement' THEN o.settlement_weight_01kg
+                                                        WHEN 'net' THEN o.net_weight_01kg ELSE 10000 END * fr.rate_fen + 5000) / 10000) / 100.0) || '元（' ||
+                               COALESCE(NULLIF(fr.provider_name, ''), '未指定对象') || '·' ||
+                               CASE WHEN fr.payer = 'counterparty' THEN '对方承担' ELSE '粮站承担' END || '·预估）'
                           ELSE '（' || COALESCE(NULLIF(fr.provider_name, ''), '未选对象') || '·待结算）' END AS s
                 FROM fee_record fr
                WHERE fr.doc_kind = 'inbound' AND fr.doc_id = o.id

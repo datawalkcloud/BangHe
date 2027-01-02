@@ -193,7 +193,14 @@ const OUT_SELECT: &str = "SELECT o.id, o.order_no, o.business_date, o.kind, o.st
         o.gross_weight_01kg, o.tare_weight_01kg, o.driver_name,
          o.sale_mode, o.piece_count, o.price_fen_per_piece, o.piece_weight_01kg,
          o.bag_type_id, o.bag_type_name,
-          COALESCE((SELECT SUM(fr.amount_fen) FROM fee_record fr
+          -- 未结算行按净重×单价给预估（出库一律按净重计费；按次计费单价即金额），与 fees::doc_lines 同口径
+          COALESCE((SELECT SUM(CASE
+                     WHEN fr.amount_fen > 0 THEN fr.amount_fen
+                     WHEN fr.rate_fen IS NULL THEN 0
+                     WHEN fr.weight_basis IS NULL THEN fr.rate_fen
+                     WHEN COALESCE(o.net_weight_01kg, 0) <= 0 THEN 0
+                     ELSE (o.net_weight_01kg * fr.rate_fen + 5000) / 10000
+                   END) FROM fee_record fr
                      WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id AND fr.status = 'recorded'), 0),
           COALESCE((SELECT group_concat(x.s, '；') FROM (
               SELECT fr.fee_item_name ||
@@ -201,6 +208,13 @@ const OUT_SELECT: &str = "SELECT o.id, o.order_no, o.business_date, o.kind, o.st
                           THEN ' ' || printf('%.2f', fr.amount_fen / 100.0) || '元（' ||
                                COALESCE(NULLIF(fr.provider_name, ''), '未指定对象') || '·' ||
                                CASE WHEN fr.payer = 'counterparty' THEN '对方承担' ELSE '粮站承担' END || '）'
+                          WHEN fr.rate_fen IS NOT NULL
+                           AND (fr.weight_basis IS NULL OR COALESCE(o.net_weight_01kg, 0) > 0)
+                          THEN ' ' || printf('%.2f',
+                                 (CASE WHEN fr.weight_basis IS NULL THEN fr.rate_fen
+                                       ELSE (o.net_weight_01kg * fr.rate_fen + 5000) / 10000 END) / 100.0) || '元（' ||
+                               COALESCE(NULLIF(fr.provider_name, ''), '未指定对象') || '·' ||
+                               CASE WHEN fr.payer = 'counterparty' THEN '对方承担' ELSE '粮站承担' END || '·预估）'
                           ELSE '（' || COALESCE(NULLIF(fr.provider_name, ''), '未选对象') || '·待结算）' END AS s
                 FROM fee_record fr
                WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id

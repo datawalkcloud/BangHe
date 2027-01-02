@@ -3467,6 +3467,12 @@ fn fee_record_is_live_at_creation_and_finalized_by_settlement() {
     // 毛 20000.0kg − 皮 10000.0kg ＝ 净 10000.0kg ＝ 10 吨 → 30 元/吨 = 3000 分×10 = 30000 分
     capture_gross(&conn, &no, 200000);
     capture_tare(&conn, &no, 100000, None);
+    // 结算前票面就要有数：费用行按净重×单价给预估（与粮款「金额（预估）」同口径），不再印状态词
+    let pre = load_order_full(&conn, &no).unwrap().unwrap();
+    assert_eq!(pre.fee_total_fen, 30000, "未结算台账合计应取预估额");
+    assert!(pre.fee_detail.contains("300.00元（张三·粮站承担·预估）"), "实际：{}", pre.fee_detail);
+    let pre_line = pre.fee_lines.iter().find(|l| l.fee_item_id == item).expect("卸货费那一行");
+    assert_eq!(pre_line.amount_fen, 30000, "票面按项目取金额：未结算给预估");
     settle_now(&conn, &no, 240000, false);
     let (st1, w1, rate1, amt1): (String, i64, i64, i64) = conn.query_row(
         "SELECT status, weight_01kg, rate_fen, amount_fen FROM fee_record WHERE doc_kind='inbound' AND doc_no=?1",

@@ -1875,10 +1875,32 @@ pub struct FeeLine {
 }
 
 /// 读某张单据的费用记录摘要（按记录 id 顺序）。`doc_kind` 取 `inbound` / `outbound`。
+///
+/// 票面与台账吃的是**金额**，不是流程状态词：未结算单据上金额还没落定的行，
+/// 按记录已锁定的单价 × 单据当前重量给出预估（与粮款「金额（预估）」同一口径）；
+/// 单价或计费重量取不到才留 0（前端按「待结算」展示）。结算落定后一律是实额。
 pub(crate) fn doc_lines(conn: &Connection, doc_kind: &str, doc_id: i64) -> Result<Vec<FeeLine>, String> {
+    // 单据开放状态与现重：只有还开着的单才打预估；已结算/作废行一律用落库实额
+    let (open, net, settle): (bool, Option<i64>, Option<i64>) = match doc_kind {
+        "inbound" => conn
+            .query_row(
+                "SELECT status NOT IN ('voided','rejected','settled','paid','archived','reversed'), net_weight_01kg, settlement_weight_01kg
+                   FROM weigh_order WHERE id=?1",
+                params![doc_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional().map_err(db_err)?.unwrap_or((false, None, None)),
+        "outbound" => conn
+            .query_row(
+                "SELECT status = 'draft', net_weight_01kg, NULL FROM outbound_order WHERE id=?1",
+                params![doc_id], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?)),
+            )
+            .optional().map_err(db_err)?.unwrap_or((false, None, None)),
+        _ => return Err("单据类型只能为入库或出库".into()),
+    };
     let mut st = conn
         .prepare(
-            "SELECT fee_item_id, fee_item_name, status, is_exempt, provider_id, provider_name, payer, amount_fen
+            "SELECT fee_item_id, fee_item_name, status, is_exempt, provider_id, provider_name, payer, amount_fen,
+                    weight_basis, rate_fen
                FROM fee_record
               WHERE doc_kind = ?1 AND doc_id = ?2 AND status <> 'voided'
               ORDER BY id",
@@ -1886,6 +1908,19 @@ pub(crate) fn doc_lines(conn: &Connection, doc_kind: &str, doc_id: i64) -> Resul
         .map_err(db_err)?;
     let rows = st
         .query_map(params![doc_kind, doc_id], |r| {
+            let amount: i64 = r.get(7)?;
+            let basis: Option<String> = r.get(8)?;
+            let rate: Option<i64> = r.get(9)?;
+            // 计重依据为空的按次计费：预估金额＝单价本身（与 calc_estimate 的 trip 口径一致）
+            let w = match basis.as_deref() {
+                None => Some(10_000),
+                Some("settlement") => if doc_kind == "outbound" { net } else { settle },
+                _ => net,
+            };
+            let est = match (rate, w.filter(|x| *x > 0)) {
+                (Some(rate), Some(w)) => (w * rate + 5000) / 10000,
+                _ => 0,
+            };
             Ok(FeeLine {
                 fee_item_id: r.get(0)?,
                 fee_item_name: r.get(1)?,
@@ -1894,7 +1929,7 @@ pub(crate) fn doc_lines(conn: &Connection, doc_kind: &str, doc_id: i64) -> Resul
                 provider_id: r.get(4)?,
                 provider_name: r.get(5)?,
                 payer: r.get(6)?,
-                amount_fen: r.get(7)?,
+                amount_fen: if amount > 0 || !open { amount } else { est },
             })
         })
         .map_err(db_err)?;
