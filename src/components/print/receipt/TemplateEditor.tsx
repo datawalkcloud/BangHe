@@ -38,8 +38,8 @@ import { fingerprint, matchPreset } from "./preset-match";
 import { MAX_CONTENT_CHARS, MAX_TEMPLATE_JSON_BYTES, parseTemplateJson, serializeTemplateJson, staleCustomFieldBindings, unavailableTemplateBindings } from "./template-json";
 import { receiptLines } from "./escpos";
 import { printJob } from "../printPage";
-import { SCENARIOS, customFieldsInScope, withCustomFields } from "./scenarios";
-import { useCustomFields } from "@/hooks/useLookups";
+import { SCENARIOS, customFieldsInScope, feeItemsInScope, withCustomFields, withFeeItems } from "./scenarios";
+import { useCustomFields, useFeeItems } from "@/hooks/useLookups";
 import { PaperFrame, ReceiptDocument } from "./render";
 import { measureQr } from "./QrGraphic";
 import { measureCode128 } from "./code128";
@@ -111,13 +111,16 @@ function useCatalogSpec(scenario: ReceiptScenario): ScenarioSpec {
   const { data: partyData } = useCustomFields("party");
   // 磅单场景还要并入「磅单自身」的字段字典（本轮接通 weigh_order），让编辑器的「档案字段」目录两种对象都可选
   const { data: orderData } = useCustomFields("weigh_order");
+  // 站点自建的「人工费用」项目（0064）：收费项目由站长增删，模板里每个项目都该能单选金额与对应工人
+  const { data: feeItems } = useFeeItems();
   return useMemo(
     () => {
-      if (!customFieldsInScope(scenario)) return SCENARIOS[scenario];
-      const dict = [...(partyData ?? []), ...(orderData ?? [])];
-      return withCustomFields(SCENARIOS[scenario], dict);
+      const base = customFieldsInScope(scenario)
+        ? withCustomFields(SCENARIOS[scenario], [...(partyData ?? []), ...(orderData ?? [])])
+        : SCENARIOS[scenario];
+      return withFeeItems(base, feeItems);
     },
-    [scenario, partyData, orderData],
+    [scenario, partyData, orderData, feeItems],
   );
 }
 
@@ -204,6 +207,8 @@ export function ReceiptTemplateEditor() {
   const { data: partyDict } = useCustomFields("party");
   const { data: orderDict } = useCustomFields("weigh_order");
   const customFieldDict = useMemo(() => [...(partyDict ?? []), ...(orderDict ?? [])], [partyDict, orderDict]);
+  /** 费用项目字典：导入模板时按本机项目 id 判 `fee:<id>:...` 绑定认不认得出 */
+  const { data: feeItemsDict } = useFeeItems();
   /**
    * 这张模板还在引用哪些已被删除的档案字段（03 §9.31）。
    *
@@ -257,8 +262,12 @@ export function ReceiptTemplateEditor() {
     setSelection({ sectionId: BASE_SETTINGS });
     propertiesRef.current?.scrollTo({ top: 0 });
     previewRef.current?.scrollTo({ top: 0, left: 0 });
-    // 档案字段按本机字典判存在与否，否则同站自己导回自己的模板会被报一堆「无法识别」
-    const missing = unavailableTemplateBindings(template, (customFieldDict ?? []).map((f) => f.id));
+    // 档案字段与费用项目都按本机字典判存在与否，否则同站自己导回自己的模板会被报一堆「无法识别」
+    const missing = unavailableTemplateBindings(
+      template,
+      (customFieldDict ?? []).map((f) => f.id),
+      feeItemsInScope(feeItemsDict, template.scenario).map((f) => f.id),
+    );
     if (missing.length) {
       toast.warning("模板里有本机无法识别的字段", {
         description: missing.slice(0, 6).join("、") + (missing.length > 6 ? `等 ${missing.length} 项` : ""),
@@ -351,7 +360,8 @@ export function ReceiptTemplateEditor() {
     }
   }
 
-  const sample = useMemo(() => spec.sampleContext(), [scenario]);
+  // 依赖 spec 而非仅 scenario：费用项目字典异步到位后 withFeeItems 会换一份带样例费用行的样例上下文
+  const sample = useMemo(() => spec.sampleContext(), [spec]);
 
   /** 正在跑哪一种出纸动作：测试票 / 自检票。同时只允许一个——两条设备命令会抢同一台机器 */
   const [printing, setPrinting] = useState<null | "test" | "self">(null);

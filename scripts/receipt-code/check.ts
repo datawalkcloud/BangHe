@@ -33,7 +33,9 @@ import { newerFactoryLayoutFor, refreshHintKey, refreshUntouchedOverrides, upgra
 import { fingerprint, matchPreset } from "../../src/components/print/receipt/preset-match";
 import { activePaper, supportedPapers } from "../../src/components/print/receipt/silent";
 import { contentBoxMm, defaultLayout, dragMarginMm, effectivePaperSpec, isRollPaper, PAPER_SPEC, paperSpecOf, resolveMarginMm, toMarginOverride } from "../../src/components/print/receipt/paper";
-import { SCENARIOS } from "../../src/components/print/receipt/scenarios";
+import { SCENARIOS, feeItemDefs, withFeeItems } from "../../src/components/print/receipt/scenarios";
+import { feeBinding, readFeeBinding } from "../../src/lib/fee-binding";
+import type { FeeItem } from "../../src/lib/fee-types";
 import { colEdgeAtRight, dragColWidths, placeGridCells } from "../../src/components/print/receipt/grid-layout";
 import { parseTemplateJson, serializeTemplateJson, unavailableTemplateBindings } from "../../src/components/print/receipt/template-json";
 import { DOC_KIND_BY_CODE, encodeOrderCode, encodeTicketCode, parseScannedCode, searchKeyword, settleable } from "../../src/lib/ticket-code";
@@ -863,6 +865,103 @@ ok(
   {
     fee_total: String(SCENARIOS.outbound_voucher.resolveField("fee_total", salesCtx)),
     fee_detail: String(SCENARIOS.outbound_voucher.resolveField("fee_detail", salesCtx)),
+  },
+);
+
+/* ---------------- P9. 单个费用项目 / 对应工人（0064 费用引擎·模板绑定）
+ * 站长自建了多个费用项目时，票面要能只印其中一个的金额、连它的收款对象（工人）一起印。
+ * 绑定键 `fee:<费用项目 id>:amount|provider`：项目名出票时按 id 现取，取值读详情上的 `fee_lines`。 */
+const feeItemRow = (id: number, code: string, name: string, doc_scope: FeeItem["doc_scope"], sort_order = 0): FeeItem => ({
+  id, station_id: 1, code, name, doc_scope, calc_unit: "ton_net", default_rate_fen: null, default_payer: "station",
+  required_on_create: 0, required_on_confirm: 1, allow_exempt: 1, enabled: 1, sort_order,
+  remark: null, created_at: "", updated_at: "",
+});
+const stationFeeItems: FeeItem[] = [
+  feeItemRow(1, "unload", "卸车费", "both", 10),
+  feeItemRow(2, "load", "装车费", "outbound", 20),
+  feeItemRow(3, "haul", "拉货费", "inbound", 30),
+];
+const feeStatusCtx = {
+  ...ctx,
+  feeItems: stationFeeItems,
+  order: {
+    ...ctx.order!,
+    fee_lines: [
+      { fee_item_id: 1, fee_item_name: "卸车费", status: "confirmed" as const, is_exempt: 0 as const, provider_id: 1, provider_name: "张三", payer: "station" as const, amount_fen: 32000 },
+      { fee_item_id: 2, fee_item_name: "装车费", status: "pending" as const, is_exempt: 0 as const, provider_id: null, provider_name: null, payer: null, amount_fen: 0 },
+      { fee_item_id: 3, fee_item_name: "拉货费", status: "exempt" as const, is_exempt: 1 as const, provider_id: null, provider_name: null, payer: null, amount_fen: 0 },
+    ],
+  },
+};
+ok(
+  "P9a 单个费用项目按 id 取金额与对应工人（确认 / 待确认 / 免收 / 本单没有该项）",
+  SCENARIOS.weigh_order.resolveField(feeBinding(1, "amount"), feeStatusCtx) === "320.00" &&
+    SCENARIOS.weigh_order.resolveField(feeBinding(1, "provider"), feeStatusCtx) === "张三" &&
+    SCENARIOS.weigh_order.resolveField(feeBinding(2, "amount"), feeStatusCtx) === "待确认" &&
+    SCENARIOS.weigh_order.resolveField(feeBinding(2, "provider"), feeStatusCtx) === "—" &&
+    SCENARIOS.weigh_order.resolveField(feeBinding(3, "amount"), feeStatusCtx) === "免收" &&
+    SCENARIOS.weigh_order.resolveField(feeBinding(3, "provider"), feeStatusCtx) === "—" &&
+    SCENARIOS.weigh_order.resolveField(feeBinding(99, "amount"), feeStatusCtx) === "—",
+  {
+    amount: SCENARIOS.weigh_order.resolveField(feeBinding(1, "amount"), feeStatusCtx),
+    provider: SCENARIOS.weigh_order.resolveField(feeBinding(1, "provider"), feeStatusCtx),
+  },
+);
+// 字段目录按单据方向过滤：入库票只列入库/both 项目，出库票只列出库/both 项目；金额与工人成对出现
+const weighFeeCatalog = withFeeItems(SCENARIOS.weigh_order, stationFeeItems);
+const voucherFeeCatalog = withFeeItems(SCENARIOS.outbound_voucher, stationFeeItems);
+const weighFeeKeys = weighFeeCatalog.fields.filter((f) => f.group === "人工费用").map((f) => f.key);
+const voucherFeeKeys = voucherFeeCatalog.fields.filter((f) => f.group === "人工费用").map((f) => f.key);
+ok(
+  "P9b 费用项目字段成对进目录并按单据方向过滤（入库不含出库专用项，反之亦然）",
+  weighFeeKeys.includes("fee:1:amount") && weighFeeKeys.includes("fee:1:provider") &&
+    weighFeeKeys.includes("fee:3:amount") && !weighFeeKeys.includes("fee:2:amount") &&
+    voucherFeeKeys.includes("fee:1:amount") && voucherFeeKeys.includes("fee:2:amount") && !voucherFeeKeys.includes("fee:3:amount"),
+  { weighFeeKeys, voucherFeeKeys },
+);
+const feeDefs = feeItemDefs(stationFeeItems, "weigh_order");
+ok(
+  "P9c 费用项目字段标签带「人工费用·」前缀（@人工 能筛出全部人工费用字段），金额字段按金额字体排版",
+  feeDefs.find((f) => f.key === "fee:1:amount")?.label === "人工费用·卸车费" &&
+    feeDefs.find((f) => f.key === "fee:1:amount")?.kind === "money" &&
+    feeDefs.find((f) => f.key === "fee:1:provider")?.label === "人工费用·卸车费·工人" &&
+    feeDefs.find((f) => f.key === "fee:1:provider")?.kind === "text",
+  feeDefs.filter((f) => f.key.startsWith("fee:1:")),
+);
+const feeKv = kvClusters(SCENARIOS.weigh_order, ["fee:1:amount", "fee:1:provider"], feeStatusCtx);
+ok(
+  "P9d 字段区出票时按 id 现取项目名与分组（不把 fee:1:amount 原样印上纸），已删项目整行不印",
+  feeKv.length === 1 && feeKv[0].group === "人工费用" &&
+    feeKv[0].rows[0].label === "人工费用·卸车费" && feeKv[0].rows[0].kind === "money" &&
+    String(feeKv[0].rows[0].value) === "320.00" &&
+    feeKv[0].rows[1].label === "人工费用·卸车费·工人" && String(feeKv[0].rows[1].value) === "张三" &&
+    kvClusters(SCENARIOS.weigh_order, ["fee:99:amount"], feeStatusCtx).length === 0 &&
+    readFeeBinding("fee:99:amount", feeStatusCtx).state === "deleted",
+  feeKv,
+);
+// 编辑器样例：选中某个具体项目时预览按当前字典合成已确认样例行，看得到版式效果而不是一排「—」
+const feeSampleCtx = weighFeeCatalog.sampleContext();
+ok(
+  "P9e 编辑器样例上下文为当前费用项目合成取值（金额 320.00 / 工人 张三）",
+  SCENARIOS.weigh_order.resolveField(feeBinding(1, "amount"), feeSampleCtx) === "320.00" &&
+    SCENARIOS.weigh_order.resolveField(feeBinding(1, "provider"), feeSampleCtx) === "张三",
+  {
+    amount: SCENARIOS.weigh_order.resolveField(feeBinding(1, "amount"), feeSampleCtx),
+    provider: SCENARIOS.weigh_order.resolveField(feeBinding(1, "provider"), feeSampleCtx),
+  },
+);
+// 导入校验：fee: 绑定按本机费用项目字典判存在，同站导回自己模板不该被报「无法识别」
+const feeTpl = {
+  ...defaultTemplate("weigh_order", "A4"),
+  sections: [{ id: "fee-test", kind: "text" as const, text: "人工费 {{fee:1:amount}} {{fee:1:provider}}" }],
+} as unknown as ReceiptTemplate;
+ok(
+  "P9f 导入模板校验认本机费用项目 id（字典里有就放行，没有才报缺）",
+  unavailableTemplateBindings(feeTpl, [], [1]).length === 0 &&
+    unavailableTemplateBindings(feeTpl, [], []).join() === "fee:1:amount,fee:1:provider",
+  {
+    alive: unavailableTemplateBindings(feeTpl, [], [1]),
+    dead: unavailableTemplateBindings(feeTpl, [], []),
   },
 );
 

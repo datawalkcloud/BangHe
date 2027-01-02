@@ -25,6 +25,7 @@ import { printableDots, scaleOf } from "./code-size";
 import { BLOCK_LABEL, fontStack, gridValueLines, isValueCell, type CodeStyle, type FieldKind, type ReceiptContext, type ReceiptScenario, type ReceiptSection, type ReceiptTemplate, type ScenarioSpec } from "./types";
 import { fillContent, hasContent, primaryBinding, renderContent } from "./content";
 import { isCustomFieldBinding, readCustomFieldBinding } from "@/lib/custom-fields";
+import { isFeeBinding, readFeeBinding } from "@/lib/fee-binding";
 
 // 新旧出厂抬头随单据类型变化，保留站点自定义抬头。
 export function receiptTitle(template: ReceiptTemplate, ctx: ReceiptContext): string {
@@ -194,15 +195,19 @@ export function kvClusters(
     //  · off —— 这份上下文压根不带档案字段（其余七种票）。真出现只可能是把磅单模板绑着
     //    档案字段导给了别的场景，宁可少一行，也不能把 `cf:12` 原样印到纸上。
     if (isCustomFieldBinding(key) && archived.state !== "ok") continue;
+    // 单个费用项目 / 对应工人（`fee:<id>:amount|provider`）：与档案字段同理，出票时按 id 现取
+    // 名称与分组；项目被删（或模板来自另一站字典）时整行不印，绝不把 `fee:3:amount` 印上纸。
+    const fee = isFeeBinding(key) ? readFeeBinding(key, ctx) : null;
+    if (fee && fee.state !== "ok") continue;
     const def = spec.fields.find((f) => f.key === key);
-    const label = archived.state === "ok" ? archived.field.label : (def?.label ?? key);
+    const label = archived.state === "ok" ? archived.field.label : fee?.state === "ok" ? fee.label : (def?.label ?? key);
     const row = {
       key,
       label,
-      kind: def?.kind ?? ("text" as FieldKind),
+      kind: fee?.state === "ok" ? fee.kind : (def?.kind ?? ("text" as FieldKind)),
       value: contentNode(contents?.[key], key, spec.resolveField(key, ctx), resolve),
     };
-    const group = def?.group ?? "";
+    const group = fee?.state === "ok" ? fee.group : (def?.group ?? "");
     const prev = clusters[clusters.length - 1];
     if (prev && prev.group === group) prev.rows.push(row);
     else clusters.push({ group, rows: [row] });

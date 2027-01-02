@@ -6,6 +6,7 @@ import { SCENARIOS } from "./scenarios";
 import { BLOCK_LABEL, CODE_STYLE_LABEL, FONT_LABEL, type FieldKind, type ReceiptFont, type ReceiptScenario, type ReceiptSection, type ReceiptTemplate } from "./types";
 import { bindingsOf, liftLegacyContents } from "./content";
 import { parseCustomFieldId } from "@/lib/custom-fields";
+import { parseFeeBinding } from "@/lib/fee-binding";
 import type { CustomField } from "@/mock/types";
 
 const FORMAT = "banghe.receipt-template";
@@ -172,10 +173,15 @@ export function serializeTemplateJson(draft: ReceiptTemplate): string {
  * 那字段明明就在自己的字典里，只是它不在场景目录的静态清单上。调用方（编辑器导入那条路）
  * 手上有字典，必须传进来；不传的场景（自检脚本断言固定字段）才图省事省掉它。
  */
-export function unavailableTemplateBindings(template: ReceiptTemplate, aliveArchivedIds?: readonly number[]): string[] {
+export function unavailableTemplateBindings(
+  template: ReceiptTemplate,
+  aliveArchivedIds?: readonly number[],
+  aliveFeeItemIds?: readonly number[],
+): string[] {
   const spec = SCENARIOS[template.scenario];
   const available = new Set(spec.fields.map(({ key }) => key));
   const alive = new Set(aliveArchivedIds ?? []);
+  const aliveFee = new Set(aliveFeeItemIds ?? []);
   const missing = new Set<string>();
   for (const section of template.sections) {
     if (section.kind === "table" && section.dataset) {
@@ -196,6 +202,12 @@ export function unavailableTemplateBindings(template: ReceiptTemplate, aliveArch
       if (id !== null) {
         // 档案字段认本机字典，不认场景目录；字典里没有了才算缺（那一行出票时也会整个不印）
         if (!alive.has(id)) missing.add(key);
+        continue;
+      }
+      const fee = parseFeeBinding(key);
+      if (fee) {
+        // 单个费用项目 / 工人的绑定同样认本机费用项目字典（按适用单据筛过的那批）
+        if (!aliveFee.has(fee.itemId)) missing.add(key);
         continue;
       }
       if (!available.has(key)) missing.add(key);

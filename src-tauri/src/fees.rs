@@ -1867,6 +1867,51 @@ pub fn payment_revoke(conn: &Connection, actor: &AuthProfile, payment_id: i64, r
     payment_view(conn, payment_id)?.ok_or_else(|| "撤销后读取付款单失败".to_string())
 }
 
+/// 某张单据上每个费用项目的记录摘要——打印模板按「单个费用项目 / 对应的工人」取值时读它。
+///
+/// 与 `fee_detail` 那段聚合文本同源（同一张 `fee_record`），但拆成一条条结构化的行：
+/// 模板里绑的是 `fee:<fee_item_id>:amount` / `fee:<fee_item_id>:provider`，取值要能按项目 id
+/// 精确找到「这一项」而不是在拼接好的中文句子里反解。已作废的不返回（作废记录不该再印上票）。
+/// 只在单据详情（`orders::load_order_full` / `outbound::detail`）挂载，列表不查这一趟。
+#[derive(Debug, Clone, Serialize)]
+pub struct FeeLine {
+    pub fee_item_id: i64,
+    pub fee_item_name: String,
+    pub status: String,
+    pub is_exempt: i64,
+    pub provider_id: Option<i64>,
+    pub provider_name: Option<String>,
+    pub payer: Option<String>,
+    pub amount_fen: i64,
+}
+
+/// 读某张单据的费用记录摘要（按记录 id 顺序）。`doc_kind` 取 `inbound` / `outbound`。
+pub(crate) fn doc_lines(conn: &Connection, doc_kind: &str, doc_id: i64) -> Result<Vec<FeeLine>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT fee_item_id, fee_item_name, status, is_exempt, provider_id, provider_name, payer, amount_fen
+               FROM fee_record
+              WHERE doc_kind = ?1 AND doc_id = ?2 AND status <> 'voided'
+              ORDER BY id",
+        )
+        .map_err(db_err)?;
+    let rows = st
+        .query_map(params![doc_kind, doc_id], |r| {
+            Ok(FeeLine {
+                fee_item_id: r.get(0)?,
+                fee_item_name: r.get(1)?,
+                status: r.get(2)?,
+                is_exempt: r.get(3)?,
+                provider_id: r.get(4)?,
+                provider_name: r.get(5)?,
+                payer: r.get(6)?,
+                amount_fen: r.get(7)?,
+            })
+        })
+        .map_err(db_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(db_err)
+}
+
 // ------------------------------------------------------------------- Tauri 命令
 
 fn cmd_actor(app: &AppHandle) -> Result<AuthProfile, String> {

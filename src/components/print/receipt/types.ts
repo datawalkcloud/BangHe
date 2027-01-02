@@ -14,6 +14,7 @@ import type { PaperId } from "@/lib/constants";
 import { hasContent } from "./content";
 import type { CodeScale } from "./code-size";
 import type { MarginMm, ReceiptLayout } from "./paper";
+import type { FeeItem } from "@/lib/fee-types";
 import type {
   DailyReport,
   LedgerRow,
@@ -444,6 +445,12 @@ export interface ReceiptContext {
    * 分开处理（见 `lib/custom-fields.ts::readCustomFieldBinding`）。
    */
   customFields?: CustomField[];
+  /**
+   * 本机人工费用项目字典（0064）。`fee:<id>:amount|provider` 绑定在出票时按 id 现取项目名
+   * （编辑器的 `@` 词表也用同一份名称），项目改名后旧模板跟着新名走；记录里还留着当时的
+   * 项目名快照，字典没带时退回它。`undefined` = 这个打印入口没提供字典（不带人工费用的票）。
+   */
+  feeItems?: FeeItem[];
   settlement?: Settlement;
   payment?: PaymentRecord;
   /** 出库码单（F11.7）。带 0029 的毛/皮与称重轨迹，票面才印得出「这重量怎么来的」 */

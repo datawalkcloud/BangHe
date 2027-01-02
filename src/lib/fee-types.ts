@@ -99,6 +99,15 @@ export interface FeeRecord {
   remark: string | null; paid_fen: number; unpaid_fen: number; payment_status: "unpaid" | "partial" | "paid";
 }
 export interface FeeItemView { item: FeeItem; record: FeeRecord | null; rate: RateDecision; estimate: FeeEstimate; }
+/**
+ * 单据详情带出的费用记录摘要（与 `fees.rs::FeeLine` 逐字一致）。
+ * 打印模板按「单个费用项目 / 对应工人」取值时读它（`fee:<fee_item_id>:amount|provider`），
+ * 与 `fee_detail` 那段中文明细同源，但不靠反解文本。已作废的记录不返回。
+ */
+export interface FeeDocLine {
+  fee_item_id: ID; fee_item_name: string; status: FeeStatus; is_exempt: 0 | 1;
+  provider_id: ID | null; provider_name: string | null; payer: FeePayer | null; amount_fen: number;
+}
 export const FEE_PAY_STATUS: Record<FeeRecord["payment_status"], string> = { unpaid: "未付款", partial: "部分付款", paid: "已付清" };
 export interface FeeDocView {
   doc_kind: "inbound" | "outbound"; doc_id: ID; doc_no: string; business_date: string;

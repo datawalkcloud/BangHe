@@ -35,6 +35,8 @@ import {
 import { encodeOrderCode, encodeTicketCode } from "@/lib/ticket-code";
 import { settlePreview, type SettlePreview } from "@/lib/settle-defaults";
 import { customFieldBinding, readCustomFieldBinding } from "@/lib/custom-fields";
+import { FEE_FIELD_GROUP, feeBinding, feeFieldLabel, readFeeBinding } from "@/lib/fee-binding";
+import type { FeeDocLine, FeeItem } from "@/lib/fee-types";
 import { EST_SUFFIX } from "./content";
 import type {
   DailyReport,
@@ -108,6 +110,10 @@ const SAMPLE_ORDER: WeighOrder = {
   fee_total_fen: 32000,
   fee_pending_count: 0,
   fee_detail: "卸车费 320.00元（张三·粮站承担）",
+  // 单项目 / 工人绑定（`fee:<id>:amount|provider`）的样例取值：id 1 对应迁移里预置的「卸车费」类费用项目
+  fee_lines: [
+    { fee_item_id: 1, fee_item_name: "卸车费", status: "confirmed", is_exempt: 0, provider_id: 1, provider_name: "张三", payer: "station", amount_fen: 32000 },
+  ],
   advance_fee_fen: 0,
   payable_amount_fen: 12213340,
   paid_amount_fen: 12213340,
@@ -321,6 +327,9 @@ const SAMPLE_OUTBOUND: OutboundDetail = {
   fee_total_fen: 15000,
   fee_pending_count: 0,
   fee_detail: "装车费 150.00元（李四·粮站承担）",
+  fee_lines: [
+    { fee_item_id: 2, fee_item_name: "装车费", status: "confirmed", is_exempt: 0, provider_id: 2, provider_name: "李四", payer: "station", amount_fen: 15000 },
+  ],
   payment_status: "unpaid",
   stock_warning: null,
   void_reason: null,
@@ -457,6 +466,90 @@ export function withCustomFields(spec: ScenarioSpec, dict: readonly CustomField[
     fields: [...spec.fields, ...defs],
     groups: spec.groups.includes(CUSTOM_FIELD_GROUP) ? spec.groups : [...spec.groups, CUSTOM_FIELD_GROUP],
   };
+}
+
+/* ------------------------------------------- 单个费用项目 / 对应工人（0064 费用引擎）接入 */
+
+/**
+ * 哪些场景能选「单个费用项目 / 对应工人」字段，以及它们各自属于入库还是出库费用。
+ * 与档案字段同一条判据：**这条打印路径的上下文里带不带单据费用明细（`fee_lines`）**。
+ * 其余场景（质检单 / 付款小票 / 结算凭证 / 台账 / 日报）压根没有人工费用这回事，不列。
+ * 停用的出库码单（`outbound_order`）仍按老票种登记，老模板绑定它时也能取到值。
+ */
+const FEE_SCENARIO_DOC_KIND: Partial<Record<ReceiptScenario, "inbound" | "outbound">> = {
+  weigh_order: "inbound",
+  outbound_voucher: "outbound",
+  outbound_order: "outbound",
+};
+
+/** 这个场景能用的费用项目：按适用单据过滤（`both` 两边都算），顺序照字典的排序 */
+export function feeItemsInScope(items: readonly FeeItem[] | undefined, scenario: ReceiptScenario): FeeItem[] {
+  const docKind = FEE_SCENARIO_DOC_KIND[scenario];
+  if (!docKind || !items) return [];
+  return items
+    .filter((it) => it.doc_scope === "both" || it.doc_scope === docKind)
+    .slice()
+    .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+}
+
+/**
+ * 把费用项目字典折成字段目录条目：每个项目两项——本单金额（`fee:<id>:amount`）与
+ * 对应工人（`fee:<id>:provider`，即该笔费用的收款对象）。字段名带「人工费用·」前缀，
+ * 在单元格里打 `@人工` 就能把全部人工费用字段（含具体项目）一起筛出来。
+ *
+ * 含停用项目：停用只挡新单登记，历史单据上的费用与已经绑好的模板照旧要印得出来。
+ */
+export function feeItemDefs(items: readonly FeeItem[] | undefined, scenario: ReceiptScenario): FieldDef[] {
+  return feeItemsInScope(items, scenario).flatMap((it) => [
+    mk(feeBinding(it.id, "amount"), feeFieldLabel(it.name, "amount"), FEE_FIELD_GROUP, "money"),
+    mk(feeBinding(it.id, "provider"), feeFieldLabel(it.name, "provider"), FEE_FIELD_GROUP, "text"),
+  ]);
+}
+
+/**
+ * 把费用项目并进某个场景的目录，供编辑器与预览当"这一票能选哪些数据"用。
+ *
+ * 与 `withCustomFields` 一样返回新对象，不改模块级共享的 `SCENARIOS`。样例上下文也一并包一层：
+ * 编辑器里选中某个具体费用项目时，预览要能看出「这一格印的是它」而不是一排「—」——
+ * 按当前字典里的每个项目合成一条已确认的样例记录（金额与默认收款对象都是假数据，仅供看版式）。
+ */
+export function withFeeItems(spec: ScenarioSpec, items: readonly FeeItem[] | undefined): ScenarioSpec {
+  const defs = feeItemDefs(items, spec.id);
+  const docKind = FEE_SCENARIO_DOC_KIND[spec.id];
+  if (defs.length === 0 || !docKind || !items) return spec;
+  const scoped = feeItemsInScope(items, spec.id);
+  const sampleLine = (it: FeeItem): FeeDocLine => ({
+    fee_item_id: it.id,
+    fee_item_name: it.name,
+    status: "confirmed",
+    is_exempt: 0,
+    provider_id: 1,
+    provider_name: docKind === "inbound" ? "张三" : "李四",
+    payer: it.default_payer,
+    amount_fen: docKind === "inbound" ? 32000 : 15000,
+  });
+  return {
+    ...spec,
+    fields: [...spec.fields, ...defs],
+    groups: spec.groups.includes(FEE_FIELD_GROUP) ? spec.groups : [...spec.groups, FEE_FIELD_GROUP],
+    sampleContext: () => {
+      const ctx = spec.sampleContext();
+      const feeItems = [...items];
+      const feeLines = scoped.map(sampleLine);
+      return docKind === "inbound"
+        ? { ...ctx, feeItems, order: ctx.order ? { ...ctx.order, fee_lines: feeLines } : ctx.order }
+        : { ...ctx, feeItems, outbound: ctx.outbound ? { ...ctx.outbound, fee_lines: feeLines } : ctx.outbound };
+    },
+  };
+}
+
+/**
+ * 单个费用项目 / 工人的取值，接在带费用上下文的场景 `resolveField` 兜底分支上。
+ * 不是 `fee:` 绑定（或字典与记录里都查无此项目）回 null，交回调用方走「—」。
+ */
+function resolveFeeBinding(key: string, ctx: ReceiptContext): string | null {
+  const read = readFeeBinding(key, ctx);
+  return read.state === "ok" ? read.text : null;
 }
 
 /**
@@ -930,8 +1023,9 @@ const WEIGH_SPEC: ScenarioSpec = {
       // 金额、扣量、证号照旧不进码——票先打、价后算，金额进码等于允许客户自己改价
       case "ticket_code": return encodeOrderCode(o.order_no);
       // 站长自建的档案字段（`cf:<id>`，03 §9.31）：磅单是五类票里唯一带档案上下文的，
-      // 所以只有这一场景的目录里会出现它们（见 CUSTOM_FIELD_SCENARIOS 的说明）
-      default: return resolveCustomFieldBinding(key, ctx) ?? "—";
+      // 所以只有这一场景的目录里会出现它们（见 CUSTOM_FIELD_SCENARIOS 的说明）；
+      // 单个费用项目 / 工人（`fee:<id>:amount|provider`，0064）同理走动态字典
+      default: return resolveFeeBinding(key, ctx) ?? resolveCustomFieldBinding(key, ctx) ?? "—";
     }
   },
 };
@@ -1146,7 +1240,7 @@ const OUTBOUND_SPEC: ScenarioSpec = {
       // 出库这张纸的码只用来**定位这张单**（扫进任意检索框查到它），不进结算窗口那条路：
       // 结算框只认磅单（`settleable()`），出库的收款核销是波 3 的事。
       case "ticket_code": return encodeTicketCode(o.order_no);
-      default: return "—";
+      default: return resolveFeeBinding(key, ctx) ?? "—";
     }
   },
 };
@@ -1209,7 +1303,7 @@ const VOUCHER_SPEC: ScenarioSpec = {
       case "rear_seal_no": return "";
       case "remark": return o.remark ?? "";
       case "freight": return "";
-      default: return "—";
+      default: return resolveFeeBinding(key, ctx) ?? "—";
     }
   },
 };

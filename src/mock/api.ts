@@ -850,6 +850,7 @@ export const api = {
       fee_total_fen: fee.total_fen,
       fee_pending_count: fee.pending_count,
       fee_detail: fee.detail,
+      fee_lines: fee.lines,
       records: o.records ?? [],
       photos: photosOf(o),
       prints: printsOf(no),

@@ -3406,8 +3406,26 @@ fn list_orders_and_detail_expose_fee_summary() {
     assert!(row.fee_detail.contains("拉货费 待确认"), "实际：{}", row.fee_detail);
     assert!(!row.fee_detail.contains("免收项目"), "免收项不应进明细：{}", row.fee_detail);
 
+    assert!(row.fee_lines.is_empty(), "列表不查结构化费用行，只有详情挂载");
     let detail = load_order_full(&conn, &no).unwrap().unwrap();
     assert_eq!(detail.fee_total_fen, 2000);
     assert_eq!(detail.fee_pending_count, 1);
     assert_eq!(detail.fee_detail, row.fee_detail);
+    // 打印模板按费用项目取「单笔金额 / 对应工人」：详情要带出每条 fee_record 的结构化摘要
+    assert_eq!(detail.fee_lines.len(), 3, "三条非作废记录（已确认 / 待确认 / 免收）都要带出");
+    let unload_line = detail.fee_lines.iter().find(|l| l.fee_item_id == unload).expect("卸车费那一行");
+    assert_eq!(unload_line.fee_item_name, "卸车费");
+    assert_eq!(unload_line.status, "confirmed");
+    assert_eq!(unload_line.is_exempt, 0);
+    assert_eq!(unload_line.provider_id, Some(provider));
+    assert_eq!(unload_line.provider_name.as_deref(), Some("张三"));
+    assert_eq!(unload_line.payer.as_deref(), Some("station"));
+    assert_eq!(unload_line.amount_fen, 2000);
+    let haul_line = detail.fee_lines.iter().find(|l| l.fee_item_id == haul).expect("拉货费那一行");
+    assert_eq!(haul_line.status, "pending");
+    assert_eq!(haul_line.provider_name, None);
+    assert_eq!(haul_line.amount_fen, 0);
+    let exempt_line = detail.fee_lines.iter().find(|l| l.fee_item_id == exempt_item).expect("免收项目那一行");
+    assert_eq!(exempt_line.status, "exempt");
+    assert_eq!(exempt_line.is_exempt, 1);
 }

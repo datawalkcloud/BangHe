@@ -27,7 +27,7 @@ import type { WeighRecord, CustomFieldValue } from "@/mock/types";
 import { INDICATORS, OPEN_STATUSES, ORDER_STATUS, PARTY_TYPE, PAYMENT_STATUS, TEST_METHOD, VOID_REASON_MIN } from "@/lib/constants";
 import { dateTime, money, orDash, percent, price as fmtPrice, density, weight, varietyLabel } from "@/lib/format";
 import { awaitingPayment, creditPayGate, toOrg, unpaidFen } from "@/lib/settle-gate";
-import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useVarieties, useWarehouses, useSlots, useCustomFields, useVisibleFields, customFieldsQueryOptions, usePaymentMethodLabel } from "@/hooks/useLookups";
+import { useGradesForVariety, useQuickOptions, useStaffNames, useStation, useVarieties, useWarehouses, useSlots, useCustomFields, useVisibleFields, customFieldsQueryOptions, feeItemsQueryOptions, usePaymentMethodLabel } from "@/hooks/useLookups";
 import { CustomFieldBlock, fieldValuesOf, submitFieldValues, missingRequiredFields, type CustomFieldValues } from "@/components/business/CustomFieldControl";
 import { UnloadPanel } from "@/components/workstation/UnloadPanel";
 import { customFieldDisplay } from "@/lib/custom-fields";
@@ -574,15 +574,17 @@ export function OrderDetailBody({
     if (!station) return;
     void (async () => {
       // 合并农户 + 磅单两份字典：cf: 取值按字段 entity 分路（老模板绑的农户字段仍取档案值，一字不变）
-      const [partyDict, orderDict] = await Promise.all([
+      const [partyDict, orderDict, feeItems] = await Promise.all([
         queryClient.ensureQueryData(customFieldsQueryOptions("party")),
         queryClient.ensureQueryData(customFieldsQueryOptions("weigh_order")),
+        // 费用项目字典：`fee:<id>:amount|provider` 绑定的项目名出票时按 id 现取
+        queryClient.ensureQueryData(feeItemsQueryOptions()),
       ]);
       printReceipt({
         scenario: "weigh_order",
         docNo: order.order_no,
         isReprint: weighPrinted > 0,
-        context: { station, names, order, qc, party: partyDetail ?? null, customFields: [...partyDict, ...orderDict], printNumber: weighPrinted + 1 },
+        context: { station, names, order, qc, party: partyDetail ?? null, customFields: [...partyDict, ...orderDict], feeItems, printNumber: weighPrinted + 1 },
       });
     })();
   };

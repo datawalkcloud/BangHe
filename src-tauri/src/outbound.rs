@@ -155,6 +155,11 @@ pub struct OutboundOrder {
     pub fee_pending_count: i64,
     /// 人工费用明细文本，与入站侧同口径（已确认 项目 金额元（对象·承担方）；待确认 项目 待确认）
     pub fee_detail: String,
+    /// 本单每条人工费用记录的结构化摘要（0064）。与 `fee_detail` 同源，供打印模板按
+    /// `fee:<费用项目 id>:amount|provider` 取「某一个费用项目」及其收款对象（工人）。
+    /// 不在 `OUT_SELECT` 里：`map_row` 给空，只有详情（`detail`）挂载。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fee_lines: Vec<crate::fees::FeeLine>,
 }
 
 /// 详情页带的东西：这张单在库存账上留下的流水（出库那条 + 红冲补的对称入库那条），
@@ -259,6 +264,7 @@ fn map_row(r: &rusqlite::Row) -> rusqlite::Result<OutboundOrder> {
         fee_total_fen: r.get(40)?,
         fee_pending_count: r.get(41)?,
         fee_detail: r.get(42)?,
+        fee_lines: Vec::new(),
     })
 }
 
@@ -1382,7 +1388,9 @@ pub fn list(conn: &Connection, f: &OutboundFilters) -> Result<OutboundPage, Stri
 }
 
 pub fn detail(conn: &Connection, order_no: &str) -> Result<Option<OutboundDetail>, String> {
-    let Some(order) = load_order(conn, order_no)? else { return Ok(None) };
+    let Some(mut order) = load_order(conn, order_no)? else { return Ok(None) };
+    // 详情/出票另挂本单人工费用明细行：打印模板按项目取单笔金额与对应工人时读它
+    order.fee_lines = crate::fees::doc_lines(conn, "outbound", order.id)?;
     let sql = format!("{} WHERE m.outbound_id = ?1 ORDER BY m.operated_at, m.id", stock::MOVE_SELECT);
     let mut stmt = conn
         .prepare(&sql)

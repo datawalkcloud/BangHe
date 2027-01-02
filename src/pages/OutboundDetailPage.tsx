@@ -24,7 +24,7 @@ import { api } from "@/lib/api";
 import { UnloadPanel } from "@/components/workstation/UnloadPanel";
 import { OUTBOUND_KIND, OUTBOUND_STATUS } from "@/lib/constants";
 import { dateTime, money, orDash, price, ton, weight } from "@/lib/format";
-import { useStaffNames, useStation } from "@/hooks/useLookups";
+import { useFeeItems, useStaffNames, useStation } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -87,6 +87,8 @@ export function OutboundDetailBody({
   const [closeMode, setCloseMode] = useState<"void" | "reverse" | "delete" | null>(null);
   const { data: station } = useStation();
   const names = useStaffNames();
+  // 费用项目字典：出库磅单模板里 `fee:<id>:amount|provider` 绑定的项目名按 id 现取
+  const { data: feeItems } = useFeeItems();
   /**
    * 出库码单走与磅单同一条打印路（无预览直打 → 失败才弹预览框，出纸口由设备中心台账定，
    * 06 §2.2）。刷新键传 `["outbound"]`：`prints` 挂在这张单的详情查询上，
@@ -136,7 +138,7 @@ export function OutboundDetailBody({
       scenario: "outbound_voucher",
       docNo: doc.order_no,
       isReprint: printed > 0,
-      context: { station, names, outbound: doc },
+      context: { station, names, outbound: doc, feeItems },
       invalidate: ["outbound"],
     });
   };

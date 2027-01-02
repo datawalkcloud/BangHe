@@ -6,6 +6,7 @@
  *
  * 数值一律为定点整数（03 §3.1）：`_01kg` / `_fen` / `_fen_per_ton` / `_001pct`。
  */
+import type { FeeDocLine } from "@/lib/fee-types";
 import type {
   CardStatus,
   DeviceKind,
@@ -438,6 +439,8 @@ export interface WeighOrder {
   fee_pending_count?: number;
   /** 人工费用明细文本（已确认：项目 金额元（对象·承担方）；待确认：项目 待确认） */
   fee_detail?: string;
+  /** 每条人工费用记录的结构化摘要（详情/出票才带）：打印模板按单个费用项目取金额与工人 */
+  fee_lines?: FeeDocLine[];
   advance_fee_fen: number;
   payable_amount_fen: number | null;
   paid_amount_fen: number;
@@ -1236,6 +1239,8 @@ export interface OutboundOrder {
   fee_pending_count?: number;
   /** 人工费用明细文本，与入站侧同口径 */
   fee_detail?: string;
+  /** 每条人工费用记录的结构化摘要（详情/出票才带）：打印模板按单个费用项目取金额与工人 */
+  fee_lines?: FeeDocLine[];
 }
 
 /** 一条库存流水。字段与 `src-tauri/src/stock.rs::MovementRow` 逐字一致。 */

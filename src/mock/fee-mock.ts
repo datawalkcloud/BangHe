@@ -1,6 +1,6 @@
 /** 浏览器演示模式下的通用费用内存实现（与原生 fee_* 同 DTO 形状；演示数据不落库）。 */
 import type {
-  FeeAssignInput, FeeDocRef, FeeDocView, FeeEstimate, FeeItem, FeeItemFilters, FeeItemSaveInput,
+  FeeAssignInput, FeeDocLine, FeeDocRef, FeeDocView, FeeEstimate, FeeItem, FeeItemFilters, FeeItemSaveInput,
   FeePayInput, FeePayPreview, FeePayPreviewInput, FeePaymentDetailView, FeePaymentFilters,
   FeePaymentPage, FeePreviewInput, FeeProvider, FeeProviderFilters, FeeProviderSaveInput,
   FeeProviderSummaryRow, FeeRate, FeeRateFilters, FeeRateSaveInput, FeeRecord, FeeRecordFilters,
@@ -133,10 +133,18 @@ export function docFeeSummary(doc_kind: "inbound" | "outbound", doc_id: number):
   total_fen: number;
   pending_count: number;
   detail: string;
+  lines: FeeDocLine[];
 } {
-  const rows = records
-    .filter((r) => r.doc_kind === doc_kind && r.doc_id === doc_id && r.is_exempt === 0 && (r.status === "confirmed" || r.status === "pending"))
+  // 结构化摘要（与 Rust `fees::doc_lines` 同口径）：全部非作废记录，含免收项——模板按项目取值时
+  // 免收要能印出「免收」而不是当成没有这一项；合计与明细文本仍只算已确认 / 待确认且非免收
+  const all = records
+    .filter((r) => r.doc_kind === doc_kind && r.doc_id === doc_id && r.status !== "voided")
     .sort((a, b) => a.id - b.id);
+  const lines: FeeDocLine[] = all.map((r) => ({
+    fee_item_id: r.fee_item_id, fee_item_name: r.fee_item_name, status: r.status, is_exempt: r.is_exempt,
+    provider_id: r.provider_id, provider_name: r.provider_name, payer: r.payer, amount_fen: r.amount_fen,
+  }));
+  const rows = all.filter((r) => r.is_exempt === 0 && (r.status === "confirmed" || r.status === "pending"));
   let total_fen = 0;
   let pending_count = 0;
   const parts: string[] = [];
@@ -149,5 +157,5 @@ export function docFeeSummary(doc_kind: "inbound" | "outbound", doc_id: number):
       parts.push(`${r.fee_item_name} 待确认`);
     }
   }
-  return { total_fen, pending_count, detail: parts.join("；") };
+  return { total_fen, pending_count, detail: parts.join("；"), lines };
 }

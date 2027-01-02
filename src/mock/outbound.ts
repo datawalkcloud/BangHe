@@ -2011,6 +2011,7 @@ export function getOutbound(no: string): OutboundDetail | null {
     fee_total_fen: fee.total_fen,
     fee_pending_count: fee.pending_count,
     fee_detail: fee.detail,
+    fee_lines: fee.lines,
     movements: outLegRows().filter((m) => m.outbound_id === d.id).sort((a, b) => (a.operated_at < b.operated_at ? -1 : 1)),
     records,
     photos: photosOfOutbound(records),

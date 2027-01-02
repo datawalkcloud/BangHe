@@ -425,6 +425,11 @@ pub struct WeighOrder {
     /// 免得每次内部读单（列表、推进状态机）都白跑一趟值表。与前端 `types.ts::WeighOrder.custom_fields` 逐字一致。
     #[serde(default)]
     pub custom_fields: Vec<CustomFieldValue>,
+    /// 本单每条人工费用记录的结构化摘要（0064）。与 `fee_detail` 同源，供打印模板按
+    /// `fee:<费用项目 id>:amount|provider` 取「某一个费用项目」及其收款对象（工人）。
+    /// 同样不在 `ORDER_SELECT` 里：`map_order_row` 给空，只有详情（`load_order_full`）挂载。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fee_lines: Vec<crate::fees::FeeLine>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -783,6 +788,7 @@ pub(crate) fn map_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WeighOrde
         timeline: None,
         // 内部读单（列表、推进状态机）不带值表：需要展示/印值的入口显式挂载（见 load_order_full）
         custom_fields: Vec::new(),
+        fee_lines: Vec::new(),
     })
 }
 
@@ -1207,6 +1213,8 @@ pub fn load_order_full(conn: &Connection, by_no: &str) -> Result<Option<WeighOrd
     o.records = Some(records);
     // 详情/出票要展示与印磅单自身字段：这里挂值表（列表入口不带，见 map_order_row 那句注释）
     o.custom_fields = crate::masters::custom_field_values(conn, "weigh_order", o.id)?;
+    // 详情/出票另挂本单人工费用明细行：打印模板按项目取单笔金额与对应工人时读它
+    o.fee_lines = crate::fees::doc_lines(conn, "inbound", o.id)?;
     Ok(Some(o))
 }
 

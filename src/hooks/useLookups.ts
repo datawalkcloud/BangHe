@@ -290,6 +290,24 @@ export function useVisibleFields(entity: CustomFieldEntity, scope: string | null
   return { fields, ...rest };
 }
 
+/* ------------------------------------------ 人工费用项目字典（0064） */
+
+/**
+ * 费用项目整表（含停用项）。与费用维护页同一个缓存键（`["fees","items","all"]`），
+ * 编辑器字段面板与出票时的项目名标签都读它——模板里存的是 `fee:<id>:...`，
+ * 项目名出票时按 id 现取，改名后旧模板跟着新名走。
+ */
+export const feeItemsQueryOptions = () => ({
+  queryKey: ["fees", "items", "all"],
+  queryFn: () => api.feeItemList(),
+  staleTime: 300_000,
+});
+
+/** 费用项目整表（含停用项）：打印模板的字段目录与票面标签共用 */
+export function useFeeItems() {
+  return useQuery(feeItemsQueryOptions());
+}
+
 /** 农户档案的便捷包装：少写一处字面量，也少一处把 entity 传错的机会 */
 export function useVisibleCustomFields(partyType: PartyType | null | undefined) {
   return useVisibleFields("party", partyType);
