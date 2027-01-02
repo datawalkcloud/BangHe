@@ -196,8 +196,11 @@ export interface GrainVariety {
   sale_mode: "weight" | "piece";
   /** 销售画像：默认袋型（bag_type.id，可空） */
   default_bag_type_id: number | null;
-  /** 销售画像：默认单件/单袋重量（0.1kg，可空） */
-  default_piece_weight_01kg: number | null;
+  /**
+   * 销售画像：默认单件/单袋重量（0.1kg，可空）。
+   * 首期界面不再填写，每袋重量统一取默认袋型；字段保留兼容旧数据。
+   */
+  default_piece_weight_01kg?: number | null;
   /**
    * 站长按 §9.31 给「商品」这个对象加的自定义字段值（停用字段的旧值保留）。
    * 与 Rust `masters::Variety.custom_fields` 逐字一致，也同 `entity="grain_variety"` 的值表。

@@ -126,7 +126,6 @@ interface VarietyForm {
   qcRequired: boolean;
   saleMode: GrainVariety["sale_mode"];
   defaultBagTypeId: string;
-  pieceWeight01kg: number | null;
   moisture: string;
   impurity: string;
   unsound: string;
@@ -158,7 +157,6 @@ function varietyForm(v?: GrainVariety): VarietyForm {
       qcRequired: true,
       saleMode: "weight",
       defaultBagTypeId: "",
-      pieceWeight01kg: null,
       moisture: "",
       impurity: "",
       unsound: "",
@@ -183,7 +181,6 @@ function varietyForm(v?: GrainVariety): VarietyForm {
     qcRequired: (v.qc_required ?? 1) === 1,
     saleMode: v.sale_mode ?? "weight",
     defaultBagTypeId: v.default_bag_type_id != null ? String(v.default_bag_type_id) : "",
-    pieceWeight01kg: v.default_piece_weight_01kg ?? null,
     // NULL 回填成空串而不是 0：打开编辑框就该看得出"这项还没定"
     moisture: pctText(v.std_moisture_001pct),
     impurity: pctText(v.std_impurity_001pct),
@@ -267,7 +264,6 @@ function VarietiesSection() {
         qc_required: form.qcRequired ? 1 : 0,
         sale_mode: form.saleMode,
         default_bag_type_id: form.defaultBagTypeId ? Number(form.defaultBagTypeId) : null,
-        default_piece_weight_01kg: form.pieceWeight01kg,
         custom_values: submitFieldValues(varietyFields, form.custom),
       }),
     onSuccess: (v) => {
@@ -522,20 +518,14 @@ function VarietiesSection() {
                   />
                 </Field>
                 {form.saleMode === "piece" && (
-                  <>
-                    <Field label="默认袋型（选填）">
-                      <Choose
-                        aria-label="默认袋型"
-                        value={form.defaultBagTypeId || "none"}
-                        onChange={(v) => patch({ defaultBagTypeId: v === "none" ? "" : v })}
-                        options={[{ value: "none", label: "不指定" }, ...bagOptions]}
-                      />
-                    </Field>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-xs text-muted-foreground">默认单件 / 单袋重量（选填）</span>
-                      <WeightField label="" value01kg={form.pieceWeight01kg} onChange={(v) => patch({ pieceWeight01kg: v })} hint="出库选择该商品时带出" />
-                    </div>
-                  </>
+                  <Field label="默认袋型（选填）">
+                    <Choose
+                      aria-label="默认袋型"
+                      value={form.defaultBagTypeId || "none"}
+                      onChange={(v) => patch({ defaultBagTypeId: v === "none" ? "" : v })}
+                      options={[{ value: "none", label: "不指定" }, ...bagOptions]}
+                    />
+                  </Field>
                 )}
               </>
             )}

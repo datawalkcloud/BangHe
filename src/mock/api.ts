@@ -1965,7 +1965,6 @@ export const api = {
       qc_required: input.qc_required ?? 1,
       sale_mode: input.sale_mode ?? "weight",
       default_bag_type_id: input.default_bag_type_id ?? null,
-      default_piece_weight_01kg: input.default_piece_weight_01kg ?? null,
       custom_fields: [],
     };
     varieties.push(created);

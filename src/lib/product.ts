@@ -20,17 +20,20 @@ export function saleProducts(varieties: GrainVariety[], keepId?: number | string
   );
 }
 
-/** 出库选择商品时带出的销售画像默认值（按件/按袋时预填计量方式、默认袋型和单件重量）。 */
+/**
+ * 出库选择商品时带出的销售画像默认值。
+ * 首期「每袋多重」只认袋型档案，不再读取商品画像里的重复重量字段；没有默认袋型时，
+ * 由出库单现场选择袋型或录入件重。
+ */
 export function saleProfilePatch(
   v: GrainVariety | null | undefined,
   bagTypes: { id: number; weight_01kg: number }[],
 ): { sale_mode?: "weight" | "piece"; bag_type_id?: string; piece_weight_kg?: string } {
   if (!v || v.sale_enabled === 0 || v.sale_mode !== "piece") return {};
   const bag = v.default_bag_type_id != null ? bagTypes.find((b) => b.id === v.default_bag_type_id) : undefined;
-  const weight01 = v.default_piece_weight_01kg ?? bag?.weight_01kg;
   return {
     sale_mode: "piece",
     bag_type_id: bag ? String(bag.id) : "",
-    ...(weight01 != null ? { piece_weight_kg: String(weight01 / 10) } : {}),
+    ...(bag ? { piece_weight_kg: String(bag.weight_01kg / 10) } : {}),
   };
 }
