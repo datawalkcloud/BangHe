@@ -20,7 +20,7 @@
  * 107 个码字互不相同、校验码算法对得上规范样例"钉住。
  */
 import { CODE_SCALE_DOTS, type CodeScale, dotsToMm, fitModuleDots, printableDots, scaleOf } from "./code-size";
-import type { PaperKind } from "@/lib/constants";
+import type { PaperId } from "@/lib/constants";
 
 /** 码值 → 条空宽度（从左到右，第一个元素一定是条）。索引即码值 */
 const PATTERNS: readonly string[] = [
@@ -171,7 +171,7 @@ export interface BarcodeGeometry {
  */
 export function measureCode128(
   data: string,
-  paper: PaperKind,
+  paper: PaperId,
   scale: CodeScale | unknown,
   maxDots?: number,
 ): BarcodeGeometry | null {

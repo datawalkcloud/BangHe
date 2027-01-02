@@ -231,6 +231,16 @@ fn status_labels<'a>(status: u32, table: &[(u32, &'a str)]) -> Vec<&'a str> {
     table.iter().filter(|(bit, _)| status & bit != 0).map(|(_, label)| *label).collect()
 }
 
+/// 台账该命中哪条队列：点名**逐字**匹配（只忽略大小写）→ 本机默认队列 → 枚举到的第一台。
+/// [`queue_verdict`] 与选纸预检共用这一条判据，否则判的是 A 队列、预检的是 B 队列，绿标又成假证据。
+pub(crate) fn picked_queue<'a>(queues: &'a [WindowsPrinter], wanted: Option<&str>) -> Option<&'a WindowsPrinter> {
+    let want = wanted.map(str::trim).filter(|s| !s.is_empty());
+    match want {
+        Some(w) => queues.iter().find(|p| p.name.eq_ignore_ascii_case(w)),
+        None => queues.iter().find(|p| p.is_default).or_else(|| queues.first()),
+    }
+}
+
 /// 按台账点名的队列给出一次真结论。**纯函数**：枚举由调用方做，这里只解读，
 /// 于是判据在任何平台都能单测（`Status` 位是 Win32 才有，但解读规则与调用无关）。
 ///
@@ -241,7 +251,7 @@ pub(crate) fn queue_verdict(queues: &[WindowsPrinter], wanted: Option<&str>) -> 
     let no_queue = "先在 Windows「设置 → 蓝牙和其他设备 → 打印机和扫描仪」里装好打印机并记进台账";
 
     let (picked, via): (&WindowsPrinter, String) = match want {
-        Some(w) => match queues.iter().find(|p| p.name.eq_ignore_ascii_case(w)) {
+        Some(w) => match picked_queue(queues, Some(w)) {
             Some(p) => (p, String::new()),
             None => {
                 let named: Vec<&str> = queues.iter().take(3).map(|p| p.name.as_str()).collect();
@@ -255,7 +265,7 @@ pub(crate) fn queue_verdict(queues: &[WindowsPrinter], wanted: Option<&str>) -> 
         },
         None => {
             // 台账没填队列名（手打的设备名不算队列名）：退到本机默认队列，并把这条退让说在结论里
-            match queues.iter().find(|p| p.is_default).or_else(|| queues.first()) {
+            match picked_queue(queues, None) {
                 Some(p) => {
                     let via = if p.is_default {
                         "（台账未填队列名，探的是本机默认队列）"
@@ -298,10 +308,30 @@ pub(crate) fn queue_verdict(queues: &[WindowsPrinter], wanted: Option<&str>) -> 
 
 /// 设备中心「联机测试」的队列机分支：只枚举并解读队列状态，**不提交作业**。
 /// 打一张测试页要占纸，与"改配置不该浪费一张票"（前端 `verifyReceiptPrinter` 只发状态查询）同一条纪律。
-pub async fn probe_queue(wanted: Option<String>) -> Result<QueueVerdict, String> {
-    tauri::async_runtime::spawn_blocking(move || Ok(queue_verdict(&list_queues_blocking()?, wanted.as_deref())))
-        .await
-        .map_err(|e| format!("队列探测任务失败: {e}"))?
+///
+/// `paper`（0.1mm 宽高，来自台账纸型）把绿标升级成一句真话：队列通了只说明收得下作业，
+/// **直打会按台账这张纸出**，驱动认不认得它才是"能不能出对纸"。传了纸就在状态结论后追加
+/// 选纸预检（开队列 → DEVMODE 选纸 → 读回幅面，同样不建 DC 不出纸）；驱动把纸改成了别的，
+/// 整条判红——直打那道幅面核对只会以同样的理由拒打，提前在测试里说破。
+pub async fn probe_queue(wanted: Option<String>, paper: Option<(i32, i32)>) -> Result<QueueVerdict, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let queues = list_queues_blocking()?;
+        let mut v = queue_verdict(&queues, wanted.as_deref());
+        if v.ok {
+            if let (Some(tenth), Some(picked)) = (paper, picked_queue(&queues, wanted.as_deref())) {
+                match crate::queue_print::queue_paper_precheck(&picked.name, tenth) {
+                    Ok(extra) => v.message.push_str(&extra),
+                    Err(e) => {
+                        v.ok = false;
+                        v.message = e;
+                    }
+                }
+            }
+        }
+        Ok(v)
+    })
+    .await
+    .map_err(|e| format!("队列探测任务失败: {e}"))?
 }
 
 /// 按标签反查状态位（只给下面那条 Windows 对表测试用）

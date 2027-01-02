@@ -12,8 +12,7 @@ import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, DownloadIcon, PlusIcon, Pr
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "sonner";
-import { PAPER, PAPER_KINDS } from "@/lib/constants";
-import type { PaperKind } from "@/lib/constants";
+import { PAPER_KINDS, isCustomPaperId, paperLabel, type PaperId, type PaperKind } from "@/lib/constants";
 import { api } from "@/lib/api";
 import { nativePrinter, runningInTauri, toNativePaper } from "@/lib/native";
 import { useSettings } from "@/hooks/useLookups";
@@ -45,15 +44,21 @@ import { PaperFrame, ReceiptDocument } from "./render";
 import { measureQr } from "./QrGraphic";
 import { measureCode128 } from "./code128";
 import { CODE_SCALE_DOTS, CODE_SCALE_LABEL, type CodeScale, dotsToMm, printableDots, printableMm, scaleOf } from "./code-size";
-import { contentBoxMm, DOT241_DIVISIONS, effectivePaperSpec, parseDot241Division, PAPER_SPEC, toMarginOverride } from "./paper";
+import { contentBoxMm, DOT241_DIVISIONS, effectivePaperSpec, paperSpecOf, parseDot241Division, toMarginOverride } from "./paper";
 import { activePaper, supportedPapers } from "./silent";
 import { effectiveTemplate, useReceiptStore } from "./store";
+import { useCustomPapers } from "@/lib/custom-papers";
 import type { BlockKind, CodeStyle, GridCell, ReceiptContext, ReceiptFont, ReceiptScenario, ReceiptSection, ReceiptTemplate, ScenarioSpec } from "./types";
 import { BLOCK_LABEL, CODE_STYLE_LABEL, FONT_LABEL } from "./types";
 import { displaySegments, insertMention, mapCaret, mentionAt, parseDisplay, primaryBinding, segmentDisplay, segmentsToDisplay, suspiciousParts, toDisplay, type ContentSegment } from "./content";
 
-/** 只有热敏纸能进小票机；A4 / 针式是系统打印队列的设备，不是同一台机器 */
-const THERMAL: PaperKind[] = ["thermal80", "thermal58"];
+/** 热敏两种纸（进小票机的只有它们）；A4 / 针式 / 自定义尺寸纸是系统打印队列的设备，不是同一台机器 */
+type ThermalPaper = Extract<PaperKind, "thermal58" | "thermal80">;
+const THERMAL: readonly ThermalPaper[] = ["thermal80", "thermal58"];
+/** 带类型收窄：收窄后这张纸才能交给热敏通道的 `machinePaper` */
+function isThermalPaper(p: PaperId): p is ThermalPaper {
+  return (THERMAL as readonly PaperId[]).includes(p);
+}
 const BASE_SETTINGS = "";
 type TemplateImport = { filename: string; template: ReceiptTemplate };
 
@@ -156,12 +161,18 @@ export function ReceiptTemplateEditor() {
   const [scenario, setScenario] = useState<ReceiptScenario>("weigh_order");
   const spec = useCatalogSpec(scenario);
   /** 站长在纸张标签页上手动切过的那一档；没手动切过就跟随打印机 */
-  const [pickedPaper, setPickedPaper] = useState<PaperKind | null>(null);
+  const [pickedPaper, setPickedPaper] = useState<PaperId | null>(null);
   // 当前编辑的纸型：手动切的 > 台账那台机选的纸 > 该场景出厂那张纸（没配机器时）
   const paper = pickedPaper ?? printerPaper ?? defaultTemplate(scenario).paper;
   const savedTemplates = useReceiptStore((s) => s.custom[scenario]);
-  // 已保存的共享模板可在设备接入前编辑和测试。
-  const paperTabs = PAPER_KINDS.filter((kind) => kind === paper || papers.includes(kind) || savedTemplates?.[kind]);
+  // 自定义纸的名字在站点登记表里；没登记的按尺寸叫
+  const { papers: customPapers, names: customNames } = useCustomPapers();
+  const label = (p: PaperId) => paperLabel(p, customNames);
+  const nameOf = (p: PaperId) => customPapers.find((c) => c.id === p)?.name;
+  // 已保存的共享模板可在设备接入前编辑和测试。候选：内置在前（PAPER_KINDS 顺序）、自定义纸在后；
+  // 当前纸、台账在用的纸、存过版式的纸都要有页（自定义纸的键从存过的桶里认，登记表没了它版式还在）
+  const tabCandidates = Array.from(new Set<PaperId>([...PAPER_KINDS, ...papers, ...Object.keys(savedTemplates ?? {}).filter(isCustomPaperId)]));
+  const paperTabs = tabCandidates.filter((kind) => kind === paper || papers.includes(kind) || savedTemplates?.[kind]);
 
   const [draft, setDraft] = useState<ReceiptTemplate>(() => effectiveTemplate(scenario, paper));
   const [importedFile, setImportedFile] = useState<string | null>(null);
@@ -170,7 +181,7 @@ export function ReceiptTemplateEditor() {
   const importInput = useRef<HTMLInputElement>(null);
   const [chosenPreviewZoom, setPreviewZoom] = useState<"fit" | 1>();
   // 宽纸缩进侧栏后小字难以辨认，默认以实际字号编辑，整张版式可切到适应宽度。
-  const previewZoom = chosenPreviewZoom ?? (THERMAL.includes(draft.paper) ? "fit" : 1);
+  const previewZoom = chosenPreviewZoom ?? (isThermalPaper(draft.paper) ? "fit" : 1);
   const propertiesRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const presets = useMemo(() => presetsFor(scenario, paper), [scenario, paper]);
@@ -278,7 +289,7 @@ export function ReceiptTemplateEditor() {
     setTemplateIo("export");
     try {
       const content = serializeTemplateJson(draft);
-      const filename = `磅禾打印模板-${spec.label}-${PAPER[paper]}.json`;
+      const filename = `磅禾打印模板-${spec.label}-${label(paper)}.json`;
       if (runningInTauri()) {
         const { save } = await import("@tauri-apps/plugin-dialog");
         const path = await save({ title: "导出打印模板", defaultPath: filename, filters: [{ name: "JSON 模板", extensions: ["json"] }] });
@@ -442,7 +453,7 @@ export function ReceiptTemplateEditor() {
     // 纸型由顶部标签页决定：不让草稿里残留的值把这份版式存进别的纸型格子
     save({ ...draft, paper });
     setImportedFile(null);
-    toast.success(`${PAPER[paper]} · ${spec.label}已保存，该场景用这张纸打印即取此版式`);
+    toast.success(`${label(paper)} · ${spec.label}已保存，该场景用这张纸打印即取此版式`);
   }
   function doReset() {
     if (!canEdit) {
@@ -454,7 +465,7 @@ export function ReceiptTemplateEditor() {
     setDraft(defaultTemplate(scenario, paper));
     setImportedFile(null);
     selectSection(BASE_SETTINGS);
-    toast.success(`${PAPER[paper]} · ${spec.label}已恢复出厂默认`);
+    toast.success(`${label(paper)} · ${spec.label}已恢复出厂默认`);
   }
   /**
    * 打印测试：把右侧预览（当前版式 + 样例数据）打成一张**真票**。
@@ -464,9 +475,9 @@ export function ReceiptTemplateEditor() {
    * 小票机吃不了这种纸，只能回落到窗口打印预览。
    */
   async function doPrintTest() {
-    if (!THERMAL.includes(draft.paper)) {
+    if (!isThermalPaper(draft.paper)) {
       toast.message("该纸型不走小票机", {
-        description: `${PAPER[draft.paper]}已改为窗口打印预览，小票机只支持 58 / 80 热敏纸。`,
+        description: `${label(draft.paper)}已改为窗口打印预览，小票机只支持 58 / 80 热敏纸。`,
       });
       // 与业务打印同一条通道：预览里这块纸原样进打印文档，打出来就是右侧这一版
       const node = document.getElementById("print-root");
@@ -609,13 +620,13 @@ export function ReceiptTemplateEditor() {
       */}
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b px-6 pt-3">
         <Tabs value={paper} onValueChange={(v) => {
-          setPickedPaper(v as PaperKind);
+          setPickedPaper(v as PaperId);
           setImportedFile(null);
         }} className="gap-0">
           <TabsList className="h-auto max-w-full flex-wrap justify-start">
             {paperTabs.map((k) => (
               <TabsTrigger key={k} value={k} className="flex-none text-sm">
-                {PAPER[k]}
+                {label(k)}
                 {k === printerPaper && <span className="ml-1 text-[10px] opacity-70">当前用纸</span>}
               </TabsTrigger>
             ))}
@@ -643,7 +654,7 @@ export function ReceiptTemplateEditor() {
         )}
         <p className="text-[10px] text-muted-foreground">
           {printerPaper
-            ? `改的是「${PAPER[paper]}」上存的版式，换纸型不动别的纸；打印时按默认打印机装的那张纸取对应那一套`
+            ? `改的是「${label(paper)}」上存的版式，换纸型不动别的纸；打印时按默认打印机装的那张纸取对应那一套`
             : "设备中心还没登记打印机：四种纸都可调，出纸走窗口打印预览"}
         </p>
       </div>
@@ -840,7 +851,7 @@ export function ReceiptTemplateEditor() {
                   {/* 纸型与版式都不在这里选：纸型是顶部标签页（也是存储键的一维），版式由它推——
                       旧的下拉能让人把 80 热敏的票存成 A4 版式，那是现场调不平的坑 */}
                   <p className="col-span-2 text-[10px] text-muted-foreground">
-                    纸型跟随顶部标签页（当前{PAPER[paper]}），版式按纸型自动定；要改别的纸回顶部切一格
+                    纸型跟随顶部标签页（当前{label(paper)}），版式按纸型自动定；要改别的纸回顶部切一格
                   </p>
                   <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                     补打角标
@@ -976,7 +987,7 @@ export function ReceiptTemplateEditor() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] text-muted-foreground">
-                {draft.paper === "dot241" ? DOT241_DIVISIONS[division].note : PAPER_SPEC[draft.paper].note}
+                {draft.paper === "dot241" ? DOT241_DIVISIONS[division].note : paperSpecOf(draft.paper, nameOf(draft.paper)).note}
                 {draft.marginMm
                   ? ` · 可打印 ${Math.round(geomBox.widthMm * 10) / 10}${geomBox.heightMm == null ? "" : ` × ${Math.round(geomBox.heightMm * 10) / 10}`}mm`
                   : ""}
@@ -994,9 +1005,9 @@ export function ReceiptTemplateEditor() {
           <div ref={previewRef} className="min-h-0 flex-1 overflow-auto p-3">
             {/* 出纸去向：热敏走小票机（ESC/POS 直连），A4 / 针式走系统打印队列——打印测试据此分流 */}
             <p className="mb-2 text-[10px] text-muted-foreground">
-              {THERMAL.includes(draft.paper)
+              {isThermalPaper(draft.paper)
                 ? printerNote
-                : `${PAPER[draft.paper]}不进小票机，「打印测试」将走窗口打印预览；拖动纸边那四条虚线可把可打印区域收窄，装订线压进来时用`}
+                : `${label(draft.paper)}不进小票机，「打印测试」将走窗口打印预览；拖动纸边那四条虚线可把可打印区域收窄，装订线压进来时用`}
             </p>
             <div className="receipt-layout-preview" onClick={selectFromPreview}>
               <PaperFrame
@@ -1004,7 +1015,7 @@ export function ReceiptTemplateEditor() {
                 zoom={previewZoom}
                 sheetMm={geom.heightMm}
                 marginsMm={geom.marginMm}
-                onMarginsChange={canEdit ? (m) => patch({ marginMm: toMarginOverride(PAPER_SPEC[draft.paper], m) }) : undefined}
+                onMarginsChange={canEdit ? (m) => patch({ marginMm: toMarginOverride(paperSpecOf(draft.paper), m) }) : undefined}
                 overflowTip={draft.paper === "dot241" ? `请减少行、缩小字号或换比${DOT241_DIVISIONS[division].label}更大的等分纸。` : "请减少行或缩小字号。"}
               >
                 <ReceiptDocument
@@ -1042,7 +1053,7 @@ function SectionEditor({
 }: {
   sec: ReceiptSection;
   scenario: ReceiptScenario;
-  paper: PaperKind;
+  paper: PaperId;
   /** 票面字体：格子面板里「加粗观感」那句提示只在宋体下出现，判据见 GridEditor */
   font?: ReceiptFont;
   sample: ReceiptContext;
@@ -1139,11 +1150,14 @@ function CodeEditor({
 }: {
   sec: ReceiptSection;
   scenario: ReceiptScenario;
-  paper: PaperKind;
+  paper: PaperId;
   sample: ReceiptContext;
   onPatch: (p: Partial<ReceiptSection>) => void;
 }) {
   const spec = useCatalogSpec(scenario);
+  // 自定义纸的名字在站点登记表里；没登记的按尺寸叫
+  const { names: customNames } = useCustomPapers();
+  const paperName = paperLabel(paper, customNames);
   // 本场景里能当载荷用的凭据字段（约定：key 以 _code 结尾的都是"可扫码的定位符"）
   const codeFields = spec.fields.filter((f) => f.key.endsWith("_code"));
   const style: CodeStyle = sec.codeStyle ?? "qr";
@@ -1206,8 +1220,8 @@ function CodeEditor({
       {(qr != null || bar != null) && (
         <p className="text-[10px] text-muted-foreground">
           {[
-            qr ? `二维码约 ${qr.sideMm.toFixed(1)}mm 见方${qr.shrunk ? `（${PAPER[paper]}放不下，已压到 ${qr.dots} 点/模块）` : ""}` : null,
-            bar ? `条码约 ${bar.widthMm.toFixed(1)}mm 宽${bar.shrunk ? `（${PAPER[paper]}放不下，已压到 ${bar.dots.toFixed(2)} 点/模块）` : ""}` : null,
+            qr ? `二维码约 ${qr.sideMm.toFixed(1)}mm 见方${qr.shrunk ? `（${paperName}放不下，已压到 ${qr.dots} 点/模块）` : ""}` : null,
+            bar ? `条码约 ${bar.widthMm.toFixed(1)}mm 宽${bar.shrunk ? `（${paperName}放不下，已压到 ${bar.dots.toFixed(2)} 点/模块）` : ""}` : null,
           ]
             .filter(Boolean)
             .join(" · ")}

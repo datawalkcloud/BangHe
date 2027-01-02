@@ -10,7 +10,7 @@
  * 也纳入同一套模板体系，从而「每种场景都能自定义、且动态挑选字段」。
  */
 import type { ReactNode } from "react";
-import type { PaperKind } from "@/lib/constants";
+import type { PaperId } from "@/lib/constants";
 import { hasContent } from "./content";
 import type { CodeScale } from "./code-size";
 import type { MarginMm, ReceiptLayout } from "./paper";
@@ -331,8 +331,9 @@ export interface ReceiptTemplate {
   /**
    * 这张版式属于哪张纸——**存储键的第二维**（`store.ts` 的 `custom[scenario][paper]`），
    * 不是模板里一个可以随手改的字段：编辑器顶部切的就是它，打印时取的是台账那台打印机登记的纸。
+   * 内置五值之外还可能是自定义纸 `custom:宽x高`（队列机登记的尺寸纸）。
    */
-  paper: PaperKind;
+  paper: PaperId;
   /**
    * 票面版式，缺省按纸型推（热敏 → 小票风格，A4 / 针式 → 单据风格）。
    *

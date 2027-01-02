@@ -743,7 +743,12 @@ pub enum ProbePlan {
     Printer { vid: Option<u16>, pid: Option<u16> },
     /// 队列打印机（A4 激光 / 241 针式）：本机通道就是 Windows 假脱机里那条队列。
     /// `queue` 是台账点名的队列名（`rawQueue` → 设备名），`None` 由 `queue_verdict` 退到默认队列。
-    PrinterQueue { queue: Option<String> },
+    /// `paper_tenth` 是台账纸型那张纸的宽高（0.1mm），联机测试据此做选纸预检；
+    /// 卷纸/脏值为 `None`（没有定长可核对，随打印机自身配置）。
+    PrinterQueue {
+        queue: Option<String>,
+        paper_tenth: Option<(i32, i32)>,
+    },
     /// 精伦 Routon 读卡器：读 SAM 号即算联机
     IdCard,
     /// 地磅：本机通道就是那条串口读数流（正在收数即在线；没在流时一次性开端口试读几帧）
@@ -777,6 +782,39 @@ fn parse_hex_u16(v: Option<&serde_json::Value>) -> Option<u16> {
         }
         _ => None,
     }
+}
+
+/// 台账纸型 → 这台机该按哪张纸出纸的实寸（宽、高，0.1mm）。与前端 `effectivePaperSpec` 同口径：
+/// A4/A5 查表；dot241 高度随站点参数 `print_dot241_division`（缺省二等分，与 `parseDot241Division` 一致）；
+/// `custom:WxH` 从 id 里读；热敏卷纸与脏值 → None（没有定长可核对，随打印机自身配置）。
+/// 只服务联机测试的选纸预检——直打吃的是前端现算的 mm，不在这里二次查表。
+pub fn ledger_paper_tenth(conn: &Connection, paper: Option<&str>) -> Option<(i32, i32)> {
+    match paper? {
+        "A4" => Some((2100, 2970)),
+        "A5" => Some((1480, 2100)),
+        "dot241" => Some((2410, dot241_division_tenth(conn))),
+        s if s.starts_with("custom:") => crate::queue_print::custom_paper_tenth_mm(s),
+        _ => None,
+    }
+}
+
+/// 241 连续纸的等分档 → 单张高度（0.1mm）：整张 279.4 / 二等分 139.7 / 三等分 93.1，
+/// 与前端 `DOT241_DIVISIONS` 逐字一致；认不出的值退二等分。
+fn dot241_division_tenth(conn: &Connection) -> i32 {
+    conn.query_row(
+        "SELECT value_json FROM app_setting WHERE key = 'print_dot241_division'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+    .and_then(|v| v.as_str().map(str::to_string))
+    .map(|d| match d.as_str() {
+        "full" => 2794,
+        "third" => 931,
+        _ => 1397,
+    })
+    .unwrap_or(1397)
 }
 
 /// 决定"这台机能不能真探"。判据是台账里的 `kind` + `driver`，不是前端传什么就探什么。
@@ -814,7 +852,11 @@ pub fn probe_plan(conn: &Connection, code: &str) -> Result<ProbePlan, String> {
         }
         let named = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let raw = d.config.get("rawQueue").and_then(|v| v.as_str()).map(str::to_string);
-        return Ok(ProbePlan::PrinterQueue { queue: named(raw).or_else(|| named(Some(d.name.clone()))) });
+        let paper_tenth = ledger_paper_tenth(conn, d.config.get("paper").and_then(|v| v.as_str()));
+        return Ok(ProbePlan::PrinterQueue {
+            queue: named(raw).or_else(|| named(Some(d.name.clone()))),
+            paper_tenth,
+        });
     }
     // 精伦走进程内 Sdtapi.dll 直调，读得到 SAM 号才算通（见 crate::idcard 头注）
     if d.kind == "idcard" && d.driver.starts_with("routon") {
@@ -992,10 +1034,12 @@ pub async fn device_test(app: AppHandle, code: String) -> Result<DeviceTestOutco
                 }
             }
         },
-        ProbePlan::PrinterQueue { queue } => match crate::printer::probe_queue(queue).await {
-            Err(e) => (false, e),
-            Ok(v) => (v.ok, v.message),
-        },
+        ProbePlan::PrinterQueue { queue, paper_tenth } => {
+            match crate::printer::probe_queue(queue, paper_tenth).await {
+                Err(e) => (false, e),
+                Ok(v) => (v.ok, v.message),
+            }
+        }
         ProbePlan::IdCard => match crate::idcard::idcard_status(app.clone()).await {
             Err(e) => (false, e),
             Ok(r) => {

@@ -10,7 +10,7 @@
  */
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type { PaperKind } from "@/lib/constants";
+import type { PaperId } from "@/lib/constants";
 import type { ReceiptScenario, ReceiptTemplate } from "./types";
 import { defaultTemplate, normalizeTemplate } from "./defaults";
 import { sanitizeContents } from "./content";
@@ -40,7 +40,7 @@ interface ReceiptStore {
   thermalCols: number | null;
   setThermalCols: (n: number | null) => void;
   saveTemplate: (t: ReceiptTemplate) => void;
-  resetTemplate: (scenario: ReceiptScenario, paper: PaperKind) => void;
+  resetTemplate: (scenario: ReceiptScenario, paper: PaperId) => void;
 }
 
 export const useReceiptStore = create<ReceiptStore>()(
@@ -100,13 +100,13 @@ export const useReceiptStore = create<ReceiptStore>()(
  * 覆盖模板是历史某一刻存的，而凭票码、码下方那行字都是后来才加进默认的——
  * 只在保存时校验等于放行所有已经存好的旧模板。见 `defaults.ts::normalizeTemplate`。
  */
-export function effectiveTemplate(scenario: ReceiptScenario, paper: PaperKind): ReceiptTemplate {
+export function effectiveTemplate(scenario: ReceiptScenario, paper: PaperId): ReceiptTemplate {
   const saved = useReceiptStore.getState().custom[scenario]?.[paper];
   return normalizeTemplate(saved ?? defaultTemplate(scenario, paper));
 }
 
 /** 组件内响应式读取某场景在某张纸上生效的模板 */
-export function useReceiptTemplate(scenario: ReceiptScenario, paper: PaperKind): ReceiptTemplate {
+export function useReceiptTemplate(scenario: ReceiptScenario, paper: PaperId): ReceiptTemplate {
   const saved = useReceiptStore((s) => s.custom[scenario]?.[paper]);
   return normalizeTemplate(saved ?? defaultTemplate(scenario, paper));
 }

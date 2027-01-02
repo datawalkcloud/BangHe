@@ -9,12 +9,12 @@
  * 还要 localStorage，无头自检里读不到它。
  */
 import { defaultTemplate } from "./defaults";
-import { isPaperKind } from "@/lib/constants";
-import type { PaperKind } from "@/lib/constants";
+import { isPaperId } from "@/lib/constants";
+import type { PaperId } from "@/lib/constants";
 import type { ReceiptScenario, ReceiptTemplate } from "./types";
 
-/** v2 的存储形状：场景 → 纸型 → 用户存过的覆盖模板 */
-export type TemplateBuckets = Partial<Record<ReceiptScenario, Partial<Record<PaperKind, ReceiptTemplate>>>>;
+/** v2 的存储形状：场景 → 纸型 → 用户存过的覆盖模板（纸型键含自定义纸 `custom:宽x高`） */
+export type TemplateBuckets = Partial<Record<ReceiptScenario, Partial<Record<PaperId, ReceiptTemplate>>>>;
 
 /** 一张模板认得出自己：有区块数组。v1 的整份模板与 v2 桶里的值都满足，v2 的桶本身不满足 */
 function isTemplate(v: unknown): v is ReceiptTemplate {
@@ -37,14 +37,15 @@ export function migrateCustom(raw: unknown): TemplateBuckets {
   if (!raw || typeof raw !== "object") return next;
   for (const [scenario, value] of Object.entries(raw as Record<string, unknown>)) {
     if (isTemplate(value)) {
-      const paper = isPaperKind(value.paper) ? value.paper : defaultTemplate(scenario as ReceiptScenario).paper;
+      // 自定义纸也算认得出：几何在 id 里，登记表没了它照样能排版（见 constants.ts 的 CustomPaperId）
+      const paper = isPaperId(value.paper) ? value.paper : defaultTemplate(scenario as ReceiptScenario).paper;
       next[scenario as ReceiptScenario] = { [paper]: value };
       continue;
     }
     if (!value || typeof value !== "object") continue;
-    const bucket: Partial<Record<PaperKind, ReceiptTemplate>> = {};
+    const bucket: Partial<Record<PaperId, ReceiptTemplate>> = {};
     for (const [p, t] of Object.entries(value as Record<string, unknown>)) {
-      if (isPaperKind(p) && isTemplate(t)) bucket[p] = t;
+      if (isPaperId(p) && isTemplate(t)) bucket[p] = t;
     }
     if (Object.keys(bucket).length > 0) next[scenario as ReceiptScenario] = bucket;
   }

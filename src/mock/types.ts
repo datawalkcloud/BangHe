@@ -29,7 +29,7 @@ import type {
    UnloadWorkerType,
    OutboundSaleMode,
   PrintChannel,
-  PaperKind,
+  PaperId,
   QcDecision,
   QuickOptionKind,
   Role,
@@ -882,7 +882,7 @@ export interface PrintLog {
   doc_type: "weigh_order" | "quality_report" | "settlement_voucher" | "payment_receipt" | "outbound_order" | "outbound_voucher" | "ledger" | "daily_report";
   doc_no: string;
   copies: number;
-  paper: PaperKind;
+  paper: PaperId;
   printer_name: string;
   channel: PrintChannel;
   is_reprint: 0 | 1;
@@ -930,8 +930,11 @@ export interface AppSetting {
   value: string;
   label: string;
   group: "doc" | "weigh" | "settle" | "print" | "retain" | "session" | "other";
-  /** 纯展示层控件类型（与库里 value_type 是两回事）；warehouse＝候选取自仓房档案，参数页现取现列 */
-  kind: "text" | "number" | "bool" | "select" | "warehouse";
+  /**
+   * 纯展示层控件类型（与库里 value_type 是两回事）；warehouse＝候选取自仓房档案，参数页现取现列；
+   * custom_papers＝自定义纸型登记表（json），参数页只给摘要与「管理…」入口，增删改名走弹窗
+   */
+  kind: "text" | "number" | "bool" | "select" | "warehouse" | "custom_papers";
   options?: { value: string; label: string }[];
   hint?: string;
 }

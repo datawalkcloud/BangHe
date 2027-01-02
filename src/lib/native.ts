@@ -302,22 +302,24 @@ export const nativePrinter = {
     }),
 
   /**
-   * 队列直打（A4 激光 / 241 针式，无预览）：同一份行序列交过来，Rust 用 GDI 画进
-   * Windows 打印队列。**没有 paper 参数是刻意的**——纸型、托盘、方向全随打印机自身配置，
-   * 程序不越权替现场选纸。
+   * 队列直打（A4 激光 / 241 针式 / 自定义尺寸纸，无预览）：同一份行序列交过来，Rust 用 GDI 画进
+   * Windows 打印队列。**纸按台账登记的那张出**：`paper` 是这张纸的宽高（mm），Rust 把它写进
+   * 打印机 DEVMODE 再建 DC；驱动不认这个尺寸时那边报 ok=false，不会悄悄按打印机的默认纸打。
+   * 不传 `paper` = 随打印机自身配置（卷纸这类没有定长的纸才这样）。
    *
    * `printer` 缺省 = 系统默认打印机；传台账里登记的队列名（设备中心「本机打印机队列」
    * 回填的 `rawQueue`）则指哪台打哪台。ok=true 只代表"任务已进队列"，不代表纸已出。
    */
   receiptToQueue: (
     lines: NativePrintLine[],
-    opts?: { printer?: string | null; copies?: number },
+    opts?: { printer?: string | null; copies?: number; paper?: { widthMm: number; heightMm: number } },
   ) =>
     call<NativePrintOutcome>("print_receipt_queue", {
       input: {
         lines,
         printer: opts?.printer ?? null,
         copies: opts?.copies ?? null,
+        paper: opts?.paper ?? null,
       },
     }),
 };

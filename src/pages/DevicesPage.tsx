@@ -34,10 +34,11 @@ import { IdCardText } from "@/components/business/IdCardText";
 import { IpCameraLive, ipCameraSpec } from "@/components/business/IpCameraLive";
 import { PtzPad } from "@/components/business/PtzPad";
 import { MEDIUM, READER_DRIVER_IDS, readerFields, readerSpec } from "@/lib/card-reader";
-import { ESCPOS_DRIVERS, PAPER_COLS, papersForDriver, parseHex, stamp, verifyReceiptPrinter, type PrintVerify } from "@/lib/print-guard";
+import { ESCPOS_DRIVERS, QUEUE_DRIVERS, PAPER_COLS, paperAllowedForDriver, papersForDriver, parseHex, stamp, verifyReceiptPrinter, type PrintVerify } from "@/lib/print-guard";
+import { customPaperNames, useCustomPapers, type CustomPaper } from "@/lib/custom-papers";
 import type { DeviceConfig } from "@/mock/types";
-import type { DeviceKind, DeviceStatus, PaperKind, Tone } from "@/lib/constants";
-import { DEVICE_KIND, DEVICE_STATUS, PAPER, ROLE, TONE_DOT, TONE_TEXT } from "@/lib/constants";
+import type { DeviceKind, DeviceStatus, Tone } from "@/lib/constants";
+import { DEVICE_KIND, DEVICE_STATUS, isCustomPaperId, paperLabel, ROLE, TONE_DOT, TONE_TEXT } from "@/lib/constants";
 import { orDash, weight, weightUnit, weightUnitLabel } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { exportCsvFile } from "@/lib/export-csv";
@@ -46,6 +47,7 @@ import { useDeviceStore, useScaleTick, reloadScaleStream, type ReaderProbe } fro
 import { DeviceStatusLight, ToneBadge } from "@/components/business/badges";
 import { Choose } from "@/components/business/Choose";
 import { PAGE_CARD, CallOut, EmptyState, InfoGrid, PageHeader, SectionTitle } from "@/components/business/layout";
+import { CustomPapersDialog } from "@/components/print/CustomPapersDialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -191,13 +193,16 @@ const DRIVER_LABEL: Record<string, string> = {
   raw_escp: "241 针式（打印队列）",
 };
 
-/** 驱动下拉下的一句人话：四个打印机选项的差别只在出纸通道和机器类型（判据见 print-guard 的 ESCPOS_DRIVERS） */
+/** 驱动下拉下的一句人话：四个打印机选项的差别只在出纸通道和机器类型（判据见 print-guard 的 ESCPOS_DRIVERS / QUEUE_DRIVERS） */
 const PRINTER_DRIVER_HINT: Record<string, string> = {
   escpos_usbprint: "字节直写 usbprint.sys、按 VID/PID 寻址，不经打印队列；可做联机 / 缺纸检测。",
   raw_escpos: "1.1.0 的旧标识，与「USB 热敏小票机（ESC/POS 直连）」完全等价；新登记请选上一项。",
-  preview: "走 Windows 打印队列（GDI）直打，纸型 / 托盘随打印机自身设置，程序不选纸（支持 A4 / A5）。",
-  raw_escp: "同样走 Windows 打印队列，只是纸型按 241 连续纸登记。",
+  preview: "走 Windows 打印队列（GDI）直打；A4 / A5 或自定义尺寸纸，直打时按台账登记的这张纸出纸。",
+  raw_escp: "同样走 Windows 打印队列；241 连续纸（按站点等分定高）或自定义尺寸纸，直打时按台账登记的这张纸出纸。",
 };
+
+/** 纸型下拉末项「管理自定义纸型…」的值——是入口不是纸，`fieldsFor` 的候选里永远没有它 */
+const MANAGE_CUSTOM_PAPERS = "__manage__";
 
 function driverLabel(driver: string): string {
   return DRIVER_LABEL[driver] ?? driver;
@@ -355,13 +360,17 @@ function networkCameraFields(driver: string, advanced: boolean): FieldSpec[] {
   return advanced ? [...base, ...onvifAdvanced] : base;
 }
 
-/** 一栏关键参数随驱动动态化：打印机纸型、本机摄像头靠扫描回填（无需手填 host），其余照 DEVICE_SPEC 原样 */
-function fieldsFor(kind: DeviceKind, driver: string, camAdvanced: boolean): FieldSpec[] {
+/**
+ * 一栏关键参数随驱动动态化：打印机纸型、本机摄像头靠扫描回填（无需手填 host），其余照 DEVICE_SPEC 原样。
+ * 队列机（激光 / 喷墨 / 241 针式）的纸型候选还接上站点登记表里的自定义尺寸纸（`lib/custom-papers`）。
+ */
+function fieldsFor(kind: DeviceKind, driver: string, camAdvanced: boolean, customPapers: readonly CustomPaper[] = []): FieldSpec[] {
   if (kind === "printer") {
-    const options = papersForDriver(driver);
-    // 落库仍是 A4/dot241/thermal80/thermal58 这些原值，磅员看到的是纸的现场叫法
-    const optionLabels = Object.fromEntries(options.map((o) => [o, PAPER[o as PaperKind]]));
-    return [{ key: "paper", label: "纸型", options, optionLabels, required: true }];
+    const options = papersForDriver(driver, customPapers.map((p) => p.id));
+    // 落库仍是 A4/dot241/thermal80/thermal58/custom:宽x高 这些原值，磅员看到的是纸的现场叫法
+    const names = customPaperNames(customPapers);
+    const optionLabels = Object.fromEntries(options.map((o) => [o, paperLabel(o, names)]));
+    return [{ key: "paper", label: "纸型", options: options as string[], optionLabels, required: true }];
   }
   if (kind === "camera") {
     if (driver === "local_uvc") return [];
@@ -576,7 +585,8 @@ export function DevicesPage() {
     }
     setForm((f) => {
       const cfg = { ...f.cfg };
-      if (f.kind === "printer" && cfg.paper && !papersForDriver(driver).includes(cfg.paper as PaperKind)) delete cfg.paper;
+      // 换驱动后旧纸型装不进新机器就清掉（热敏机只认 80/58、队列机才认自定义纸），交给 fieldValue 回填驱动默认纸型
+      if (f.kind === "printer" && cfg.paper && !paperAllowedForDriver(driver, cfg.paper)) delete cfg.paper;
       // 换仪表牌子就把上一台手选的量纲清掉，回到「跟随型号」：耀华预设是 kg、柯力与顶松是 t，
       // 手选值跟着人走会把上一台的「吨」带到新换的 kg 仪表上——那是 1000 倍且校验拦不住的错
       if (f.kind === "scale") delete cfg.unit;
@@ -905,7 +915,10 @@ export function DevicesPage() {
     return "";
   }, [printScan, form.driver, form.cfg]);
 
-  const addFields = fieldsFor(form.kind, form.driver, camAdvanced);
+  // 站点自定义纸型登记表：队列机的纸型下拉接上它；「管理…」入口开弹窗，新建成功就直接选中新纸
+  const { papers: customPapers } = useCustomPapers();
+  const [customPapersOpen, setCustomPapersOpen] = useState(false);
+  const addFields = fieldsFor(form.kind, form.driver, camAdvanced, customPapers);
   // 校验错误按字段归位：红框 + 紧贴控件的红字标在出错的表单项上，不在抽屉底部聚合清单
   const trimmedCode = form.code.trim();
   const nameErr = !form.name.trim() ? "名称必填" : "";
@@ -1583,7 +1596,11 @@ export function DevicesPage() {
             {/* 新增相机且走一键向导（未展开手填）时，地址/账号这些手填字段先藏起来；
                 内网探测类驱动才有这层折叠，mock 等仍需手填的驱动照常显示。 */}
             {!(form.kind === "camera" && !isEdit && !camManual && CAMERA_DETECT_DRIVERS.includes(form.driver)) &&
-              addFields.map((f) => (
+              addFields.map((f) => {
+                // 队列机的纸型下拉末项是入口不是值：选中即开管理弹窗，纸型本身不动
+                const managesPapers = form.kind === "printer" && f.key === "paper" && QUEUE_DRIVERS.includes(form.driver);
+                const isCustomPaper = isCustomPaperId(fieldValue(f));
+                return (
                 <Label key={f.key} className="flex flex-col gap-1 text-xs text-muted-foreground">
                   {f.label}
                   {f.required ? " *" : ""}
@@ -1592,8 +1609,17 @@ export function DevicesPage() {
                       aria-label={f.label}
                       invalid={!!dynErr.get(f.key)}
                       value={fieldValue(f)}
-                      onChange={(v) => patchCfg(f.key, v)}
-                      options={f.options.map((o) => ({ value: o, label: f.optionLabels?.[o] ?? o }))}
+                      onChange={(v) => {
+                        if (managesPapers && v === MANAGE_CUSTOM_PAPERS) {
+                          setCustomPapersOpen(true);
+                          return;
+                        }
+                        patchCfg(f.key, v);
+                      }}
+                      options={[
+                        ...f.options.map((o) => ({ value: o, label: f.optionLabels?.[o] ?? o })),
+                        ...(managesPapers ? [{ value: MANAGE_CUSTOM_PAPERS, label: "＋ 管理自定义纸型…" }] : []),
+                      ]}
                     />
                   ) : (
                     <Input
@@ -1605,9 +1631,17 @@ export function DevicesPage() {
                       className="tnum text-sm font-mono"
                     />
                   )}
+                  {managesPapers && (
+                    <span className="text-[11px] font-normal leading-snug">
+                      {isCustomPaper
+                        ? "静默直打时按这张纸的宽 × 高出纸（程序写进打印机设置）；驱动不认这个尺寸会报错不出纸。"
+                        : "静默直打时按这张纸出纸；要别的尺寸选末项「管理自定义纸型」登记一张。"}
+                    </span>
+                  )}
                   {!!dynErr.get(f.key) && <span className="text-destructive">{dynErr.get(f.key)}</span>}
                 </Label>
-              ))}
+                );
+              })}
 
             <Label className="flex items-center gap-2 text-xs text-muted-foreground">
               <Switch checked={form.isDefault} onCheckedChange={(v) => patchDeviceForm({ isDefault: v === true })} aria-label="设为默认" />
@@ -1645,6 +1679,14 @@ export function DevicesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* 自定义纸型登记表：队列机纸型下拉的末项入口；新建成功就直接选进当前表单 */}
+      <CustomPapersDialog
+        open={customPapersOpen}
+        onOpenChange={setCustomPapersOpen}
+        devices={devices}
+        onCreated={(id) => patchCfg("paper", id)}
+      />
 
       <Dialog
         open={pendingDelete !== null}

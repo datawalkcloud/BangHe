@@ -6,8 +6,8 @@
  * 预览是 0.35mm/模块、纸上是 3 点（0.375mm），两边永远差一点，而这一点正是"预览扫得动、
  * 纸上扫不动"的来源。所以这里把点当基本单位，毫米一律由 `DOT_MM` 乘出来。
  */
-import type { PaperKind } from "@/lib/constants";
-import { isRollPaper, PAPER_SPEC } from "./paper";
+import type { PaperId, PaperKind } from "@/lib/constants";
+import { isRollPaper, paperSpecOf } from "./paper";
 
 /** 203dpi 热敏机一个点的物理边长（mm） */
 export const DOT_MM = 0.125;
@@ -62,14 +62,20 @@ export const dotsToMm = (dots: number) => dots * DOT_MM;
  * 站点把 241 的正文收窄了，码的预算就得跟着收：否则码按 221mm 铺满，右半截正好落进被让开的那条边里，
  * 纸上就是"预览扫得动、出纸缺一角"。热敏那一档仍取机内栅格与它的较小值——机头打不到的地方给多少都不印。
  */
-export function printableDots(paper: PaperKind, contentMm?: number): number {
-  const base = paper === "thermal58" ? 384 : paper === "thermal80" ? 512
-    : Math.round((PAPER_SPEC[paper].widthMm - PAPER_SPEC[paper].marginMm.left - PAPER_SPEC[paper].marginMm.right) / DOT_MM);
+export function printableDots(paper: PaperId, contentMm?: number): number {
+  let base: number;
+  if (paper === "thermal58") base = 384;
+  else if (paper === "thermal80") base = 512;
+  else {
+    // 定长纸（内置 A4 / A5 / 241 与自定义尺寸）按纸的 mm 几何换算，判据见 paper.ts::paperSpecOf
+    const s = paperSpecOf(paper);
+    base = Math.round((s.widthMm - s.marginMm.left - s.marginMm.right) / DOT_MM);
+  }
   return contentMm != null && contentMm > 0 ? Math.min(base, Math.round(contentMm / DOT_MM)) : base;
 }
 
 /** 同上，按毫米报（编辑器里"这一档实际多大"给人的是毫米） */
-export function printableMm(paper: PaperKind, contentMm?: number): number {
+export function printableMm(paper: PaperId, contentMm?: number): number {
   return dotsToMm(printableDots(paper, contentMm));
 }
 
@@ -80,13 +86,13 @@ export function printableMm(paper: PaperKind, contentMm?: number): number {
  * 它和纸宽不是一回事，两者都可能是窄的那一方：80 纸 640 点比 576 点宽（纸边各 4mm 打不到），
  * 58 纸 464 点比 576 点窄（机身有 10mm 宽的纸边用不上）。码的横向落点算的就是这个差。
  */
-export function headDots(paper: PaperKind): number {
+export function headDots(paper: PaperId): number {
   return paper === "thermal58" ? 384 : 576;
 }
 
 /** 卷纸的整幅点宽（含纸边那圈不可用区）：58 → 464，80 → 640。定长纸返回 0（不参与热敏落点） */
-export function rollDots(paper: PaperKind): number {
-  return isRollPaper(paper) ? Math.round(PAPER_SPEC[paper].widthMm / DOT_MM) : 0;
+export function rollDots(paper: PaperId): number {
+  return isRollPaper(paper) ? Math.round(paperSpecOf(paper).widthMm / DOT_MM) : 0;
 }
 
 /**
@@ -107,7 +113,7 @@ export function rollDots(paper: PaperKind): number {
  * 按头收会让码的右端压进纸边那圈走纸轮压着的白边（一致装态下两者的差正好被 `min` 吸收，
  * 所以 58/80 热敏票面的预算数值与改前完全相同）。
  */
-export function codeBudgetDots(paper: PaperKind, machinePaper?: PaperKind): number {
+export function codeBudgetDots(paper: PaperId, machinePaper?: PaperKind): number {
   const base = printableDots(paper);
   return machinePaper ? Math.min(base, printableDots(machinePaper)) : base;
 }
@@ -119,7 +125,7 @@ export function codeBudgetDots(paper: PaperKind, machinePaper?: PaperKind): numb
  * 装态都成立：卷比头宽时纸从两边各探出一点，卷比头窄时纸缩在头的中段。
  * 结论是那句关键的：**卷的中线与头的中线是同一条线**。
  */
-export function rollLeftDots(paper: PaperKind, machinePaper?: PaperKind): number {
+export function rollLeftDots(paper: PaperId, machinePaper?: PaperKind): number {
   return (headDots(machinePaper ?? paper) - rollDots(paper)) / 2;
 }
 
@@ -150,7 +156,7 @@ export function rollLeftDots(paper: PaperKind, machinePaper?: PaperKind): number
  * `machinePaper ?? paper`：出的是卷纸就居中，出的是定长纸（走打印队列、可打区由驱动给）
  * 才返回 0。装态一致时（票面纸型 = 机器纸型）这个值与改前完全相同，老站点分毫不动。
  */
-export function codeOffsetDots(codeDots: number, paper: PaperKind, machinePaper?: PaperKind): number {
+export function codeOffsetDots(codeDots: number, paper: PaperId, machinePaper?: PaperKind): number {
   const out = machinePaper ?? paper; // 码真正落在的那张纸
   if (!isRollPaper(out)) return 0; // 定长纸走打印队列，落点由驱动的可打区说了算，见 queue_print.rs
   const head = headDots(out);

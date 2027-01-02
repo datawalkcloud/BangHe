@@ -207,7 +207,7 @@ import type {
   UnloadSettleInput,
   UnloadWorker,
 } from "./types";
-import type { CardStatus, DeviceStatus, FundAccount, FundAccountSaveInput, OrderStatus, PaperKind, PaymentMethod, PaymentMethodDef, PrintChannel } from "@/lib/constants";
+import type { CardStatus, DeviceStatus, FundAccount, FundAccountSaveInput, OrderStatus, PaperId, PaymentMethod, PaymentMethodDef, PrintChannel } from "@/lib/constants";
 import { DEFAULT_GRADE_TEMPLATE, PARTY_TYPE, VOID_REASON_MIN } from "@/lib/constants";
 import { defaultGrants, permissionCatalog, type RbacMatrix } from "@/lib/rbac-defaults";
 import { CUSTOM_FIELD_ENTITY } from "./types";
@@ -3759,7 +3759,7 @@ export const api = {
   },
 
   /** 打印留痕：真实实现走三通道，这里只记一条日志 */
-  async logPrint(input: { doc_type: PrintLog["doc_type"]; doc_no: string; paper: PaperKind; printer_name: string; channel: PrintChannel; is_reprint: boolean; operator_id: number }): Promise<void> {
+  async logPrint(input: { doc_type: PrintLog["doc_type"]; doc_no: string; paper: PaperId; printer_name: string; channel: PrintChannel; is_reprint: boolean; operator_id: number }): Promise<void> {
     await sleep(200);
     const now = localIso(new Date());
     printLogs.push({

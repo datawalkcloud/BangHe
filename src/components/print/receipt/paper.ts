@@ -5,7 +5,7 @@
  * 屏幕上按 mm 排版（96dpi 下 1mm 恰为 96/25.4 px），打印时把 @page 设成同尺寸、
  * 边距交给页面自身的 padding。于是"选 58 热敏"就是真的 58mm 宽，而不是一个近似的像素值。
  */
-import type { PaperKind } from "@/lib/constants";
+import { isPaperKind, parseCustomPaper, type PaperId, type PaperKind } from "@/lib/constants";
 
 export interface MarginMm {
   top: number;
@@ -65,6 +65,31 @@ export const PAPER_SPEC: Record<PaperKind, PaperSpec> = {
     note: "58 热敏 · 宽 58 mm 卷纸，长度随内容",
   },
 };
+
+/** 自定义纸的默认边距（四边同值）：激光/喷墨的可打区普遍离纸边 4~6mm，留 10mm 给预印版式也够 */
+const CUSTOM_PAPER_MARGIN_MM = 10;
+
+/**
+ * 任何一张纸的几何：内置五值查 `PAPER_SPEC`，自定义纸（`custom:<宽>x<高>`）按 id 里的尺寸推。
+ * 自定义纸一律是定长纸——卷纸宽度是机身属性，没有「自定义一卷」这回事。
+ *
+ * `name` 是登记表里的名字，只进 `note` 那行说明；不传就按尺寸叫。格式不对的 `custom:` 串
+ * （上游该用 `isPaperId` 拦下的）退回 A4 几何——排版照常出纸，不至于整张票空白。
+ */
+export function paperSpecOf(paper: PaperId, name?: string): PaperSpec {
+  if (isPaperKind(paper)) return PAPER_SPEC[paper];
+  const size = parseCustomPaper(paper);
+  if (!size) return PAPER_SPEC.A4;
+  const { widthMm, heightMm } = size;
+  const who = name?.trim() || "自定义";
+  return {
+    widthMm,
+    heightMm,
+    marginMm: { top: CUSTOM_PAPER_MARGIN_MM, right: CUSTOM_PAPER_MARGIN_MM, bottom: CUSTOM_PAPER_MARGIN_MM, left: CUSTOM_PAPER_MARGIN_MM },
+    cssSize: `${widthMm}mm ${heightMm}mm`,
+    note: `${who} · ${widthMm} × ${heightMm} mm 定长纸`,
+  };
+}
 
 /**
  * 241 针式连续纸的「等分」是**纵向切纸高度**，不是横向分栏：
@@ -174,14 +199,14 @@ export function parseDot241Division(v: unknown): Dot241Division {
   return v === "full" || v === "third" ? v : "half";
 }
 
-/** 取某张纸在站点当前等分下的真实几何；非 241 纸原样返回 */
-export function effectivePaperSpec(kind: PaperKind, division: Dot241Division, marginOverride?: Partial<MarginMm>): PaperSpec {
+/** 取某张纸在站点当前等分下的真实几何；非 241 纸原样返回（自定义纸的几何在 id 里，见 `paperSpecOf`） */
+export function effectivePaperSpec(kind: PaperId, division: Dot241Division, marginOverride?: Partial<MarginMm>): PaperSpec {
   const base = kind === "dot241"
     ? (() => {
         const h = DOT241_DIVISIONS[division].heightMm;
         return { ...PAPER_SPEC.dot241, heightMm: h, cssSize: `241mm ${h}mm`, note: DOT241_DIVISIONS[division].note };
       })()
-    : PAPER_SPEC[kind];
+    : paperSpecOf(kind);
   return marginOverride ? { ...base, marginMm: resolveMarginMm(base, marginOverride) } : base;
 }
 
@@ -191,11 +216,11 @@ export const MM_TO_PX = 96 / 25.4;
 export const mmToPx = (mm: number) => mm * MM_TO_PX;
 
 /** 纸张在屏幕上的像素宽度 */
-export const paperPxWidth = (kind: PaperKind) => mmToPx(PAPER_SPEC[kind].widthMm);
+export const paperPxWidth = (kind: PaperId) => mmToPx(paperSpecOf(kind).widthMm);
 
 /** 纸张在屏幕上的像素高度（卷纸为 null） */
-export const paperPxHeight = (kind: PaperKind) => {
-  const h = PAPER_SPEC[kind].heightMm;
+export const paperPxHeight = (kind: PaperId) => {
+  const h = paperSpecOf(kind).heightMm;
   return h == null ? null : mmToPx(h);
 };
 
@@ -213,7 +238,7 @@ export const LAYOUT: Record<ReceiptLayout, string> = {
 };
 
 /** 卷纸：高度随内容走，打印时按实测内容高度给 @page 一个精确高度 */
-export const isRollPaper = (kind: PaperKind) => PAPER_SPEC[kind].heightMm == null;
+export const isRollPaper = (kind: PaperId) => paperSpecOf(kind).heightMm == null;
 
-/** 纸型决定的默认版式：热敏 → 小票；A4 / A5 / 针式 → 单据 */
-export const defaultLayout = (kind: PaperKind): ReceiptLayout => (isRollPaper(kind) ? "receipt" : "sheet");
+/** 纸型决定的默认版式：热敏 → 小票；A4 / A5 / 针式 / 自定义定长纸 → 单据 */
+export const defaultLayout = (kind: PaperId): ReceiptLayout => (isRollPaper(kind) ? "receipt" : "sheet");

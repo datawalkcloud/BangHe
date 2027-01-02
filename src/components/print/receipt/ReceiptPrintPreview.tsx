@@ -11,23 +11,23 @@
  *  - `preview`（窗口预览）：走 `printPage.ts` 的离屏 iframe 通道，把预览里那张纸原样送进
  *    打印文档——改纸型 / 改版式后预览怎么变，纸上就怎么变；
  *  - `pdf_silent`（静默直打）：Rust 用 GDI 把同一份行序列画到打印机 DC 提交假脱机，
- *    纸型、托盘、方向一概不传，以打印机自身配置为准（连续纸、预印纸要的是这一条）；
+ *    纸按台账登记的那张交给驱动（宽高写进 DEVMODE，`queue_print.rs`），驱动不认这个尺寸就报错不出纸；
  *  - `raw`：ESC/POS 直连**小票机**，票面按当前模板现排（`escpos.ts`），只能吃热敏纸。
  */
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { PAPER } from "@/lib/constants";
-import type { PaperKind, PrintChannel } from "@/lib/constants";
+import { paperLabel, type PaperId, type PrintChannel } from "@/lib/constants";
 import type { DeviceConfig } from "@/mock/types";
 import { nativePrinter, toNativePaper } from "@/lib/native";
 import { useSetting } from "@/hooks/useLookups";
+import { useCustomPapers } from "@/lib/custom-papers";
 import { PrintPreview } from "../PrintPreview";
 import { printJob } from "../printPage";
 import { receiptLines } from "./escpos";
 import { defaultTemplate } from "./defaults";
 import { PaperFrame, ReceiptDocument, docMeta } from "./render";
 import { activePaper, resolveDirectTarget, supportedPapers } from "./silent";
-import { contentBoxMm, DOT241_DIVISIONS, effectivePaperSpec, parseDot241Division, PAPER_SPEC } from "./paper";
+import { contentBoxMm, DOT241_DIVISIONS, effectivePaperSpec, paperSpecOf, parseDot241Division } from "./paper";
 import { useReceiptStore, useReceiptTemplate } from "./store";
 import type { ReceiptContext, ReceiptScenario } from "./types";
 
@@ -55,10 +55,14 @@ export function ReceiptPrintPreview({
 }) {
   // 用哪张纸由台账里默认那台打印机决定；一台都没登记（浏览器演示 / 还没配机器）才回落到该场景出厂那张纸
   const printerPaper = activePaper(devices);
-  const [paper, setPaper] = useState<PaperKind>(printerPaper ?? defaultTemplate(scenario).paper);
+  const [paper, setPaper] = useState<PaperId>(printerPaper ?? defaultTemplate(scenario).paper);
   useEffect(() => {
     if (printerPaper) setPaper(printerPaper);
   }, [printerPaper]);
+  // 自定义纸的名字在站点登记表里；没登记的按尺寸叫
+  const { papers: customPapers, names: customNames } = useCustomPapers();
+  const label = (p: PaperId) => paperLabel(p, customNames);
+  const noteOf = (p: PaperId) => paperSpecOf(p, customPapers.find((c) => c.id === p)?.name).note;
   // 纸型是模板的存储键：弹窗里换纸型 = 换那张纸的模板，预览与出纸跟着同一份版式走
   const tpl = useReceiptTemplate(scenario, paper);
   // 站点级实测列数；null = 按纸型标称。见 store.ts 的说明
@@ -73,27 +77,29 @@ export function ReceiptPrintPreview({
    * 三条通道各自落地；返回 false = 没出纸，PrintPreview 据此跳过留痕（不留"已打印但纸上空白"的假账）。
    * 失败提示在这里给全，所以 PrintPreview 侧不再叠一层。
    */
-  async function handlePrint(channel: PrintChannel, p: PaperKind): Promise<boolean> {
+  async function handlePrint(channel: PrintChannel, p: PaperId): Promise<boolean> {
     if (channel === "pdf_silent") {
-      // GDI 那条只把行序列交给驱动，grid 区块会降级成「标签 + 值」文字行，
-      // 三等分纸又随驱动默认纸型走——表格票或整张/三等分纸都不能悄悄走这条。
-      if (p === "dot241" && (tpl.sections.some((s) => s.kind === "grid") || division !== "half")) {
+      // GDI 那条只把行序列交给驱动，grid 区块会降级成「标签 + 值」文字行——表格票不能悄悄走这条。
+      // （等分纸以前也拦：那时纸高随驱动默认走；现在纸高由台账定、程序写进 DEVMODE，不必再拦）
+      if (p === "dot241" && tpl.sections.some((s) => s.kind === "grid")) {
         toast.error("这张 241 表格票不能静默直打", {
-          description: "静默通道不画格线、也不按等分改纸高；请在「窗口预览」里确认版式后出纸。",
+          description: "静默通道不画格线；请在「窗口预览」里确认版式后出纸。",
         });
         return false;
       }
-      // 队列机的 GDI 直打：纸面交给驱动，程序不选纸。要的就是"连续纸不弹框、按打印机配置走"
       const target = resolveDirectTarget(devices, p);
       if (target.kind !== "queue") {
-        toast.error("静默直打只吃打印队列机（A4/A5 激光 / 241 针式）", {
+        toast.error("静默直打只吃打印队列机（A4/A5 激光 / 241 针式 / 自定义尺寸纸）", {
           description: target.deviceName ? `台账里默认那台「${target.deviceName}」是热敏直连机，请改用「RAW 直连」。` : "设备中心里没有登记可用的队列机，请改用「窗口预览」。",
         });
         return false;
       }
-      // 队列机不传 machinePaper——可打区是驱动给的，落点不归我们算（与 silent.ts 同一口径）
+      // 队列直打按**这张纸**出：宽高交给驱动（queue_print.rs 写进 DEVMODE），驱动不认这个尺寸
+      // 那边直接报错不出纸——不会悄悄按打印机的默认纸打。卷纸没有定长，不传纸、随打印机配置
+      const spec = effectivePaperSpec(p, division, tpl.marginMm);
       const res = await nativePrinter.receiptToQueue(receiptLines(tpl, { ...context, reprint: isReprint }), {
         printer: target.printer ?? null,
+        paper: spec.heightMm == null ? undefined : { widthMm: spec.widthMm, heightMm: spec.heightMm },
       });
       const out = res.available ? res.data : undefined;
       if (!res.available || !out?.ok) {
@@ -117,7 +123,7 @@ export function ReceiptPrintPreview({
       return true;
     }
     if (p !== "thermal80" && p !== "thermal58") {
-      toast.error(`RAW 直连只吃热敏纸，当前是${PAPER[p]}`, {
+      toast.error(`RAW 直连只吃热敏纸，当前是${label(p)}`, {
         description: "把纸型切成 58 / 80 热敏，或改用「窗口预览」通道打 A4 / A5。",
       });
       return false;
@@ -166,20 +172,20 @@ export function ReceiptPrintPreview({
             {printerPaper && paper !== printerPaper ? (
               <>
                 <br />
-                默认打印机装的是{PAPER[printerPaper]}，这一格是{PAPER[paper]}的版式
+                默认打印机装的是{label(printerPaper)}，这一格是{label(paper)}的版式
               </>
             ) : null}
           </span>
         ) : printerPaper && paper !== printerPaper ? (
           <span>
-            {PAPER_SPEC[paper].note}
+            {noteOf(paper)}
             {insetNote}
             <br />
-            默认打印机装的是{PAPER[printerPaper]}，这一格是{PAPER[paper]}的版式
+            默认打印机装的是{label(printerPaper)}，这一格是{label(paper)}的版式
           </span>
         ) : insetNote ? (
           <span>
-            {PAPER_SPEC[paper].note}
+            {noteOf(paper)}
             {insetNote}
           </span>
         ) : undefined

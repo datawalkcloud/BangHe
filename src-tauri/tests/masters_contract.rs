@@ -784,6 +784,24 @@ fn a_value_is_encoded_by_the_type_in_the_library_not_the_text_the_ui_sent() {
     assert_eq!(only(&list_settings(&conn).unwrap(), "print_paper").value, "dot241");
 }
 
+/// 自定义纸型登记表（0069 种出的 json 数组键）：库里原样存 JSON，界面读回的扁平文本也是
+/// JSON（不叠引号），前端 `lib/custom-papers.ts` 自己解析。这条往返断了，设备中心的纸型
+/// 下拉与打印模板的自定义纸张标签就全空——名字丢了不至于打错纸，但表得读得回来。
+#[test]
+fn the_custom_papers_registry_round_trips_as_json() {
+    let conn = db();
+    let a = actor();
+    assert_eq!(raw_json(&conn, "print_custom_papers"), "[]", "0069 应把这一项种成空表");
+    let val = r#"[{"id":"custom:210x140","name":"磅单二联"},"custom:241x93.1"]"#;
+    save_setting(&conn, &a, setting_input("print_custom_papers", val)).unwrap();
+    assert_eq!(raw_json(&conn, "print_custom_papers"), val);
+    assert_eq!(only(&list_settings(&conn).unwrap(), "print_custom_papers").value, val);
+
+    let e = err_of(save_setting(&conn, &a, setting_input("print_custom_papers", "custom:210x140")));
+    assert!(e.contains("JSON"), "非 JSON 值要被明确拒绝：{e}");
+    assert_eq!(raw_json(&conn, "print_custom_papers"), val, "被拒的保存不该覆盖登记表");
+}
+
 #[test]
 fn a_key_the_library_does_not_have_is_refused_in_plain_words() {
     let conn = db();

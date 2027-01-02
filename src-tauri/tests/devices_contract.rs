@@ -130,9 +130,10 @@ fn probe_plan_routes_only_drivers_with_a_real_channel() {
 
     assert_eq!(probe_plan(&conn, "prn_ticket").unwrap(), ProbePlan::Printer { vid: Some(0x0483), pid: Some(0x5720) });
     assert_eq!(probe_plan(&conn, "idcard1").unwrap(), ProbePlan::IdCard);
-    // 队列机（A4 激光 / 241 针式）的本机通道是那条 Windows 假脱机队列，探它不再等于"拿别的机器的应答糊弄"
-    assert_eq!(probe_plan(&conn, "prn_main").unwrap(), ProbePlan::PrinterQueue { queue: Some("HP LaserJet 1020".into()) });
-    assert_eq!(probe_plan(&conn, "prn_dot").unwrap(), ProbePlan::PrinterQueue { queue: Some("EPSON LQ-630K".into()) });
+    // 队列机（A4 激光 / 241 针式）的本机通道是那条 Windows 假脱机队列，探它不再等于"拿别的机器的应答糊弄"；
+    // 纸型尺寸一起带上（0.1mm），联机测试才能做选纸预检
+    assert_eq!(probe_plan(&conn, "prn_main").unwrap(), ProbePlan::PrinterQueue { queue: Some("HP LaserJet 1020".into()), paper_tenth: Some((2100, 2970)) });
+    assert_eq!(probe_plan(&conn, "prn_dot").unwrap(), ProbePlan::PrinterQueue { queue: Some("EPSON LQ-630K".into()), paper_tenth: Some((2410, 1397)) });
     assert_eq!(probe_plan(&conn, "nope").unwrap(), ProbePlan::Missing);
 
     // 既不是直连也不是队列的驱动名（历史脏数据 / 将来新增但后端还没接）仍不许凭空派发
@@ -152,14 +153,41 @@ fn probe_plan_names_the_queue_the_way_printing_does() {
     insert_device(&conn, "prn_blank", "printer", "preview", r#"{"rawQueue":"   ","paper":"A4"}"#);
     insert_device(&conn, "prn_both", "printer", "preview", r#"{"rawQueue":"Real Queue","paper":"A4"}"#);
 
-    assert_eq!(probe_plan(&conn, "prn_note").unwrap(), ProbePlan::PrinterQueue { queue: Some("台账prn_note".into()) });
-    assert_eq!(probe_plan(&conn, "prn_blank").unwrap(), ProbePlan::PrinterQueue { queue: Some("台账prn_blank".into()) });
-    assert_eq!(probe_plan(&conn, "prn_both").unwrap(), ProbePlan::PrinterQueue { queue: Some("Real Queue".into()) });
+    assert_eq!(probe_plan(&conn, "prn_note").unwrap(), ProbePlan::PrinterQueue { queue: Some("台账prn_note".into()), paper_tenth: Some((2100, 2970)) });
+    assert_eq!(probe_plan(&conn, "prn_blank").unwrap(), ProbePlan::PrinterQueue { queue: Some("台账prn_blank".into()), paper_tenth: Some((2100, 2970)) });
+    assert_eq!(probe_plan(&conn, "prn_both").unwrap(), ProbePlan::PrinterQueue { queue: Some("Real Queue".into()), paper_tenth: Some((2100, 2970)) });
 
     // 名字与 rawQueue 都空白 = 台账没这台机的队列线索，交给探测按默认队列处理（不能凭空编一个名字）
     conn.execute("UPDATE device_config SET name = '  ' WHERE code = 'prn_blank'", []).unwrap();
     conn.execute("UPDATE device_config SET config_json = '{}' WHERE code = 'prn_blank'", []).unwrap();
-    assert_eq!(probe_plan(&conn, "prn_blank").unwrap(), ProbePlan::PrinterQueue { queue: None });
+    assert_eq!(probe_plan(&conn, "prn_blank").unwrap(), ProbePlan::PrinterQueue { queue: None, paper_tenth: None });
+}
+
+/// 预检用的纸型尺寸与前端 `effectivePaperSpec` 同一口径：A4/A5 查表、dot241 随站点等分参数、
+/// `custom:WxH` 从 id 自解释地读出来（登记表丢了也能测）；热敏卷纸与不认识的脏值 → None，
+/// 没有定长可核对就不做选纸预检，而不是拿一个猜的尺寸把绿标染红。
+#[test]
+fn probe_plan_reads_the_ledger_paper_the_way_printing_computes_it() {
+    let conn = db();
+    insert_device(&conn, "prn_a5", "printer", "preview", r#"{"paper":"A5","rawQueue":"Canon LBP"}"#);
+    insert_device(&conn, "prn_dot", "printer", "raw_escp", r#"{"paper":"dot241","rawQueue":"EPSON LQ-630K"}"#);
+    insert_device(&conn, "prn_c210", "printer", "raw_escp", r#"{"paper":"custom:210x140","rawQueue":"EPSON LQ-730K"}"#);
+    insert_device(&conn, "prn_cfrac", "printer", "preview", r#"{"paper":"custom:100.5x150","rawQueue":"Brother"}"#);
+    insert_device(&conn, "prn_junk", "printer", "preview", r#"{"paper":"thermal80","rawQueue":"HP"}"#);
+    insert_device(&conn, "prn_nopaper", "printer", "preview", r#"{"rawQueue":"HP"}"#);
+
+    assert_eq!(probe_plan(&conn, "prn_a5").unwrap(), ProbePlan::PrinterQueue { queue: Some("Canon LBP".into()), paper_tenth: Some((1480, 2100)) });
+    assert_eq!(probe_plan(&conn, "prn_dot").unwrap(), ProbePlan::PrinterQueue { queue: Some("EPSON LQ-630K".into()), paper_tenth: Some((2410, 1397)) });
+    assert_eq!(probe_plan(&conn, "prn_c210").unwrap(), ProbePlan::PrinterQueue { queue: Some("EPSON LQ-730K".into()), paper_tenth: Some((2100, 1400)) });
+    assert_eq!(probe_plan(&conn, "prn_cfrac").unwrap(), ProbePlan::PrinterQueue { queue: Some("Brother".into()), paper_tenth: Some((1005, 1500)) });
+    assert_eq!(probe_plan(&conn, "prn_junk").unwrap(), ProbePlan::PrinterQueue { queue: Some("HP".into()), paper_tenth: None });
+    assert_eq!(probe_plan(&conn, "prn_nopaper").unwrap(), ProbePlan::PrinterQueue { queue: Some("HP".into()), paper_tenth: None });
+
+    // 241 装三等分还是整张是站点参数：改了设置，预检的纸高跟着变，台账一行都不用动
+    conn.execute("UPDATE app_setting SET value_json = '\"third\"' WHERE key = 'print_dot241_division'", []).unwrap();
+    assert_eq!(probe_plan(&conn, "prn_dot").unwrap(), ProbePlan::PrinterQueue { queue: Some("EPSON LQ-630K".into()), paper_tenth: Some((2410, 931)) });
+    conn.execute("UPDATE app_setting SET value_json = '\"full\"' WHERE key = 'print_dot241_division'", []).unwrap();
+    assert_eq!(probe_plan(&conn, "prn_dot").unwrap(), ProbePlan::PrinterQueue { queue: Some("EPSON LQ-630K".into()), paper_tenth: Some((2410, 2794)) });
 }
 
 /// Mock 与已停用的队列机一律不开口枚举：Mock 行背后没有能收作业的队列，

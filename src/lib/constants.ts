@@ -698,6 +698,59 @@ export function isPaperKind(v: unknown): v is PaperKind {
   return typeof v === "string" && (PAPER_KINDS as string[]).includes(v);
 }
 
+/**
+ * 自定义纸型：id 自带几何（`custom:<宽>x<高>`，mm，最多一位小数，如 `custom:210x140`）。
+ *
+ * 内置五值的 `PaperKind` 被 `schema_contract` 三方同源锁死、不能增删，所以现场自定义的尺寸走这另一套 id。
+ * 几何直接从 id 读出来——排版、打印、留痕都不用先查哪张登记表，别的机器导入同 id 的模板照样能排版；
+ * 名字另存站点参数 `print_custom_papers`（见 `lib/custom-papers`），只管显示，丢了也只是标签回落成
+ * 「自定义 W × H mm」。改尺寸 = 换一个 id（那是另一张纸），改名不动 id。
+ */
+export type CustomPaperId = `custom:${string}`;
+
+/** 任何一张纸的 id：内置五值之一，或 `custom:` 自定义纸 */
+export type PaperId = PaperKind | CustomPaperId;
+
+const CUSTOM_PAPER_RE = /^custom:(\d+(?:\.\d)?)x(\d+(?:\.\d)?)$/;
+
+export interface CustomPaperSize {
+  widthMm: number;
+  heightMm: number;
+}
+
+export function isCustomPaperId(v: unknown): v is CustomPaperId {
+  return typeof v === "string" && CUSTOM_PAPER_RE.test(v);
+}
+
+/** 内置五值或合法的自定义 id */
+export function isPaperId(v: unknown): v is PaperId {
+  return isPaperKind(v) || isCustomPaperId(v);
+}
+
+/** 从自定义 id 读出宽高；不是自定义纸（或格式不对）返回 null */
+export function parseCustomPaper(v: unknown): CustomPaperSize | null {
+  if (typeof v !== "string") return null;
+  const m = CUSTOM_PAPER_RE.exec(v);
+  return m ? { widthMm: Number(m[1]), heightMm: Number(m[2]) } : null;
+}
+
+/** 由宽高拼出自定义 id（范围由调用方先校验）；小数原样保留，210.0 这类会先归成 210 */
+export function customPaperId(widthMm: number, heightMm: number): CustomPaperId {
+  return `custom:${Number(widthMm.toFixed(1))}x${Number(heightMm.toFixed(1))}`;
+}
+
+/** 自定义纸没有登记名字时的标签 */
+export function customPaperLabel(id: CustomPaperId): string {
+  const s = parseCustomPaper(id);
+  return s ? `自定义 ${s.widthMm} × ${s.heightMm} mm` : "自定义纸型";
+}
+
+/** 任何一张纸的显示名：内置查 PAPER，自定义优先用登记表里的名字（`names` = id → 名称） */
+export function paperLabel(id: PaperId, names?: Readonly<Record<string, string>>): string {
+  if (isPaperKind(id)) return PAPER[id];
+  return names?.[id] ?? customPaperLabel(id);
+}
+
 /* -------------------------------------------------------------------- 通用 */
 
 export const TONE_BADGE: Record<Tone, string> = {

@@ -27,11 +27,12 @@ import { receiptLines } from "../../src/components/print/receipt/escpos";
 import { defaultTemplate, normalizeTemplate, acquisitionVoucherTemplate, acquisitionSheetTemplate, outboundWeighTicketTemplate, presetsFor } from "../../src/components/print/receipt/defaults";
 import { bindDict, bindingsOf, displaySegments, EST_SUFFIX, fillContent, fromDisplay, hasContent, insertMention, liftLegacyContents, mapCaret, mentionAt, parseDisplay, primaryBinding, renderContent, sanitizeContents, segmentDisplay, segmentsToDisplay, stripContents, suspiciousParts, toDisplay } from "../../src/components/print/receipt/content";
 import { migrateCustom, type TemplateBuckets } from "../../src/components/print/receipt/migrate";
-import { PAPER_KINDS } from "../../src/lib/constants";
+import { customPaperId, isPaperKind, PAPER, paperLabel, parseCustomPaper, PAPER_KINDS } from "../../src/lib/constants";
+import { paperAllowedForDriver, papersForDriver, QUEUE_DRIVERS } from "../../src/lib/print-guard";
 import { newerFactoryLayoutFor, refreshHintKey, refreshUntouchedOverrides, upgradeStoredContents } from "../../src/components/print/receipt/preset-refresh";
 import { fingerprint, matchPreset } from "../../src/components/print/receipt/preset-match";
 import { activePaper, supportedPapers } from "../../src/components/print/receipt/silent";
-import { contentBoxMm, dragMarginMm, effectivePaperSpec, PAPER_SPEC, resolveMarginMm, toMarginOverride } from "../../src/components/print/receipt/paper";
+import { contentBoxMm, defaultLayout, dragMarginMm, effectivePaperSpec, isRollPaper, PAPER_SPEC, paperSpecOf, resolveMarginMm, toMarginOverride } from "../../src/components/print/receipt/paper";
 import { SCENARIOS } from "../../src/components/print/receipt/scenarios";
 import { colEdgeAtRight, dragColWidths, placeGridCells } from "../../src/components/print/receipt/grid-layout";
 import { parseTemplateJson, serializeTemplateJson, unavailableTemplateBindings } from "../../src/components/print/receipt/template-json";
@@ -960,7 +961,7 @@ const previewShellSrc = readFileSync("src/components/print/PrintPreview.tsx", "u
 ok(
   "R16 打印弹窗的纸型候选由调用方给（台账在用的机器装得下的），弹窗不再自己列全部四种",
   /paperOptions=\{supportedPapers\(devices\)\}/.test(previewSrc) &&
-    /paperOptions: PaperKind\[\]/.test(previewShellSrc) &&
+    /paperOptions: PaperId\[\]/.test(previewShellSrc) &&
     !/Object\.keys\(PAPER\) as PaperKind\[\]/.test(previewShellSrc),
   { 调用方传候选: /paperOptions=\{supportedPapers\(devices\)\}/.test(previewSrc), 壳层仍自己列: /Object\.keys\(PAPER\) as PaperKind\[\]/.test(previewShellSrc) },
 );
@@ -1018,6 +1019,103 @@ ok(
     supportedPapers(unrecognized).includes(activePaper(unrecognized)!) &&
     activePaper(unrecognized) === "thermal80",
   { 超范围: { active: activePaper(offDriver), tabs: supportedPapers(offDriver) }, 认不出: { active: activePaper(unrecognized), tabs: supportedPapers(unrecognized) } },
+);
+
+/* ---------------- R18. 自定义纸型：几何在 id 里、名字在登记表里（队列机开放任意尺寸） */
+
+// `PaperKind` 五个字面量被 Rust 契约三方同源锁死，自定义纸走独立的 `custom:<宽>x<高>` id 空间。
+// 这一组钉的是：id 自解释（排版/打印/留痕不查登记表）、候选与放行只有一份判据、
+// 名字丢了只是标签回落——任何一条断了，现场看到的都是"下拉里没有那张纸"或"打了 A4 的废票"。
+ok(
+  "R18a parseCustomPaper ↔ customPaperId 往返：1 位小数原样进出，脏串一律 null",
+  (() => {
+    const s = parseCustomPaper("custom:210x140");
+    const f = parseCustomPaper(customPaperId(100.5, 150));
+    return !!s && s.widthMm === 210 && s.heightMm === 140 &&
+      customPaperId(s.widthMm, s.heightMm) === "custom:210x140" &&
+      !!f && f.widthMm === 100.5 && f.heightMm === 150 &&
+      // 210.0 归成 210：同一个尺寸只长出一个 id，模板格子不会分裂
+      customPaperId(210.0, 140) === "custom:210x140" &&
+      parseCustomPaper("custom:210x140.25") === null &&
+      parseCustomPaper("A4") === null &&
+      parseCustomPaper("custom:x140") === null &&
+      parseCustomPaper(null) === null;
+  })(),
+  { rt: customPaperId(100.5, 150) },
+);
+ok("R18b PAPER_KINDS 仍是五个内置值（自定义纸不挤契约锁死的那份；schema_contract 的三方同源才有得对）", PAPER_KINDS.length === 5 && PAPER_KINDS.every(isPaperKind), PAPER_KINDS);
+// 候选判据仍只有 papersForDriver 一份：登记表里的自定义接在内置后面，不传就只有内置那几档；
+// 热敏那一侧永远吃不到自定义（机身纸宽是物理属性）
+ok(
+  "R18c papersForDriver：队列机内置在前 + 自定义按传入顺序；热敏机不认自定义",
+  papersForDriver("preview").join(",") === "A4,A5" &&
+    papersForDriver("preview", ["custom:210x140", "custom:241x139.7"]).join(",") === "A4,A5,custom:210x140,custom:241x139.7" &&
+    papersForDriver("raw_escp", ["custom:210x140"]).join(",") === "dot241,custom:210x140" &&
+    papersForDriver("escpos_usbprint", ["custom:210x140"]).join(",") === "thermal80,thermal58" &&
+    QUEUE_DRIVERS.join(",") === "preview,raw_escp",
+  { preview: papersForDriver("preview", ["custom:210x140"]), escpos: papersForDriver("escpos_usbprint", ["custom:210x140"]) },
+);
+ok(
+  "R18d paperAllowedForDriver：自定义只认队列机；登记表外的合法 id 也算装得下（几何在 id 里，别的站导入照样排）",
+  paperAllowedForDriver("preview", "custom:210x140") &&
+    paperAllowedForDriver("raw_escp", "custom:210x140") &&
+    paperAllowedForDriver("preview", "custom:300x100") &&
+    !paperAllowedForDriver("escpos_usbprint", "custom:210x140") &&
+    !paperAllowedForDriver("preview", "thermal80") &&
+    !paperAllowedForDriver("preview", "100mm 神秘纸") &&
+    !paperAllowedForDriver("preview", "custom:210x140.25"),
+);
+// 台账把自定义纸登记在队列机上 → 当前用纸与标签页都认得它；同样的 id 配到热敏机 = 脏值，
+// 照 R15 的老规矩落到驱动第一档，绝不让 80 小票机"按 210×140 排版"打半张
+ok(
+  "R18e activePaper/supportedPapers 吃队列机登记的自定义纸：内置在前、自定义按首次出现",
+  activePaper([printer("preview", "custom:210x140", { is_default: 1 })]) === "custom:210x140" &&
+    activePaper([printer("escpos_usbprint", "custom:210x140", { is_default: 1 })]) === "thermal80" &&
+    JSON.stringify(supportedPapers([printer("preview", "custom:210x140", { is_default: 1 }), printer("raw_escp", "custom:241x139.7")])) ===
+      JSON.stringify(["A4", "A5", "dot241", "custom:210x140", "custom:241x139.7"]),
+  { tabs: supportedPapers([printer("preview", "custom:210x140", { is_default: 1 }), printer("raw_escp", "custom:241x139.7")]) },
+);
+// 几何从 id 现算，不查任何表：这条断了 = 换台没登记过名字的机器导入模板，排版直接回落 A4
+ok(
+  "R18f 自定义纸几何自解释：effectivePaperSpec 不查表给出 210×140、四边 10mm 默认边距、定长",
+  (() => {
+    const s = effectivePaperSpec("custom:210x140", "half");
+    return s.widthMm === 210 && s.heightMm === 140 && s.marginMm.top === 10 && s.marginMm.left === 10 && s.cssSize === "210mm 140mm";
+  })(),
+  effectivePaperSpec("custom:210x140", "half"),
+);
+ok(
+  "R18g 自定义纸是定长纸：isRollPaper=false、defaultLayout=sheet、rollDots=0（不参与热敏落点）",
+  isRollPaper("custom:210x140") === false && defaultLayout("custom:210x140") === "sheet" && rollDots("custom:210x140") === 0,
+);
+// 210 − 10 − 10 = 190mm 可打宽 = 1520 点（DOT_MM=0.125）；不是照抄 A4 的 760 点那档
+ok(
+  "R18h printableDots 对自定义按自身 mm 几何换算（210×140 → 190mm → 1520 点）",
+  printableDots("custom:210x140") === 1520 && printableMm("custom:210x140") === mm1(1520 * 0.125),
+  { dots: printableDots("custom:210x140") },
+);
+ok(
+  "R18i paperLabel：登记过叫名字、没登记按尺寸、内置照旧；note 同口径",
+  paperLabel("custom:210x140", { "custom:210x140": "磅单二联" }) === "磅单二联" &&
+    paperLabel("custom:210x140") === "自定义 210 × 140 mm" &&
+    paperLabel("A4") === PAPER.A4 &&
+    paperSpecOf("custom:210x140", "磅单二联").note === "磅单二联 · 210 × 140 mm 定长纸" &&
+    paperSpecOf("custom:210x140").note === "自定义 · 210 × 140 mm 定长纸",
+  { 无名: paperLabel("custom:210x140"), note: paperSpecOf("custom:210x140").note },
+);
+// 直打通道把这张纸的宽高交给 Rust（queue_print 写 DEVMODE + PHYSICAL* 核对）；漏传 = 悄悄按默认纸打
+ok(
+  "R18j 静默直打带台账纸的宽高：定长纸必传，卷纸才不传（native.receiptToQueue 的 paper 入参）",
+  /paper: spec\.heightMm == null \? undefined : \{ widthMm: spec\.widthMm, heightMm: spec\.heightMm \}/.test(previewSrc) &&
+    /paper\?: \{ widthMm: number; heightMm: number \}/.test(readFileSync("src/lib/native.ts", "utf8")),
+);
+// 模板存储的键认 PaperId：z.enum 五值过滤会把 custom:210x140 的格子整个丢掉（版式无声蒸发）
+const migrateSrc = readFileSync("src/components/print/receipt/migrate.ts", "utf8");
+const templateJsonSrcR18 = readFileSync("src/components/print/receipt/template-json.ts", "utf8");
+ok(
+  "R18k 模板读写认 PaperId：migrate 与导入校验都不再把自定义纸的格子当脏键丢弃",
+  /isPaperId/.test(migrateSrc) && !/isPaperKind\(/.test(migrateSrc) && /isPaperId/.test(templateJsonSrcR18) && /paper: PaperId/.test(readFileSync("src/components/print/receipt/types.ts", "utf8")),
+  { migrate: migrateSrc.match(/isPaper(Kind|Id)/g), json: templateJsonSrcR18.match(/isPaper(Kind|Id)/g) },
 );
 
 /* ---------------- S. 「载入版式预设」下拉显示哪一份：按内容撞，不按"上次点了什么" */
@@ -2202,7 +2300,7 @@ ok(
 );
 ok(
   "Y17 编辑器拖完存的是折过的内缩，不是整份四边",
-  /patch\(\{ marginMm: toMarginOverride\(PAPER_SPEC\[draft\.paper\], m\) \}\)/.test(editorSrc),
+  /patch\(\{ marginMm: toMarginOverride\(paperSpecOf\(draft\.paper\), m\) \}\)/.test(editorSrc),
 );
 
 /* ---------------- Z. 「货物类别」取商品归类（2026-12-07 改口径） */

@@ -30,8 +30,8 @@ import { api } from "@/lib/api";
 import { announce } from "@/lib/voice-prompt";
 import { runningInTauri, nativePrinter, toNativePaper } from "@/lib/native";
 import type { DeviceConfig } from "@/mock/types";
-import { isPaperKind, PAPER_KINDS, type PaperKind } from "@/lib/constants";
-import { ESCPOS_DRIVERS, papersForDriver, parseHex } from "@/lib/print-guard";
+import { PAPER_KINDS, isCustomPaperId, type CustomPaperId, type PaperId, type PaperKind } from "@/lib/constants";
+import { ESCPOS_DRIVERS, QUEUE_DRIVERS, paperAllowedForDriver, papersForDriver, parseHex } from "@/lib/print-guard";
 import { useDeviceStore } from "@/store/device";
 import { actorId } from "@/store/session";
 import { receiptLines } from "./escpos";
@@ -41,10 +41,11 @@ import type { ReceiptContext, ReceiptScenario } from "./types";
 
 export type SilentOutcome = "printed" | "preview";
 
-/** 走 ESC/POS 直写的纸型；其余（A4 / dot241）都归打印队列 */
-function isThermal(paper: PaperKind): boolean {
+/** 走 ESC/POS 直写的纸型；其余（A4 / dot241 / 自定义定长纸）都归打印队列 */
+function isThermal(paper: PaperId): paper is Extract<PaperKind, "thermal58" | "thermal80"> {
   return paper === "thermal80" || paper === "thermal58";
 }
+
 
 type DirectTarget =
   /** ESC/POS 直写：vid/pid 来自台账（缺省由 Rust 自动挑第一台 usbprint 设备） */
@@ -79,29 +80,34 @@ export function pickPrinterDevice(devices: DeviceConfig[]): DeviceConfig | null 
  * **一台都没登记**时四种全给：那种情况下出纸本来就走浏览器预览，纸型只是挑一张纸来排版，
  * 没有硬件能拒。
  */
-export function supportedPapers(devices: DeviceConfig[]): PaperKind[] {
+export function supportedPapers(devices: DeviceConfig[]): PaperId[] {
   const printers = registeredPrinters(devices);
   if (printers.length === 0) return PAPER_KINDS;
-  const seen = new Set<PaperKind>();
-  for (const d of printers) for (const k of papersForDriver(d.driver)) seen.add(k);
+  const seen = new Set<PaperId>();
+  for (const d of printers) {
+    for (const k of papersForDriver(d.driver)) seen.add(k);
+    // 队列机实际登记的那张自定义纸不在内置候选里，但它的版式总得有地方改：也开一页
+    if (isCustomPaperId(d.config.paper) && QUEUE_DRIVERS.includes(d.driver)) seen.add(d.config.paper);
+  }
   // 台账配了个驱动范围外的纸型（老记录、手改脏）也要有那一页：否则顶部没有它、下面却按它排版
   const cur = activePaper(devices);
   if (cur) seen.add(cur);
-  // 按 PAPER_KINDS 的顺序出，不让登记顺序决定标签页顺序（现场习惯热敏在前）
-  return PAPER_KINDS.filter((k) => seen.has(k));
+  // 内置按 PAPER_KINDS 的顺序出，不让登记顺序决定标签页顺序（现场习惯热敏在前）；自定义排在其后、按首次出现
+  const custom = [...seen].filter((k): k is CustomPaperId => isCustomPaperId(k));
+  return [...PAPER_KINDS.filter((k) => seen.has(k)), ...custom];
 }
 
 /**
  * 当前用纸 = 台账里**默认那台**打印机登记的纸型；**没登记任何打印机 = null**，打印一律回浏览器预览。
  *
  * 老记录没填纸型或填了认不出的值，按该驱动默认那一档认（热敏 = 80）：脏配置该让票照出厂那台机打，
- * 不该把出纸卡成每次弹窗。
+ * 不该把出纸卡成每次弹窗。自定义纸（`custom:宽x高`）只有队列机认，登记在热敏机上的一样按脏值回落。
  */
-export function activePaper(devices: DeviceConfig[]): PaperKind | null {
+export function activePaper(devices: DeviceConfig[]): PaperId | null {
   const picked = pickPrinterDevice(devices);
   if (!picked) return null;
   const cfg = picked.config.paper;
-  return isPaperKind(cfg) ? cfg : papersForDriver(picked.driver)[0] ?? null;
+  return paperAllowedForDriver(picked.driver, cfg) ? cfg : papersForDriver(picked.driver)[0] ?? null;
 }
 
 /**
@@ -111,7 +117,7 @@ export function activePaper(devices: DeviceConfig[]): PaperKind | null {
  * 默认路径只用它判"是不是热敏直连"；`printer` / `deviceName` 两枚是给预览框里
  * 「静默直打」那条通道准备的（见 `ReceiptPrintPreview.handlePrint`）。
  */
-export function resolveDirectTarget(devices: DeviceConfig[], templatePaper: PaperKind): DirectTarget {
+export function resolveDirectTarget(devices: DeviceConfig[], templatePaper: PaperId): DirectTarget {
   const picked = pickPrinterDevice(devices);
   if (picked) {
     if (ESCPOS_DRIVERS.includes(picked.driver)) {

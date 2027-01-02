@@ -4,7 +4,7 @@
  * 默认模板只是「起点」：用户在打印模板编辑器里改完保存后，覆盖写进本地存储，
  * 打印时以用户模板为准；点「恢复默认」即回到这里。
  */
-import type { PaperKind } from "@/lib/constants";
+import { parseCustomPaper, type CustomPaperId, type PaperId } from "@/lib/constants";
 import rawWeighTemplateFile from "../../../../docs/templates/原料称重结算单-241针式.json";
 import type { FieldKind, GridCell, ReceiptScenario, ReceiptSection, ReceiptTemplate } from "./types";
 import { defaultLayout } from "./paper";
@@ -207,7 +207,7 @@ function withLayout(t: ReceiptTemplate): ReceiptTemplate {
  * 照现场票样重排后的固定表格（`acquisitionVoucherTemplate`），2026-11-26 起是 A4 / 241 的出厂默认。
  * 这一份留给「想要字段多、不要格线」的站点，也留给热敏——卷纸上表格只会降级成一排排标签行。
  */
-export function acquisitionSheetTemplate(paper: PaperKind): ReceiptTemplate {
+export function acquisitionSheetTemplate(paper: PaperId): ReceiptTemplate {
   return withLayout({
     scenario: "weigh_order",
     name: "收购磅单（系统单据）",
@@ -417,16 +417,22 @@ function buildTemplate(scenario: ReceiptScenario): ReceiptTemplate {
  * 「没有登记打印机」时的兜底都按它走。
  */
 /**
- * 画格线的纸：A4 / A5 / 241。表格区块只在定长单页或联单上有意义，卷纸（58 / 80）上会降级成
- * 一行行「标签 + 值」，所以这几张之外的纸型不出固定表格。
+ * 画格线的纸：A4 / A5 / 241，以及够宽的自定义纸（≥ 140mm，A5 的宽度）。表格区块只在定长单页或联单上
+ * 有意义，卷纸（58 / 80）上会降级成一行行「标签 + 值」，所以这几张之外的纸型不出固定表格；
+ * 自定义纸窄到 140 以下（标签纸那种）十列表格挤不开，同样退字段区版。
  */
-type SheetPaper = "A4" | "A5" | "dot241";
+type SheetPaper = "A4" | "A5" | "dot241" | CustomPaperId;
 
-function isGridPaper(paper: PaperKind): paper is SheetPaper {
-  return paper === "A4" || paper === "A5" || paper === "dot241";
+/** 自定义纸上仍画十列表格的最小纸宽（mm） */
+const GRID_MIN_CUSTOM_WIDTH_MM = 140;
+
+function isGridPaper(paper: PaperId): paper is SheetPaper {
+  if (paper === "A4" || paper === "A5" || paper === "dot241") return true;
+  const size = parseCustomPaper(paper);
+  return !!size && size.widthMm >= GRID_MIN_CUSTOM_WIDTH_MM;
 }
 
-export function defaultTemplate(scenario: ReceiptScenario, paper?: PaperKind): ReceiptTemplate {
+export function defaultTemplate(scenario: ReceiptScenario, paper?: PaperId): ReceiptTemplate {
   if (scenario === "weigh_order" && paper && !isGridPaper(paper)) {
     // 磅单在卷纸上退回字段区小票：这张纸出厂原本是系统单据，固定表格换了默认纸型之后
     // 不能再拿 `buildTemplate` 的结果换个 `paper` 就交出去——那等于在 80 热敏上画十列表格
@@ -630,7 +636,7 @@ export function outboundSheetTemplate(paper: SheetPaper): ReceiptTemplate {
  * 按纸型筛是必须的：在 80 热敏那一页里列出一份 241 的版式，载入完纸型跟着跳到 241，
  * 等于让「选预设」这个动作偷偷改了顶部的纸张标签页。不传 paper = 全部（自检脚本按这条查出厂码块）。
  */
-export function presetsFor(scenario: ReceiptScenario, paper?: PaperKind): ReceiptTemplate[] {
+export function presetsFor(scenario: ReceiptScenario, paper?: PaperId): ReceiptTemplate[] {
   const extras: ReceiptTemplate[] = [];
   if (scenario === "weigh_order") {
     extras.push(acquisitionSheetTemplate("A4"), acquisitionSheetTemplate("A5"), acquisitionSheetTemplate("dot241"));

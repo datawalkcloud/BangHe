@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PAPER_KINDS } from "@/lib/constants";
+import { isPaperId } from "@/lib/constants";
 import { normalizeTemplate, withFactoryUnits } from "./defaults";
 import { LAYOUT } from "./paper";
 import { SCENARIOS } from "./scenarios";
@@ -77,7 +77,7 @@ const section = z.object({
 const templateSchema = z.object({
   scenario: z.enum(Object.keys(SCENARIOS) as ReceiptScenario[]),
   name: z.string(),
-  paper: z.enum(PAPER_KINDS),
+  paper: z.string().refine(isPaperId, { message: "纸型不是内置五值，也不是自定义纸（custom:宽x高）" }),
   layout: z.enum(Object.keys(LAYOUT) as (keyof typeof LAYOUT)[]).optional(),
   /** 票面字体：代号而不是 CSS 串，取值范围由 `FONT_LABEL` 那一行推出来，编辑器与渲染器共用同一份表 */
   font: z.enum(Object.keys(FONT_LABEL) as ReceiptFont[]).optional(),

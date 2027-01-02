@@ -159,6 +159,12 @@ export const SETTINGS_CATALOG: CatalogEntry[] = [
     ],
     hint: "按当前机器上装的连续纸选，决定预览与打印的单张高度；与打印份数是两回事",
   },
+  // 自定义纸型是一张登记表（json 数组），参数页只给摘要 + 入口，增删改名走弹窗（lib/custom-papers）；
+  // 值的真正用处是设备中心纸型下拉与打印模板的纸张标签页
+  {
+    key: "print_custom_papers", demo: "[]", label: "自定义纸型", group: "print", kind: "custom_papers",
+    hint: "激光/喷墨/针式队列机可登记的尺寸纸（名字 + 宽×高）；设备中心登记打印机时在纸型下拉里选用",
+  },
   // 「份数」是一次出几张（复写联数）；「等分」是每张纸多高。两者此前共用「联数」这个词，
   // 站长会把三等分纸误当成打三份——标签单独写清楚，别再混。
   { key: "print_default_copies", demo: "3", label: "打印份数（存根/财务/客户）", group: "print", kind: "number" },

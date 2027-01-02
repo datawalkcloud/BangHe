@@ -14,10 +14,10 @@
  * 克隆进打印文档，因此屏幕与纸张是同一份排版，不存在"预览一套、打印一套"。
  */
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { OUTBOUND_KIND, type PaperKind } from "@/lib/constants";
+import { OUTBOUND_KIND, type PaperId } from "@/lib/constants";
 import { getSpec } from "./scenarios";
 import { colEdgeAtRight, dragColWidths, placeGridCells, type GridPosition } from "./grid-layout";
-import { dragMarginMm, PAPER_SPEC, MM_TO_PX, defaultLayout, isRollPaper, mmToPx, type MarginMm, type PaperSpec, type ReceiptLayout } from "./paper";
+import { dragMarginMm, paperSpecOf, MM_TO_PX, defaultLayout, isRollPaper, mmToPx, type MarginMm, type PaperSpec, type ReceiptLayout } from "./paper";
 import { QrGraphic } from "./QrGraphic";
 import { BarcodeGraphic } from "./BarcodeGraphic";
 import { measureCode128 } from "./code128";
@@ -395,7 +395,7 @@ function CodeBlock({
   ctx: ReceiptContext;
   scenario: ReceiptScenario;
   layout: ReceiptLayout;
-  paper: PaperKind;
+  paper: PaperId;
   /** 正文真正排得下的宽度：站点把可打区域内缩后，码不能仍按纸的标称宽度铺满 */
   contentMm: number;
 }) {
@@ -670,7 +670,7 @@ function sectionBody(
     ctx: ReceiptContext;
     scenario: ReceiptScenario;
     layout: ReceiptLayout;
-    paper: PaperKind;
+    paper: PaperId;
     /** 正文真正排得下的宽度（纸宽减内缩），码的预算按它算 */
     contentMm: number;
     editorSelection?: EditorSelection;
@@ -717,7 +717,7 @@ export function ReceiptDocument({
   template: ReceiptTemplate;
   context: ReceiptContext;
   /** 本次打印临时改纸型（不改模板本身）时传入 */
-  paperOverride?: PaperKind;
+  paperOverride?: PaperId;
   /**
    * 这一张纸的真实几何（241 的站点等分 + 这张模板的可打区域内缩）；其它纸型不传就按纸型默认。
    * 只取它的 `heightMm` 与 `marginMm`——纸宽由 `paper` 那一档定死，不然内缩会把纸本身算窄，
@@ -735,7 +735,7 @@ export function ReceiptDocument({
   const { docNo, dateText } = docMeta(context, template.scenario);
   const showReprint = template.showReprintBadge && context.reprint;
   const paper = paperOverride ?? template.paper;
-  const base = PAPER_SPEC[paper];
+  const base = paperSpecOf(paper);
   const spec = specOverride ? { ...base, heightMm: specOverride.heightMm, marginMm: specOverride.marginMm } : base;
   const m = spec.marginMm;
   /** 正文真正排得下的宽度：码的预算按它，不按纸的标称宽度（见 code-size.ts） */
@@ -998,7 +998,7 @@ export function PaperFrame({
   onMarginsChange,
   children,
 }: {
-  paper: PaperKind;
+  paper: PaperId;
   /** "fit" 适应容器宽度（允许放大到 MAX_FIT）；或给具体比例（1 = 实际大小） */
   zoom?: number | "fit";
   /** 这一张纸的真实高度（241 按当前等分）；卷纸传 null —— 没有纸边可画 */
@@ -1011,7 +1011,7 @@ export function PaperFrame({
   onMarginsChange?: (m: MarginMm) => void;
   children: ReactNode;
 }) {
-  const paperPx = mmToPx(PAPER_SPEC[paper].widthMm);
+  const paperPx = mmToPx(paperSpecOf(paper).widthMm);
   const hostRef = useRef<HTMLDivElement>(null);
   const fitRef = useRef<HTMLDivElement>(null);
   const [hostW, setHostW] = useState(0);
@@ -1071,7 +1071,7 @@ export function PaperFrame({
         {/* 可打区域的标尺与四条参考线：只有模板编辑器给 onMarginsChange，打印弹窗与出纸通道拿不到拖柄 */}
         {marginsMm && onMarginsChange && (
           <MarginGuides
-            spec={{ ...PAPER_SPEC[paper], heightMm: sheetMm ?? null }}
+            spec={{ ...paperSpecOf(paper), heightMm: sheetMm ?? null }}
             margins={marginsMm}
             sheetPx={sheetPx}
             onMargins={onMarginsChange}
@@ -1081,7 +1081,7 @@ export function PaperFrame({
       {/* 放大过就报一句真实尺寸：预览是为了看清，不是为了让人误以为票有这么宽 */}
       {scale > 1.02 && (
         <p className="mt-1.5 text-[10px] text-muted-foreground">
-          按 {Math.round(scale * 100)}% 显示，实际纸宽 {PAPER_SPEC[paper].widthMm} mm
+          按 {Math.round(scale * 100)}% 显示，实际纸宽 {paperSpecOf(paper).widthMm} mm
         </p>
       )}
       {offSheet && (

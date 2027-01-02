@@ -11,10 +11,10 @@ import { PrinterIcon } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import type { PaperKind, PrintChannel } from "@/lib/constants";
+import { paperLabel, PRINT_CHANNEL, type PaperId, type PrintChannel } from "@/lib/constants";
 import type { ReceiptScenario } from "./receipt/types";
-import { PAPER_SPEC } from "./receipt/paper";
-import { PAPER, PRINT_CHANNEL } from "@/lib/constants";
+import { paperSpecOf } from "./receipt/paper";
+import { useCustomPapers } from "@/lib/custom-papers";
 import { useDeviceStore } from "@/store/device";
 import { actorId } from "@/store/session";
 import { Button } from "@/components/ui/button";
@@ -44,25 +44,25 @@ export function PrintPreview({
   docNo: string;
   isReprint?: boolean;
   /** 受控纸型：传入后此处选择会直接驱动预览与打印尺寸 */
-  paper?: PaperKind;
+  paper?: PaperId;
   /**
    * 纸型候选由调用方给——**这里不再自己列全部四种**。
    * 弹窗里能选的纸必须是台账里某台机器真装得下的（判据在 `receipt/silent.supportedPapers`），
    * 否则选出来的那张纸既没有对应的机器出纸，又会把预览切到那张纸的模板版式上，
    * 看着像"这么打就行"，实际打出来是另一回事。
    */
-  paperOptions: PaperKind[];
+  paperOptions: PaperId[];
   /** 纸型下面那行小字；省略时取该纸型的规格说明 */
   paperNote?: ReactNode;
-  defaultPaper?: PaperKind;
-  onPaperChange?: (p: PaperKind) => void;
+  defaultPaper?: PaperId;
+  onPaperChange?: (p: PaperId) => void;
   /**
    * 接管"按下打印"这个动作。不传则落到 `window.print()`（浏览器等价演示）。
    * 返回 `false` 表示这次没出纸——此时**不留痕**，否则 print_log 里会多出一条
    * "已打印"而纸上什么都没有的假记录，日后补打对不上账。
    * 失败原因由实现方自己提示，这里不再叠一层 toast。
    */
-  onPrint?: (channel: PrintChannel, paper: PaperKind) => boolean | Promise<boolean>;
+  onPrint?: (channel: PrintChannel, paper: PaperId) => boolean | Promise<boolean>;
   /**
    * 出纸成功**且 print_log 留痕成功**后的回调。
    *
@@ -72,11 +72,15 @@ export function PrintPreview({
   onPrinted?: () => void;
   children: ReactNode;
 }) {
-  const [paperState, setPaperState] = useState<PaperKind>(defaultPaper);
+  const [paperState, setPaperState] = useState<PaperId>(defaultPaper);
   const paper = paperProp ?? paperState;
   const setPaper = onPaperChange ?? setPaperState;
   const [channel, setChannel] = useState<PrintChannel>("preview");
   const printer = useDeviceStore((s) => s.printer);
+  // 自定义纸的名字在站点登记表里；没登记的按尺寸叫
+  const { papers: customPapers, names: customNames } = useCustomPapers();
+  const label = (p: PaperId) => paperLabel(p, customNames);
+  const noteOf = (p: PaperId) => paperSpecOf(p, customPapers.find((c) => c.id === p)?.name).note;
 
   const log = useMutation({
     mutationFn: () =>
@@ -90,7 +94,7 @@ export function PrintPreview({
         operator_id: actorId(),
       }),
     onSuccess: () => {
-      toast.success(`${docNo} 已提交打印（${PAPER[paper]} · ${PRINT_CHANNEL[channel]}）`);
+      toast.success(`${docNo} 已提交打印（${label(paper)} · ${PRINT_CHANNEL[channel]}）`);
       onPrinted?.();
       onOpenChange(false);
     },
@@ -159,9 +163,9 @@ export function PrintPreview({
                 className="w-40"
                 value={paper}
                 onChange={setPaper}
-                options={paperOptions.map((k) => ({ value: k, label: PAPER[k] }))}
+                options={paperOptions.map((k) => ({ value: k, label: label(k) }))}
               />
-              <span className="text-[10px] text-muted-foreground">{paperNote ?? PAPER_SPEC[paper].note}</span>
+              <span className="text-[10px] text-muted-foreground">{paperNote ?? noteOf(paper)}</span>
             </Field>
             <Field className="gap-1">
               <FieldLabel className="text-xs">通道</FieldLabel>

@@ -10,7 +10,7 @@
  *   绝不用 mock 的"测试通过"骗成绿标。
  */
 import { nativePrinter, type NativePaper } from "@/lib/native";
-import type { PaperKind } from "@/lib/constants";
+import { isCustomPaperId, isPaperKind, type PaperId } from "@/lib/constants";
 
 export type PrintVerify =
   | { mode: "device"; ok: boolean; at: string; message: string }
@@ -35,18 +35,37 @@ export const PAPER_COLS: Record<NativePaper, number> = { p80: 48, p58: 32 };
 export const ESCPOS_DRIVERS = ["escpos_usbprint", "raw_escpos"];
 
 /**
+ * 走 Windows 打印队列的两类驱动：激光 / 喷墨（`preview`）与 241 针式（`raw_escp`）。
+ * 队列机的纸由台账说了算、直打时程序写进 DEVMODE（queue_print.rs），所以它们都能登记自定义尺寸纸；
+ * 热敏直连机的纸宽是机身属性，不在其中。与 `ESCPOS_DRIVERS` 互补，判据同样只写这一份。
+ */
+export const QUEUE_DRIVERS = ["preview", "raw_escp"];
+
+/**
  * 一台机器能装哪几种纸，只由驱动决定：热敏直连 = 80 / 58 两卷（同一台 80 机塞得进 58 卷纸），
- * 针式 = 241 连续纸，预览 / 激光 = A4。
+ * 针式 = 241 连续纸，预览 / 激光 = A4（也可 A5）。
+ *
+ * 队列机另外能装**自定义尺寸**的纸：`custom` 传站点登记表里的自定义 id（见 `lib/custom-papers`），
+ * 原样接在内置候选后面；不传就只有内置那几档。
  *
  * 设备中心登记表单的纸型候选、打印模板编辑器顶部的纸张标签页、打印时"当前该用哪张纸的模板"
  * 都从这里取。分叉的代价是"登记时能选 80 热敏、编辑器里却没有那一页可改"。
  */
-export function papersForDriver(driver: string): PaperKind[] {
+export function papersForDriver(driver: string, custom: readonly PaperId[] = []): PaperId[] {
   if (ESCPOS_DRIVERS.includes(driver)) return ["thermal80", "thermal58"];
-  if (driver === "raw_escp") return ["dot241"];
-  // 激光 / 喷墨（打印队列）既可以是 A4 也可以是 A5——纸型/托盘仍随打印机驱动自身设置，
-  // 窗口预览与 @page 会按这里选的纸尺寸排版出纸。
-  return ["A4", "A5"];
+  if (driver === "raw_escp") return ["dot241", ...custom];
+  // 激光 / 喷墨（打印队列）既可以是 A4 也可以是 A5——窗口预览按这里选的纸排版，
+  // 静默直打则把这张纸的宽高写进 DEVMODE 交驱动核对（queue_print.rs），驱动不认即报错不出纸。
+  return ["A4", "A5", ...custom];
+}
+
+/**
+ * 台账里登记的这张纸，这台机器装不装得下：内置纸要在该驱动的候选里；自定义纸只有队列机认。
+ * 登记表之外的自定义 id（别的站导入的模板、登记项被删了）也算装得下——几何在 id 里，不靠登记表。
+ */
+export function paperAllowedForDriver(driver: string, paper: unknown): paper is PaperId {
+  if (isCustomPaperId(paper)) return QUEUE_DRIVERS.includes(driver);
+  return isPaperKind(paper) && (papersForDriver(driver) as string[]).includes(paper);
 }
 
 /** 配置里的 VID/PID 手写成 "0x0483" 这样的十六进制串，这里统一转数字 */

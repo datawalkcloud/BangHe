@@ -16,10 +16,12 @@ import { api } from "@/lib/api";
 import type { AppSetting } from "@/mock/types";
 import { SETTINGS_GROUP } from "@/lib/settings-catalog";
 import { needsPrintVerify, verifyReceiptPrinter, type PrintVerify } from "@/lib/print-guard";
+import { useCustomPapers } from "@/lib/custom-papers";
 import { useSettings, useWarehouses } from "@/hooks/useLookups";
 import { actorId, useSession } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
 import { CallOut, SectionBar } from "@/components/business/layout";
+import { CustomPapersDialog } from "@/components/print/CustomPapersDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -119,7 +121,9 @@ function SettingRow({ s, onSave, busy }: { s: AppSetting; onSave: (value: string
         {s.hint && <p className="text-xs text-muted-foreground">{s.hint}</p>}
       </div>
       <div className="flex items-center gap-2">
-        {s.kind === "bool" ? (
+        {s.kind === "custom_papers" ? (
+          <CustomPapersRow />
+        ) : s.kind === "bool" ? (
           <Switch
             checked={draft === "true" || draft === "1"}
             disabled={busy}
@@ -177,6 +181,27 @@ function SettingRow({ s, onSave, busy }: { s: AppSetting; onSave: (value: string
         )}
       </div>
     </li>
+  );
+}
+
+/**
+ * 「自定义纸型」的参数行：值是一张登记表（json），参数页只报「几项、都叫什么」，
+ * 增删改名走弹窗（`components/print/CustomPapersDialog`）。按 kind="custom_papers" 现取现列，
+ * 与仓房下拉同一个理由：候选是数据不是话术。
+ */
+function CustomPapersRow() {
+  const { papers } = useCustomPapers();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-xs text-muted-foreground">
+        {papers.length === 0 ? "尚未登记" : `${papers.length} 项：${papers.map((p) => p.name).join("、")}`}
+      </span>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        管理…
+      </Button>
+      <CustomPapersDialog open={open} onOpenChange={setOpen} />
+    </div>
   );
 }
 
