@@ -8,7 +8,7 @@
  * 幂等纪律（人工费用引擎实测的教训）：「保存并完工」里完工请求号按内容键复用——
  * 同一个内容失败重试永远带同一个 request_id，换内容才换新号。
  */
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { PlusIcon, Trash2Icon } from "lucide-react";
@@ -19,8 +19,9 @@ import { useWarehouses, useVarieties, useAllVarietyGrades } from "@/hooks/useLoo
 import { ALL, Choose } from "@/components/business/Choose";
 import { InlineNumField } from "@/components/business/NumField";
 import { money } from "@/lib/format";
-import type { FeeCreateAssignment, FeeItem, FeeRate } from "@/lib/fee-types";
+import { FEE_CALC_UNIT, type FeeCreateAssignment, type FeeItem, type FeeRate } from "@/lib/fee-types";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -76,7 +77,8 @@ export function ProcessingFormDialog({
   const { data: grades = [] } = useAllVarietyGrades();
   const balanceQ = useQuery({ queryKey: ["stock-balance"], queryFn: () => api.stockBalance(), enabled: open, staleTime: 5_000 });
   const feeItemsQ = useQuery({ queryKey: ["fees", "items", "processing"], queryFn: () => api.feeItemList({ doc_kind: "processing", enabled: 1 }), enabled: open });
-  const feeTiersQ = useQuery({ queryKey: ["fees", "rates", "processing"], queryFn: () => api.feeRateList({ doc_kind: "processing", enabled: 1 }), enabled: open });
+  // 费率规则取全量再按加工口径挑：不限方向（doc_kind=""）的通用档对加工单同样生效
+  const feeTiersQ = useQuery({ queryKey: ["fees", "rates", "all"], queryFn: () => api.feeRateList({ enabled: 1 }), enabled: open });
   const feeProvidersQ = useQuery({ queryKey: ["fees", "providers", "active"], queryFn: () => api.feeProviderList({ enabled: 1 }), enabled: open });
 
   // 编辑模式：target 只带 id，详情在这里取（从台账行点开也是新鲜数据）
@@ -164,11 +166,32 @@ function FormBody({
   const [batchNo, setBatchNo] = useState(mode === "copy" ? "" : source?.batch_no ?? "");
   const [workshop, setWorkshop] = useState(mode === "copy" ? "" : source?.workshop ?? "");
   const [remark, setRemark] = useState(mode === "copy" ? "" : source?.remark ?? "");
-  const feeItem = feeItems.find((i) => i.code === "processing_labor") ?? feeItems[0] ?? null;
-  const sourceFeeLine = source && feeItem ? source.fee_lines?.find((l) => l.fee_item_id === feeItem.id && l.status !== "voided") : null;
-  const [responsibility, setResponsibility] = useState(
-    sourceFeeLine == null ? "" : sourceFeeLine.status === "exempt" || sourceFeeLine.is_exempt === 1 ? "__exempt__" : sourceFeeLine.provider_id != null ? String(sourceFeeLine.provider_id) : "",
-  );
+  // 费用项目按 sort_order 排（后端同口径）：参与项目里排序最前的那个承接「没选档的行」
+  const sortedItems = useMemo(() => [...feeItems].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id), [feeItems]);
+  // 加工口径的费率规则：方向为「加工」或「不限」的通用档
+  const procTiers = useMemo(() => feeTiers.filter((t) => t.doc_kind === "processing" || t.doc_kind === ""), [feeTiers]);
+  const [feeSel, setFeeSel] = useState<Record<number, { on: boolean; resp: string }>>({});
+  // 费用项目与费率规则都是异步到齐的，来了再补进状态；本单已登记过的按原样带回
+  useEffect(() => {
+    setFeeSel((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const it of sortedItems) {
+        if (next[it.id]) continue;
+        const line = source?.fee_lines?.find((l) => l.fee_item_id === it.id && l.status !== "voided");
+        next[it.id] = line
+          ? { on: true, resp: line.status === "exempt" || line.is_exempt === 1 ? "__exempt__" : line.provider_id != null ? String(line.provider_id) : "" }
+          : { on: false, resp: "" };
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [sortedItems, source]);
+  // 参与本单计费的项目：勾上了、且定了收款对象或免收
+  const partItems = sortedItems.filter((it) => {
+    const s = feeSel[it.id];
+    return !!s && s.on && s.resp !== "";
+  });
   const [inputs, setInputs] = useState<RowState[]>(
     source && mode !== "create" && source.inputs.length > 0
       ? source.inputs.map((l) => ({ key: rowSeq++, warehouse_id: String(l.warehouse_id), variety_id: String(l.variety_id), grade: l.grade ?? ALL, weight: mode === "copy" ? "" : String(l.weight_01kg / 10000), fee_rate_id: mode === "copy" ? "" : l.fee_rate_id != null ? String(l.fee_rate_id) : "" }))
@@ -189,25 +212,63 @@ function FormBody({
   const loss = totalIn - totalOut;
   const rate = totalIn > 0 ? (totalOut * 10000) / totalIn / 100 : null;
 
-  // 人工费用按「价格档」汇总投料净重实时预估：与后端 fees::processing_fee_groups 同口径
+  // 预估取价：与后端 fees::resolve_rate 同口径（对象维度页面只估个数，不参与）
+  function resolveRateFen(item: FeeItem, varietyId: number | null): number | null {
+    const cands = procTiers.filter((t) =>
+      t.fee_item_id === item.id &&
+      (t.variety_id == null || t.variety_id === varietyId) &&
+      t.provider_id == null);
+    if (cands.length > 0) {
+      const best = [...cands].sort((a, b) =>
+        (a.variety_id == null ? 1 : 0) - (b.variety_id == null ? 1 : 0) ||
+        (a.doc_kind === "processing" ? 0 : 1) - (b.doc_kind === "processing" ? 0 : 1) ||
+        (a.tier_code === "" ? 0 : 1) - (b.tier_code === "" ? 0 : 1) ||
+        a.id - b.id)[0];
+      return best.rate_fen;
+    }
+    return item.default_rate_fen;
+  }
+
+  // 人工费用按「费用项目 × 价格档」汇总投料净重实时预估：与后端 fees::processing_fee_groups 同口径
   const feeGroups = (() => {
-    const map = new Map<string, { label: string; weight_01kg: number; rate_fen: number | null }>();
+    const map = new Map<string, { itemId: number; label: string; weight_01kg: number; rate_fen: number | null }>();
+    const put = (itemId: number, label: string, w: number, rate: number | null, key: string) => {
+      const k = `${itemId}|${key}`;
+      const g = map.get(k);
+      if (g) { g.weight_01kg += w; return; }
+      map.set(k, { itemId, label, weight_01kg: w, rate_fen: rate });
+    };
     for (const r of inputs) {
       const w = parseWeight(r.weight);
       if (w == null || w <= 0) continue;
-      const tier = r.fee_rate_id ? feeTiers.find((t) => t.id === Number(r.fee_rate_id)) : null;
-      const key = tier ? `r:${tier.id}` : `d:${feeItem?.default_rate_fen ?? 0}`;
-      const label = tier ? tier.tier_name || tier.tier_code || `${(tier.rate_fen / 100).toFixed(2)} 元/吨档` : "默认档";
-      const rateFen = tier ? tier.rate_fen : feeItem?.default_rate_fen ?? null;
-      const g = map.get(key) ?? { label, weight_01kg: 0, rate_fen: rateFen };
-      g.weight_01kg += w;
-      map.set(key, g);
+      const tier = r.fee_rate_id ? procTiers.find((t) => t.id === Number(r.fee_rate_id)) : null;
+      if (tier) {
+        const it = sortedItems.find((i) => i.id === tier.fee_item_id);
+        // 档所属项目没在本单登记（勾了但没定收款对象）＝这笔不收，与服务端一致
+        if (!it || !partItems.some((p) => p.id === it.id)) continue;
+        put(it.id, tier.tier_name || tier.tier_code || `${(tier.rate_fen / 100).toFixed(2)} 元/吨档`, w, tier.rate_fen, `r:${tier.id}`);
+      } else {
+        const di = partItems[0];
+        if (!di) continue;
+        const rate = resolveRateFen(di, r.variety_id ? Number(r.variety_id) : null);
+        put(di.id, "默认档", w, rate, `d:${rate ?? 0}`);
+      }
+    }
+    // 参与本单却没有任何行归入的项目（装车费这类与档位无关的按吨费用）：按整单投入合计计一次
+    for (const it of partItems) {
+      if ([...map.values()].some((g) => g.itemId === it.id)) continue;
+      const rate = resolveRateFen(it, null);
+      put(it.id, "整单投入", totalIn, rate, `d:${rate ?? 0}`);
     }
     return [...map.values()];
   })();
-  const feeEstimateFen = responsibility === "__exempt__" || !responsibility
-    ? 0
-    : feeGroups.reduce((s, g) => s + (g.rate_fen != null ? Math.round((g.weight_01kg * g.rate_fen) / 10000) : 0), 0);
+  const feeEstimateFen = feeGroups.reduce((s, g) => {
+    if (feeSel[g.itemId]?.resp === "__exempt__") return s; // 免收不计钱
+    return s + (g.rate_fen != null ? Math.round((g.weight_01kg * g.rate_fen) / 10000) : 0);
+  }, 0);
+  const itemEstimateFen = (itemId: number) => feeGroups
+    .filter((g) => g.itemId === itemId)
+    .reduce((s, g) => s + (g.rate_fen != null ? Math.round((g.weight_01kg * g.rate_fen) / 10000) : 0), 0);
 
   const balanceOf = (warehouseId: string, varietyId: string): number | null => {
     if (!warehouseId || !varietyId) return null;
@@ -246,10 +307,29 @@ function FormBody({
     };
   }
 
-  function feeAssignments(): FeeCreateAssignment[] | undefined {
-    if (!feeItem || !responsibility) return undefined;
-    if (responsibility === "__exempt__") return [{ fee_item_id: feeItem.id, exempt: true, provider_id: null }];
-    return [{ fee_item_id: feeItem.id, exempt: false, provider_id: Number(responsibility) }];
+  function feeAssignments(): FeeCreateAssignment[] {
+    return partItems.map((it) => {
+      const resp = feeSel[it.id]?.resp ?? "";
+      return {
+        fee_item_id: it.id,
+        exempt: resp === "__exempt__",
+        provider_id: resp && resp !== "__exempt__" ? Number(resp) : null,
+      };
+    });
+  }
+
+  /** 某个费用项目退出本单时，它名下的行级价格档要一起清掉（否则服务端会拦） */
+  function clearTiersOf(itemId: number) {
+    setInputs((rs) => rs.map((r) => {
+      const tier = r.fee_rate_id ? procTiers.find((t) => t.id === Number(r.fee_rate_id)) : null;
+      return tier && tier.fee_item_id === itemId ? { ...r, fee_rate_id: "" } : r;
+    }));
+  }
+
+  function patchFeeSel(itemId: number, patch: { on?: boolean; resp?: string }) {
+    setFeeSel((prev) => ({ ...prev, [itemId]: { on: prev[itemId]?.on ?? false, resp: prev[itemId]?.resp ?? "", ...patch } }));
+    if (patch.on === false) clearTiersOf(itemId);
+    if (patch.resp === "") clearTiersOf(itemId);
   }
 
   const invalidWeight = [...inputs, ...outputs].some((r) => parseWeight(r.weight) === undefined);
@@ -346,10 +426,7 @@ function FormBody({
               size="sm"
               value={r.fee_rate_id || ALL}
               onChange={(v) => patchRow(side, r.key, { fee_rate_id: v === ALL ? "" : v })}
-              options={[{ value: ALL, label: "默认档" }, ...feeTiers.map((t) => ({
-                value: String(t.id),
-                label: `${t.tier_name || t.tier_code || `${(t.rate_fen / 100).toFixed(2)}元档`} · ${(t.rate_fen / 100).toFixed(2)}`,
-              }))]}
+              options={[{ value: ALL, label: "默认档" }, ...tierOptionsFor(r.variety_id)]}
             />
           </TableCell>
         ) : null}
@@ -373,6 +450,17 @@ function FormBody({
   function patchRow(side: "in" | "out", key: number, patch: Partial<RowState> & Partial<OutRowState>) {
     if (side === "in") setInputs((rs) => rs.map((x) => (x.key === key ? { ...x, ...patch } : x)));
     else setOutputs((rs) => rs.map((x) => (x.key === key ? { ...x, ...(patch as Partial<OutRowState>) } : x)));
+  }
+
+  /** 本单登记了的费用项目下的价格档：档名带项目名，免得两个项目的档看着一样 */
+  function tierOptionsFor(varietyId: string) {
+    const ids = new Set(partItems.map((i) => i.id));
+    return procTiers
+      .filter((t) => ids.has(t.fee_item_id) && (t.variety_id == null || t.variety_id === Number(varietyId)))
+      .map((t) => ({
+        value: String(t.id),
+        label: `${sortedItems.find((i) => i.id === t.fee_item_id)?.name ?? ""} · ${t.tier_name || t.tier_code || `${(t.rate_fen / 100).toFixed(2)}元档`} · ${(t.rate_fen / 100).toFixed(2)}`,
+      }));
   }
 
   if (loading) {
@@ -434,40 +522,74 @@ function FormBody({
         </Table>
       </section>
 
-      {feeItem ? (
+      {sortedItems.length > 0 ? (
         <section className="space-y-2 rounded-md border p-3">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="space-y-1">
-              <Label className="text-xs">人工费用 · 收款对象（{feeItem.name}）</Label>
-              <Choose
-                aria-label="人工费用收款对象"
-                className="w-60"
-                value={responsibility || ALL}
-                onChange={(v) => setResponsibility(v === ALL ? "" : v)}
-                options={[
-                  { value: ALL, label: "不登记人工费用" },
-                  ...feeProviders,
-                  ...(feeItem.allow_exempt === 1 ? [{ value: "__exempt__", label: "免收（无费用）" }] : []),
-                ]}
-              />
+              <Label className="text-xs">人工费用（可登记多项，按投入净重计费）</Label>
+              <p className="text-[11px] text-muted-foreground">
+                勾选本单要收的费用项目并指定收款对象；每条投料行可选价格档，同一张单可混投不同档
+              </p>
             </div>
             <div className="text-right text-xs text-muted-foreground">
-              按投入净重计费，每行可选价格档；同一张单可混投不同档
+              预估人工费
               <div className="mt-0.5 text-sm font-medium text-foreground">
-                预估人工费 <span className="tnum">{responsibility === "__exempt__" ? "免收" : money(feeEstimateFen)}</span>
+                <span className="tnum">{money(feeEstimateFen)}</span>
               </div>
             </div>
           </div>
-          {responsibility !== "__exempt__" && responsibility !== "" && feeGroups.length > 0 && (
+
+          <div className="space-y-1.5">
+            {sortedItems.map((it) => {
+              const s = feeSel[it.id] ?? { on: false, resp: "" };
+              return (
+                <div
+                  key={it.id}
+                  className={cn(
+                    "flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border px-2.5 py-1.5",
+                    s.on ? "border-foreground/25 bg-muted/30" : "border-dashed",
+                  )}
+                >
+                  <label className="flex min-w-[220px] items-center gap-2 text-xs">
+                    <Checkbox checked={s.on} onCheckedChange={(v) => patchFeeSel(it.id, { on: v === true })} />
+                    <span className="font-medium">{it.name}</span>
+                    <span className="text-muted-foreground">{FEE_CALC_UNIT[it.calc_unit]}</span>
+                  </label>
+                  <Choose
+                    aria-label={`${it.name} 收款对象`}
+                    className="w-56"
+                    size="sm"
+                    value={s.resp || ALL}
+                    onChange={(v) => patchFeeSel(it.id, { resp: v === ALL ? "" : v })}
+                    options={[
+                      { value: ALL, label: s.on ? "未选收款对象（不计费）" : "本单不收这项" },
+                      ...feeProviders,
+                      ...(it.allow_exempt === 1 ? [{ value: "__exempt__", label: "免收（无费用）" }] : []),
+                    ]}
+                  />
+                  <span className="text-[11px] text-muted-foreground">
+                    {!s.on ? "未启用" : s.resp === "__exempt__" ? "免收" : s.resp === "" ? "未计费" : (
+                      <>预估 <span className="tnum">{money(itemEstimateFen(it.id))}</span></>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {partItems.length > 0 && feeGroups.length > 0 ? (
             <div className="flex flex-wrap gap-x-4 gap-y-1 border-t pt-2 text-[11px] text-muted-foreground">
-              {feeGroups.map((g, i) => (
-                <span key={i}>
-                  {g.label}：<span className="tnum">{ton(g.weight_01kg)} 吨</span>
-                  {g.rate_fen != null ? ` × ${(g.rate_fen / 100).toFixed(2)} = ${money(Math.round((g.weight_01kg * g.rate_fen) / 10000))}` : "（未设单价）"}
-                </span>
-              ))}
+              {feeGroups.map((g, i) => {
+                const it = sortedItems.find((x) => x.id === g.itemId);
+                return (
+                  <span key={i}>
+                    {it?.name} · {g.label}：<span className="tnum">{ton(g.weight_01kg)} 吨</span>
+                    {g.rate_fen != null ? ` × ${(g.rate_fen / 100).toFixed(2)} = ${money(Math.round((g.weight_01kg * g.rate_fen) / 10000))}` : "（未设单价）"}
+                  </span>
+                );
+              })}
             </div>
-          )}
+          ) : null}
         </section>
       ) : null}
 

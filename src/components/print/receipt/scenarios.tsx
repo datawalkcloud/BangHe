@@ -36,7 +36,7 @@ import { encodeOrderCode, encodeTicketCode } from "@/lib/ticket-code";
 import { settlePreview, type SettlePreview } from "@/lib/settle-defaults";
 import { customFieldBinding, readCustomFieldBinding } from "@/lib/custom-fields";
 import { FEE_FIELD_GROUP, feeBinding, feeFieldLabel, readFeeBinding } from "@/lib/fee-binding";
-import type { FeeDocLine, FeeItem } from "@/lib/fee-types";
+import { feeScopeHas, type FeeDocLine, type FeeItem } from "@/lib/fee-types";
 import { EST_SUFFIX } from "./content";
 import type {
   DailyReport,
@@ -480,12 +480,12 @@ const FEE_SCENARIO_DOC_KIND: Partial<Record<ReceiptScenario, "inbound" | "outbou
   outbound_order: "outbound",
 };
 
-/** 这个场景能用的费用项目：按适用单据过滤（`both` 两边都算），顺序照字典的排序 */
+/** 这个场景能用的费用项目：按适用流程集合过滤（CSV 成员判定），顺序照字典的排序 */
 export function feeItemsInScope(items: readonly FeeItem[] | undefined, scenario: ReceiptScenario): FeeItem[] {
   const docKind = FEE_SCENARIO_DOC_KIND[scenario];
   if (!docKind || !items) return [];
   return items
-    .filter((it) => it.doc_scope === "both" || it.doc_scope === docKind)
+    .filter((it) => feeScopeHas(it.doc_scope, docKind))
     .slice()
     .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
 }

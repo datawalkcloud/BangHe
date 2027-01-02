@@ -541,3 +541,81 @@ fn processing_labor_fee_edit_tier_exempt_and_void() {
     ).unwrap();
     assert_eq!(voided, 1);
 }
+
+/// 一张加工单可以同时登记多个费用项目：
+///   · 加工人工费按投料行选的价格档计（10 吨 × 18 元 = 180 元）；
+///   · 装车费这类与档位无关的按吨费用，按本单投入合计整单计一次（10 吨 × 3 元 = 30 元）。
+/// 两项各算各的，都落到同一张加工单的费用明细里。
+#[test]
+fn processing_order_supports_multiple_fee_items() {
+    let conn = db();
+    let fx = fixture(&conn);
+    let pid = seed_provider(&conn);
+    let labor_id: i64 = conn.query_row("SELECT id FROM fee_item WHERE code='processing_labor'", [], |r| r.get(0)).unwrap();
+    let sid: i64 = conn.query_row("SELECT id FROM station LIMIT 1", [], |r| r.get(0)).unwrap();
+    conn.execute(
+        "INSERT INTO fee_item (station_id, code, name, doc_scope, calc_unit, default_rate_fen, default_payer,
+             required_on_create, required_on_confirm, allow_exempt, enabled, sort_order, created_at, updated_at)
+         VALUES (?1,'loading','装车费','processing','ton_net',300,'station',0,0,1,1,5,
+             '2026-01-01T00:00:00.000+08:00','2026-01-01T00:00:00.000+08:00')",
+        params![sid],
+    ).unwrap();
+    let loading_id = conn.last_insert_rowid();
+
+    stock::set_opening(&conn, &master(), fx.a, Some(fx.dd), Some(30 * T)).unwrap();
+    let mut inp = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
+    inp.inputs = vec![tiered_line(fx.a, fx.dd, 10 * T, "tier_18")];
+    inp.fee_assignments = Some(vec![
+        FeeCreateAssignment { fee_item_id: labor_id, exempt: false, provider_id: Some(pid) },
+        FeeCreateAssignment { fee_item_id: loading_id, exempt: false, provider_id: Some(pid) },
+    ]);
+    let draft = save(&conn, &master(), &inp).unwrap();
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fee_record WHERE doc_kind='processing' AND doc_id=?1 AND status='recorded'",
+        params![draft.order.id], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(n, 2, "两个费用项目各出一条记录");
+
+    let done = confirm(&conn, &master(), &ProcessingConfirmInput { id: draft.order.id, request_id: "req-multi".into() }).unwrap();
+    assert_eq!(done.order.fee_total_fen, 18000 + 3000, "人工费 180 元 + 装车费 30 元 = 210 元");
+
+    let rows: Vec<(String, i64, i64)> = {
+        let mut st = conn.prepare(
+            "SELECT fee_item_name, weight_01kg, amount_fen FROM fee_record
+              WHERE doc_kind='processing' AND doc_id=?1 AND status='recorded' ORDER BY fee_item_name",
+        ).unwrap();
+        st.query_map(params![done.order.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(rows, vec![
+        ("加工人工费".to_string(), 10 * T, 18000),
+        ("装车费".to_string(), 10 * T, 3000),
+    ]);
+
+    // 只登记人工费：装车费不留记录，行级档位仍归人工费
+    inp.id = Some(done.order.id);
+    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: labor_id, exempt: false, provider_id: Some(pid) }]);
+    let back = save(&conn, &master(), &inp);
+    assert!(back.is_err(), "已完工的单不能再改费用");
+}
+
+/// 行级价格档属于本单没登记的费用项目时，要拦下来并说清楚是谁。
+#[test]
+fn processing_fee_rejects_tier_of_unregistered_item() {
+    let conn = db();
+    let fx = fixture(&conn);
+    let pid = seed_provider(&conn);
+    let labor_id: i64 = conn.query_row("SELECT id FROM fee_item WHERE code='processing_labor'", [], |r| r.get(0)).unwrap();
+    stock::set_opening(&conn, &master(), fx.a, Some(fx.dd), Some(30 * T)).unwrap();
+
+    let mut inp = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
+    inp.inputs = vec![tiered_line(fx.a, fx.dd, 10 * T, "tier_18")];
+    // 不登记任何费用项目，但行里选了加工人工费的档 → 没人认领这档
+    inp.fee_assignments = Some(vec![]);
+    let err = save(&conn, &master(), &inp).unwrap_err();
+    assert!(err.contains("加工人工费"), "应指出是哪个项目没登记：{err}");
+
+    // 登记了就过
+    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: labor_id, exempt: false, provider_id: Some(pid) }]);
+    assert!(save(&conn, &master(), &inp).is_ok());
+}

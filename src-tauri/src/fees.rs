@@ -84,8 +84,25 @@ fn clean(s: &str) -> String {
     s.trim().to_string()
 }
 
+/// 0073：doc_scope 是规范化的流程集合（CSV，成员固定顺序 inbound,outbound,processing）。
+/// 判定「该项目是否适用某单据方向」＝集合成员判定。
 fn scope_has(scope: &str, doc_kind: &str) -> bool {
-    scope == "both" || scope == doc_kind
+    scope.split(',').any(|k| k == doc_kind)
+}
+
+/// 把提交的适用流程规范化：去重、按固定顺序拼接；空集合或含未知流程返回 Err。
+/// 返回的字符串逐字等于 0073 CHECK 枚举中的某个合法组合。
+fn canonical_scope(raw: &str) -> Result<String, String> {
+    let mut picked: Vec<&str> = Vec::new();
+    for part in raw.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if !["inbound", "outbound", "processing"].contains(&part) {
+            return Err("适用流程只能包含进货（入库单）、出货（出库单）、加工（加工单）".into());
+        }
+        if !picked.contains(&part) { picked.push(part); }
+    }
+    if picked.is_empty() { return Err("至少勾选一个适用流程（入库单/出库单/加工单）".into()); }
+    let ordered = ["inbound", "outbound", "processing"];
+    Ok(ordered.iter().filter(|k| picked.contains(k)).copied().collect::<Vec<_>>().join(","))
 }
 
 // ------------------------------------------------------------------------ DTO：费用项目 / 收款对象 / 费率
@@ -164,7 +181,8 @@ pub fn item_list(conn: &Connection, f: FeeItemFilters) -> Result<Vec<FeeItem>, S
         if !["inbound", "outbound", "processing"].contains(&dk.as_str()) {
             return Err("单据类型只能为入库、出库或加工".into());
         }
-        sql.push_str(" AND (doc_scope = ? OR doc_scope = 'both')");
+        // doc_scope 是 CSV 集合：用带分隔符的 LIKE 精确匹配单个成员，避免 inbound 误配 inbound,outbound
+        sql.push_str(" AND (',' || doc_scope || ',') LIKE ('%,' || ? || ',%')");
         vals.push(dk.into());
     }
     if let Some(en) = f.enabled {
@@ -197,9 +215,7 @@ pub fn item_save(conn: &Connection, actor: &AuthProfile, input: FeeItemSaveInput
     if code.is_empty() || name.is_empty() {
         return Err("费用项目编码和名称不能为空".into());
     }
-    if !["inbound", "outbound", "both", "processing"].contains(&input.doc_scope.as_str()) {
-        return Err("适用单据只能是入库、出库、加工或入库+出库".into());
-    }
+    let doc_scope = canonical_scope(&input.doc_scope)?;
     if !["ton_net", "ton_settlement", "trip"].contains(&input.calc_unit.as_str()) {
         return Err("计费单位只能是元/吨（净重）、元/吨（结算重）或元/车次".into());
     }
@@ -229,7 +245,7 @@ pub fn item_save(conn: &Connection, actor: &AuthProfile, input: FeeItemSaveInput
             "UPDATE fee_item SET code=?1, name=?2, doc_scope=?3, calc_unit=?4, default_rate_fen=?5,
                 default_payer=?6, required_on_create=?7, required_on_confirm=?8, allow_exempt=?9,
                 enabled=?10, sort_order=?11, remark=?12, updated_at=?13 WHERE id=?14 AND station_id=?15",
-            params![code, name, input.doc_scope, input.calc_unit, input.default_rate_fen,
+            params![code, name, doc_scope, input.calc_unit, input.default_rate_fen,
                 input.default_payer, input.required_on_create, input.required_on_confirm,
                 input.allow_exempt, input.enabled, input.sort_order, remark, now, id, sid],
         ).map_err(|e| item_save_err(e))?;
@@ -241,7 +257,7 @@ pub fn item_save(conn: &Connection, actor: &AuthProfile, input: FeeItemSaveInput
                 default_payer, required_on_create, required_on_confirm, allow_exempt, enabled, sort_order,
                 remark, created_at, updated_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?14)",
-            params![sid, code, name, input.doc_scope, input.calc_unit, input.default_rate_fen,
+            params![sid, code, name, doc_scope, input.calc_unit, input.default_rate_fen,
                 input.default_payer, input.required_on_create, input.required_on_confirm,
                 input.allow_exempt, input.enabled, input.sort_order, remark, now],
         ).map_err(|e| item_save_err(e))?;
@@ -1002,7 +1018,7 @@ pub struct ProcessingFeeGroup {
 }
 
 fn processing_items(conn: &Connection, sid: i64) -> Result<Vec<FeeItem>, String> {
-    let mut st = conn.prepare(&format!("{ITEM_SELECT} WHERE station_id=?1 AND doc_scope='processing' AND enabled=1 ORDER BY sort_order, id")).map_err(db_err)?;
+    let mut st = conn.prepare(&format!("{ITEM_SELECT} WHERE station_id=?1 AND (',' || doc_scope || ',') LIKE '%,processing,%' AND enabled=1 ORDER BY sort_order, id")).map_err(db_err)?;
     let rows = st.query_map([sid], map_item).map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err);
     rows
 }
@@ -1018,10 +1034,52 @@ struct InputRate {
     provider_id: Option<i64>,
 }
 
-pub fn processing_fee_groups(conn: &Connection, sid: i64, doc_id: i64) -> Result<Vec<ProcessingFeeGroup>, String> {
+/// 加工单参与本单计费的费用项目 id：已登记收款对象、或标了免收的记录。
+/// 一张加工单可以同时登记多个费用项目（装车费 + 加工人工费…），各算各的。
+fn processing_participants(conn: &Connection, doc_id: i64) -> Result<Vec<i64>, String> {
+    let mut st = conn.prepare(
+        "SELECT DISTINCT fee_item_id FROM fee_record
+          WHERE doc_kind='processing' AND doc_id=?1 AND status<>'voided'",
+    ).map_err(db_err)?;
+    let rows = st.query_map(params![doc_id], |r| r.get::<_, i64>(0))
+        .map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+    Ok(rows)
+}
+
+/// 本单投料行引用的价格档分别属于哪些费用项目
+fn processing_tier_items(conn: &Connection, doc_id: i64) -> Result<Vec<i64>, String> {
+    let mut st = conn.prepare(
+        "SELECT DISTINCT r.fee_item_id FROM processing_input i
+           JOIN fee_rate r ON r.id = i.fee_rate_id
+          WHERE i.processing_id = ?1",
+    ).map_err(db_err)?;
+    let rows = st.query_map(params![doc_id], |r| r.get::<_, i64>(0))
+        .map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+    Ok(rows)
+}
+
+/// 加工单的费用分组：按「费用项目 × 价格档」汇总投料净重。
+///
+/// 口径（前端 estimates 同口径，改一处要两处一起改）：
+///   · 投料行显式选了价格档 → 该行重量归入「该档所属的费用项目」；
+///   · 没选档的行 → 归入参与项目里排序最靠前的那个，按它的费率规则取价；
+///   · 参与项目若没有任何行归入（如「装车费」这类与档位无关的按吨费用）
+///     → 按本单投入合计整单计一次。
+///
+/// `participants`：
+///   · `None`＝不限：行里的档归它自己的项目，没选档的行归排序最前的可用项目；
+///   · `Some(集合)`＝本单登记了哪些项目：行里的档若不在集合里，按 `strict` 处理。
+/// `strict` 为真（写单路径）：档所属项目没登记就直接报错让人改；
+/// 为假（读单路径）：这类行不参与归属——它对应的项目本来就没登记，不该炸掉整张单的详情。
+pub fn processing_fee_groups(conn: &Connection, sid: i64, doc_id: i64, participants: Option<&[i64]>, strict: bool) -> Result<Vec<ProcessingFeeGroup>, String> {
     let items = processing_items(conn, sid)?;
-    let Some(default_item) = items.first() else { return Ok(Vec::new()); };
     let item_map: std::collections::BTreeMap<i64, &FeeItem> = items.iter().map(|i| (i.id, i)).collect();
+    let part: Vec<&FeeItem> = items.iter().filter(|i| participants.map(|s| s.contains(&i.id)).unwrap_or(false)).collect();
+    let default_item = match participants {
+        Some(set) if set.is_empty() => None,
+        Some(_) => part.first().copied(),
+        None => items.first(),
+    };
     let mut st = conn.prepare(
         "SELECT i.variety_id, i.weight_01kg, i.fee_rate_id,
                 fr.fee_item_id, fr.rate_fen, fr.weight_basis, fr.doc_kind, fr.enabled, fr.station_id,
@@ -1060,13 +1118,22 @@ pub fn processing_fee_groups(conn: &Connection, sid: i64, doc_id: i64) -> Result
                 let Some(item) = item_map.get(&fr.fee_item_id) else {
                     return Err(format!("投入第 {} 行选择的价格档不属于可用的加工费用项目", idx + 1));
                 };
+                if let Some(set) = participants {
+                    if !set.contains(&item.id) {
+                        if strict {
+                            return Err(format!("投入第 {} 行的价格档属于费用项目「{}」，但本单没有登记它", idx + 1, item.name));
+                        }
+                        continue;
+                    }
+                }
                 let rid = line.rate_id;
                 let source = if fr.provider_id.is_some() { "provider_rate" } else { "general_rate" };
                 (item, rid, Some(fr.rate_fen), fr.weight_basis.clone().or_else(|| Some("net".into())),
                     Some(source.into()), format!("r:{}", rid.unwrap_or(0)), fr.tier_name.clone())
             }
             None => {
-                let decision = resolve_rate(conn, sid, "processing", default_item, Some(line.variety_id), None, None)?;
+                let Some(di) = default_item else { continue };
+                let decision = resolve_rate(conn, sid, "processing", di, Some(line.variety_id), None, None)?;
                 let key = match decision.rate_id {
                     Some(rid) => format!("r:{rid}"),
                     None => format!("d:{}", decision.rate_fen.unwrap_or(0)),
@@ -1075,7 +1142,7 @@ pub fn processing_fee_groups(conn: &Connection, sid: i64, doc_id: i64) -> Result
                     Some(rid) => conn.query_row("SELECT tier_name FROM fee_rate WHERE id=?1", params![rid], |r| r.get(0)).optional().map_err(db_err)?.unwrap_or_default(),
                     None => String::new(),
                 };
-                (default_item, decision.rate_id, decision.rate_fen,
+                (di, decision.rate_id, decision.rate_fen,
                     decision.weight_basis.or_else(|| Some("net".into())), decision.rate_source, key, tier)
             }
         };
@@ -1088,12 +1155,38 @@ pub fn processing_fee_groups(conn: &Connection, sid: i64, doc_id: i64) -> Result
             }),
         }
     }
+    // 参与本单却没有任何行归入的项目（装车费这类与价格档无关的按吨费用）：
+    // 按本单投入合计整单计一次，价取它自己的费率规则
+    let total_input: i64 = lines.iter().map(|l| l.weight_01kg).sum();
+    for item in &part {
+        if groups.iter().any(|g| g.fee_item_id == item.id) { continue; }
+        let decision = resolve_rate(conn, sid, "processing", item, None, None, None)?;
+        let key = match decision.rate_id {
+            Some(rid) => format!("r:{rid}"),
+            None => format!("d:{}", decision.rate_fen.unwrap_or(0)),
+        };
+        let tier_name = match decision.rate_id {
+            Some(rid) => conn.query_row("SELECT tier_name FROM fee_rate WHERE id=?1", params![rid], |r| r.get(0)).optional().map_err(db_err)?.unwrap_or_default(),
+            None => String::new(),
+        };
+        groups.push(ProcessingFeeGroup {
+            fee_item_id: item.id, fee_item_name: item.name.clone(), rate_id: decision.rate_id, rate_key: key,
+            rate_fen: decision.rate_fen, weight_basis: decision.weight_basis.or_else(|| Some("net".into())),
+            rate_source: decision.rate_source,
+            tier_name: if tier_name.is_empty() { None } else { Some(tier_name) }, weight_01kg: total_input,
+        });
+    }
     Ok(groups)
 }
 
 fn processing_doc_view(conn: &Connection, doc: &DocFact) -> Result<FeeDocView, String> {
-    let groups = processing_fee_groups(conn, doc.station_id, doc.doc_id)?;
     let records = get_records_for(conn, "processing", doc.doc_id, None)?;
+    let mut part: Vec<i64> = records.iter().filter(|r| r.status != "voided").map(|r| r.fee_item_id).collect();
+    for extra in processing_tier_items(conn, doc.doc_id)? {
+        if !part.contains(&extra) { part.push(extra); }
+    }
+    let part = if part.is_empty() { None } else { Some(part.as_slice()) };
+    let groups = processing_fee_groups(conn, doc.station_id, doc.doc_id, part, false)?;
     let items: std::collections::BTreeMap<i64, FeeItem> = conn
         .prepare(&format!("{ITEM_SELECT} WHERE station_id=?1")).map_err(db_err)?
         .query_map([doc.station_id], map_item).map_err(db_err)?
@@ -1417,6 +1510,8 @@ fn sync_processing_item(
     doc_no: &str,
     business_date: &str,
     item: &FeeItem,
+    participants: Option<&[i64]>,
+    strict: bool,
     pick: Option<&FeeCreateAssignment>,
 ) -> Result<(), String> {
     let existing = get_records_for(conn, "processing", doc_id, Some(item.id))?;
@@ -1451,7 +1546,7 @@ fn sync_processing_item(
         }
         None => (None, None),
     };
-    let groups = processing_fee_groups(conn, sid, doc_id)?
+    let groups = processing_fee_groups(conn, sid, doc_id, participants, strict)?
         .into_iter().filter(|g| g.fee_item_id == item.id).collect::<Vec<_>>();
 
     if is_exempt {
@@ -1515,11 +1610,12 @@ fn sync_processing_item(
 /// 仅校验加工单投料行选中的价格档是否合法（不改费用记录）。
 pub fn validate_processing_rates(conn: &Connection, order_id: i64) -> Result<(), String> {
     let sid = station_id(conn)?;
-    processing_fee_groups(conn, sid, order_id)?;
+    processing_fee_groups(conn, sid, order_id, None, false)?;
     Ok(())
 }
 
 /// 加工单建单 / 改草稿入口（processing::save 调用）：按投料行价格档同步费用记录。
+/// `assignments` 里每个费用项目各自独立：选了收款对象（或免收）才登记，不选＝本单不收这项。
 pub fn on_processing_created(
     conn: &Connection,
     actor: &AuthProfile,
@@ -1529,9 +1625,15 @@ pub fn on_processing_created(
     assignments: Option<&[FeeCreateAssignment]>,
 ) -> Result<(), String> {
     let sid = station_id(conn)?;
-    for item in processing_items(conn, sid)? {
+    let items = processing_items(conn, sid)?;
+    // 参与本单计费的项目：登记了收款对象或标了免收的
+    let part: Vec<i64> = assignments.map(|list| {
+        list.iter().filter(|a| a.exempt || a.provider_id.is_some()).map(|a| a.fee_item_id).collect()
+    }).unwrap_or_default();
+    let part = Some(part.as_slice());
+    for item in items {
         let pick = assignments.and_then(|list| list.iter().find(|a| a.fee_item_id == item.id));
-        sync_processing_item(conn, actor, sid, order_id, order_no, business_date, &item, pick)?;
+        sync_processing_item(conn, actor, sid, order_id, order_no, business_date, &item, part, true, pick)?;
     }
     Ok(())
 }
@@ -1540,8 +1642,12 @@ pub fn on_processing_created(
 /// 幂等：已落定金额（amount_fen > 0）的记录只累计代扣，不重算。
 pub fn finalize_processing_fees(conn: &Connection, _actor: &AuthProfile, order_id: i64) -> Result<i64, String> {
     let sid = station_id(conn)?;
-    let groups = processing_fee_groups(conn, sid, order_id)?;
     let records = get_records_for(conn, "processing", order_id, None)?;
+    let mut part: Vec<i64> = records.iter().filter(|r| r.status == "recorded").map(|r| r.fee_item_id).collect();
+    for extra in processing_tier_items(conn, order_id)? {
+        if !part.contains(&extra) { part.push(extra); }
+    }
+    let groups = processing_fee_groups(conn, sid, order_id, Some(&part), false)?;
     let now = now_iso();
     let mut total_deduction = 0i64;
     for r in records.iter().filter(|r| r.status == "recorded") {
@@ -1601,7 +1707,12 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
             return Err("加工人工费按投料行选择的价格档计价，不能逐单改价；请调整费率规则或投料行价格档".into());
         }
         let pick = FeeCreateAssignment { fee_item_id: item.id, exempt: input.exempt, provider_id: input.provider_id };
-        sync_processing_item(conn, actor, sid, doc.doc_id, &doc.doc_no, &doc.business_date, &item, Some(&pick))?;
+        let mut part = processing_participants(conn, doc.doc_id)?;
+        for extra in processing_tier_items(conn, doc.doc_id)? {
+            if !part.contains(&extra) { part.push(extra); }
+        }
+        if !part.contains(&item.id) { part.push(item.id); }
+        sync_processing_item(conn, actor, sid, doc.doc_id, &doc.doc_no, &doc.business_date, &item, Some(&part), false, Some(&pick))?;
         return get_doc_view(conn, actor, &doc.doc_kind, doc.doc_id)?.ok_or_else(|| "登记后读取费用信息失败".to_string());
     }
     let existing = get_record_for(conn, &input.doc_kind, input.doc_id, item.id)?;
@@ -2339,6 +2450,8 @@ pub fn payment_revoke(conn: &Connection, actor: &AuthProfile, payment_id: i64, r
 pub struct FeeLine {
     pub fee_item_id: i64,
     pub fee_item_name: String,
+    /// 0074 加工单同项目多档时，标出这是哪一档（由 rate_key 反查费率档名）
+    pub tier_name: Option<String>,
     pub status: String,
     pub is_exempt: i64,
     pub provider_id: Option<i64>,
@@ -2376,8 +2489,20 @@ pub(crate) fn doc_lines(conn: &Connection, doc_kind: &str, doc_id: i64) -> Resul
             .optional().map_err(db_err)?.unwrap_or((false, None, None)),
         _ => return Err("单据类型只能为入库、出库或加工".into()),
     };
+    // 加工单按档分组，档名从费率表反查（同一项目多档时看得出是哪一档）
+    let tier_names: std::collections::BTreeMap<i64, String> = if doc_kind == "processing" {
+        let mut st = conn.prepare("SELECT id, tier_name FROM fee_rate").map_err(db_err)?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))
+            .map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+        rows.into_iter().collect()
+    } else { Default::default() };
     let groups = if doc_kind == "processing" {
-        processing_fee_groups(conn, station_id(conn)?, doc_id)?
+        let mut part = processing_participants(conn, doc_id)?;
+        for extra in processing_tier_items(conn, doc_id)? {
+            if !part.contains(&extra) { part.push(extra); }
+        }
+        let part = if part.is_empty() { None } else { Some(part.as_slice()) };
+        processing_fee_groups(conn, station_id(conn)?, doc_id, part, false)?
     } else { Vec::new() };
     let mut st = conn
         .prepare(
@@ -2409,9 +2534,12 @@ pub(crate) fn doc_lines(conn: &Connection, doc_kind: &str, doc_id: i64) -> Resul
                 (Some(rate), Some(w)) => (w * rate + 5000) / 10000,
                 _ => 0,
             };
+            let tier_name = rate_key.strip_prefix("r:").and_then(|v| v.parse::<i64>().ok())
+                .and_then(|id| tier_names.get(&id)).cloned();
             Ok(FeeLine {
                 fee_item_id: r.get(0)?,
                 fee_item_name: r.get(1)?,
+                tier_name,
                 status: r.get(2)?,
                 is_exempt: r.get(3)?,
                 provider_id: r.get(4)?,

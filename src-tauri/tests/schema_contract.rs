@@ -23,7 +23,7 @@ use rusqlite::Connection;
 
 use banghe_lib::db::migrate::{self, Migration, MIGRATIONS};
 use banghe_lib::db::in_memory_migrated;
-use banghe_lib::domain::enums::ENUM_SPECS;
+use banghe_lib::domain::enums::{CSV_ENUM_COLUMNS, ENUM_SPECS};
 
 const DOC_PATH: &str = "../docs/design/03-技术架构与数据模型.md";
 const TS_PATH: &str = "../src/lib/constants.ts";
@@ -714,10 +714,21 @@ fn enums_are_single_sourced_across_three_places() {
         // 数据库侧
         match at.check_sets.get(spec.column) {
             Some(sqlset) => {
-                if sqlset != &rust {
+                // CSV 值域（0073 fee_item.doc_scope）：库里枚举的是原子的组合，
+                // 展开成原子集合后再与 Rust 值域比对
+                let expanded: BTreeSet<String> = if CSV_ENUM_COLUMNS.contains(&(table, spec.column)) {
+                    sqlset.iter()
+                        .flat_map(|v| v.split(','))
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                } else {
+                    sqlset.clone()
+                };
+                if expanded != rust {
                     problems.push(format!(
                         "{table}.{}：CHECK 值域与 Rust {} 不一致 库={:?} Rust={:?}",
-                        spec.column, spec.rust, sorted(sqlset), sorted(&rust)
+                        spec.column, spec.rust, sorted(&expanded), sorted(&rust)
                     ));
                 }
             }

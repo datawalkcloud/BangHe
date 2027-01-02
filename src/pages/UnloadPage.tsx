@@ -10,8 +10,8 @@ import { usePaymentMethods } from "@/hooks/useLookups";
 import { PaymentMethodPicker } from "@/components/settlement/PaymentMethodPicker";
 import { PayerAccountPicker, usePayerAccount } from "@/components/settlement/PayerAccountPicker";
 import {
-  FEE_PAY_STATUS, FEE_PROVIDER_TYPE, FEE_RATE_SOURCE, FEE_STATUS,
-  type FeeProvider, type FeeProviderType, type FeeRate, type FeeRecord, type FeeRecordFilters,
+  FEE_PAY_STATUS, FEE_PROVIDER_TYPE, FEE_RATE_SOURCE, FEE_STATUS, FEE_DOC_KIND_ORDER, feeScopeHas,
+  type FeeDocKind, type FeeProvider, type FeeProviderType, type FeeRate, type FeeRecord, type FeeRecordFilters,
 } from "@/lib/fee-types";
 import { PAGE_CARD, PageHeader, EmptyState, CallOut } from "@/components/business/layout";
 import { StatCard, StatCardGrid } from "@/components/business/StatCard";
@@ -754,12 +754,13 @@ function RatesTab({ bindAction }: { bindAction: (a: HeaderAction | null) => void
     return () => bindAction(null);
   }, [bindAction, editable, itemsQ.data]);
 
-  const itemScope = itemsQ.data?.find((i) => String(i.id) === form.fee_item_id)?.doc_scope ?? "both";
+  const itemScope = itemsQ.data?.find((i) => String(i.id) === form.fee_item_id)?.doc_scope ?? "";
+  const scopeKinds = FEE_DOC_KIND_ORDER.filter((k) => feeScopeHas(itemScope, k));
   const docKindOptions = [
-    { value: "", label: "不限", disabled: itemScope !== "both" },
-    { value: "inbound", label: "入库", disabled: itemScope !== "both" && itemScope !== "inbound" },
-    { value: "outbound", label: "出库", disabled: itemScope !== "both" && itemScope !== "outbound" },
-    { value: "processing", label: "加工", disabled: itemScope !== "both" && itemScope !== "processing" },
+    { value: "", label: "不限", disabled: scopeKinds.length < 2 },
+    { value: "inbound", label: "入库", disabled: !feeScopeHas(itemScope, "inbound") },
+    { value: "outbound", label: "出库", disabled: !feeScopeHas(itemScope, "outbound") },
+    { value: "processing", label: "加工", disabled: !feeScopeHas(itemScope, "processing") },
   ];
 
   const save = useMutation({
@@ -805,8 +806,10 @@ function RatesTab({ bindAction }: { bindAction: (a: HeaderAction | null) => void
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5"><Label>费用项目</Label><Choose value={form.fee_item_id} onChange={(v) => {
-                const scope = itemsQ.data?.find((i) => String(i.id) === v)?.doc_scope ?? "both";
-                setForm({ ...form, fee_item_id: v, doc_kind: scope !== "both" && form.doc_kind !== scope ? scope : form.doc_kind });
+                const scope = itemsQ.data?.find((i) => String(i.id) === v)?.doc_scope ?? "";
+                const kinds = FEE_DOC_KIND_ORDER.filter((k) => feeScopeHas(scope, k));
+                const keep = form.doc_kind === "" ? kinds.length >= 2 : kinds.includes(form.doc_kind as FeeDocKind);
+                setForm({ ...form, fee_item_id: v, doc_kind: keep ? form.doc_kind : (kinds[0] ?? "") });
               }} options={(itemsQ.data ?? []).map((i) => ({ value: String(i.id), label: i.name }))} /></div>
               <div className="space-y-1.5"><Label>方向</Label><Choose value={form.doc_kind} onChange={(v) => setForm({ ...form, doc_kind: v })} options={docKindOptions} /></div>
               <div className="space-y-1.5"><Label>商品</Label><Choose value={form.variety_id} onChange={(v) => setForm({ ...form, variety_id: v })} options={[{ value: "", label: "全部商品" }, ...(varietiesQ.data ?? []).map((v: { id: number; name: string }) => ({ value: String(v.id), label: v.name }))]} /></div>

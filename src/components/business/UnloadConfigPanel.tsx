@@ -4,8 +4,8 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { can } from "@/store/session";
 import {
-  FEE_CALC_UNIT, FEE_DOC_SCOPE,
-  type FeeCalcUnit, type FeeDocScope, type FeeItem, type FeeItemSaveInput, type FeePayer,
+  FEE_CALC_UNIT, FEE_DOC_KIND, FEE_DOC_KIND_ORDER, feeScopeCanonical, feeScopeHas, feeScopeLabel,
+  type FeeCalcUnit, type FeeDocKind, type FeeItem, type FeeItemSaveInput, type FeePayer,
 } from "@/lib/fee-types";
 import { CallOut, EmptyState } from "@/components/business/layout";
 import { DataTable, type Column } from "@/components/ui/data-table";
@@ -15,6 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Choose } from "@/components/business/Choose";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "cn";
 
@@ -68,7 +69,7 @@ export function FeeItemsTab({ bindAction }: { bindAction: (a: HeaderAction | nul
 
   const columns: Column<FeeItem>[] = [
     { key: "name", header: "费用项目", cell: (r) => <div><div className="font-medium">{r.name}</div><div className="tnum text-xs text-muted-foreground">{r.code}</div></div> },
-    { key: "scope", header: "适用单据", cell: (r) => FEE_DOC_SCOPE[r.doc_scope] },
+    { key: "scope", header: "适用流程", cell: (r) => feeScopeLabel(r.doc_scope) || r.doc_scope },
     { key: "unit", header: "计费单位", cell: (r) => FEE_CALC_UNIT[r.calc_unit] },
     { key: "default_rate", header: "默认单价", align: "right", cell: (r) => r.default_rate_fen == null ? "—" : <span className="tnum">{(r.default_rate_fen / 100).toFixed(2)} 元</span> },
     { key: "create", header: "建单必填", cell: (r) => r.required_on_create === 1 ? <ToneBadge tone="warning">必填</ToneBadge> : <span className="text-muted-foreground">否</span> },
@@ -100,10 +101,25 @@ export function FeeItemsTab({ bindAction }: { bindAction: (a: HeaderAction | nul
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5"><Label>名称</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="如：拉货司机费" /></div>
               <div className="space-y-1.5"><Label>编码（站内唯一）</Label><Input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} placeholder="如 driver_fee" /></div>
-              <div className="space-y-1.5">
-                <Label>适用单据</Label>
-                <Choose<FeeDocScope> value={form.doc_scope} onChange={(v) => setForm({ ...form, doc_scope: v })}
-                  options={(Object.keys(FEE_DOC_SCOPE) as FeeDocScope[]).map((k) => ({ value: k, label: FEE_DOC_SCOPE[k] }))} />
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label>适用流程（可多选）</Label>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border px-3 py-2">
+                  {FEE_DOC_KIND_ORDER.map((k) => (
+                    <label key={k} className="flex cursor-pointer items-center gap-1.5 text-sm">
+                      <Checkbox
+                        checked={feeScopeHas(form.doc_scope, k)}
+                        disabled={!editable || save.isPending}
+                        onCheckedChange={(on) => {
+                          const next = new Set<FeeDocKind>(FEE_DOC_KIND_ORDER.filter((x) => feeScopeHas(form.doc_scope, x)));
+                          if (on) next.add(k); else next.delete(k);
+                          setForm({ ...form, doc_scope: feeScopeCanonical([...next]) });
+                        }}
+                      />
+                      {FEE_DOC_KIND[k]}
+                    </label>
+                  ))}
+                  {form.doc_scope === "" && <span className="text-xs text-destructive">至少勾选一个流程</span>}
+                </div>
               </div>
               <div className="space-y-1.5">
                 <Label>计费单位</Label>
@@ -134,7 +150,7 @@ export function FeeItemsTab({ bindAction }: { bindAction: (a: HeaderAction | nul
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>取消</Button>
-            <Button disabled={save.isPending || !form.name.trim() || !form.code.trim()} onClick={() => save.mutate()}>保存</Button>
+            <Button disabled={save.isPending || !form.name.trim() || !form.code.trim() || !form.doc_scope} onClick={() => save.mutate()}>保存</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

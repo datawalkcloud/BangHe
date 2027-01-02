@@ -3355,7 +3355,7 @@ fn list_orders_and_detail_expose_fee_summary() {
     let add_item = |code: &str, name: &str| -> i64 {
         conn.execute(
             "INSERT INTO fee_item (station_id, code, name, doc_scope, calc_unit, default_payer, created_at, updated_at)
-             VALUES (1, ?1, ?2, 'both', 'trip', 'station', ?3, ?3)",
+             VALUES (1, ?1, ?2, 'inbound,outbound', 'trip', 'station', ?3, ?3)",
             params![code, name, ts],
         )
         .unwrap();
@@ -3605,4 +3605,53 @@ fn fee_fixed_price_total_is_weight_independent() {
         "SELECT amount_fen, rate_fen FROM fee_record WHERE doc_id=?1 AND fee_item_id=?2",
         params![oid3, trip_item], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!((amt3, rate3), (8000, 8000), "按车次结算金额＝车次价");
+}
+
+/// 0073 适用流程多选：item_save 把提交值规范化为固定顺序 CSV、空集合与未知流程都拒；
+/// 多流程项目同时出现在各适用单据的费用视图与按方向的筛选里（scope_has 集合成员判定）。
+#[test]
+fn fee_item_multi_scope_normalizes_and_filters() {
+    let conn = db();
+    ensure_users(&conn);
+    let xm: i64 = conn.query_row("SELECT id FROM grain_variety WHERE code='XM'", [], |r| r.get(0)).unwrap();
+    seed_price(&conn, xm);
+    let ma = actor(1, "station_master");
+    conn.execute(
+        "INSERT OR IGNORE INTO role_permission (role, permission, granted) VALUES ('station_master','fee.manage',1)",
+        [],
+    ).unwrap();
+    let save = |code: &str, scope: &str| -> Result<String, String> {
+        banghe_lib::fees::item_save(&conn, &ma, banghe_lib::fees::FeeItemSaveInput {
+            id: None, code: code.into(), name: code.into(),
+            doc_scope: scope.into(), calc_unit: "ton_net".into(),
+            default_rate_fen: Some(2000), default_payer: "station".into(),
+            required_on_create: 0, required_on_confirm: 0, allow_exempt: 1, enabled: 1,
+            sort_order: 0, remark: None, expected_updated_at: None,
+        }).map(|it| {
+            conn.query_row("SELECT doc_scope FROM fee_item WHERE id=?1", params![it.id], |r| r.get::<_, String>(0)).unwrap()
+        })
+    };
+
+    // 1) 乱序＋重复成员 → 规范化为固定顺序 CSV
+    assert_eq!(save("ms_a", "outbound,inbound,outbound").unwrap(), "inbound,outbound", "应规范化为固定顺序、去重");
+    // 2) 空集合拒
+    assert!(save("ms_b", "").unwrap_err().contains("至少"), "空流程集合应被拒");
+    // 3) 未知流程拒
+    assert!(save("ms_c", "inbound,transfer").unwrap_err().contains("适用流程"), "未知流程应被拒");
+
+    // 4) 按方向筛选：入库/出库都命中，加工不命中（CSV 成员判定，非子串误配）
+    let multi: i64 = conn.query_row("SELECT id FROM fee_item WHERE code='ms_a'", [], |r| r.get(0)).unwrap();
+    let has = |dk: &str| -> bool {
+        banghe_lib::fees::item_list(&conn, banghe_lib::fees::FeeItemFilters { doc_kind: Some(dk.into()), enabled: Some(1) })
+            .unwrap().iter().any(|i| i.id == multi)
+    };
+    assert!(has("inbound") && has("outbound"), "多流程项应同时命中入库与出库筛选");
+    assert!(!has("processing"), "未勾选加工，不应命中加工筛选");
+
+    // 5) 入库单据费用视图按集合成员带出该项目（scope_has）
+    let p = new_party(&conn, "多流程农户", "341204199301272201");
+    let no = create(&conn, p, xm);
+    let oid: i64 = conn.query_row("SELECT id FROM weigh_order WHERE order_no=?1", params![no], |r| r.get(0)).unwrap();
+    let view = banghe_lib::fees::get_doc_view(&conn, &ma, "inbound", oid).unwrap().unwrap();
+    assert!(view.items.iter().any(|iv| iv.item.id == multi), "入库单费用视图应带出多流程项目");
 }

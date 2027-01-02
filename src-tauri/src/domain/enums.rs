@@ -463,13 +463,19 @@ pub struct EnumSpec {
     pub ts_strict: bool,
 }
 
+/// 值域以「CSV 组合」落库的列（0073 起 fee_item.doc_scope 可多选）。
+/// 库里存的是这些原子的规范化组合（如 `inbound,outbound`），契约测试按逗号展开后
+/// 与原子值域逐字比对，避免把 7 个合法组合当成 7 个新枚举。
+pub const CSV_ENUM_COLUMNS: &[(&str, &str)] = &[("fee_item", "doc_scope")];
+
 // 人工费用引擎（0064_fee_unify 承接 0060 卸货管理）：项目、对象、费率、作业与付款状态四处同源
 crate::db_enum! {
-    /// 费用项目适用单据方向（§9.41 fee_item.doc_scope）
+    /// 费用项目适用流程（§9.41 fee_item.doc_scope 的成员原子，0073 起多选）。
+    /// 库里存的是这些原子的规范化 CSV 组合（如 `inbound,outbound`），CHECK 逐字枚举
+    /// 7 个合法组合；契约测试按逗号解析 CHECK 后落回这三个原子值，与本枚举逐字一致。
     FeeDocScope {
         Inbound => "inbound",
         Outbound => "outbound",
-        Both => "both",
         Processing => "processing",
     }
 }

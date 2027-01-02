@@ -1,7 +1,10 @@
 /** 通用人工费用（fee_*）前端类型，与 src-tauri/src/fees.rs DTO 同源。 */
 export type ID = number;
 export type FeeCalcUnit = "ton_net" | "ton_settlement" | "trip";
-export type FeeDocScope = "inbound" | "outbound" | "both" | "processing";
+/** 费用流程原子（0073 起费用项目适用流程可多选） */
+export type FeeDocKind = "inbound" | "outbound" | "processing";
+/** 费用项目适用流程集合：规范化 CSV（成员固定顺序、去重、非空），如 "inbound,outbound" */
+export type FeeDocScopeSet = string;
 export type FeePayer = "station" | "counterparty";
 export type FeeProviderType = "person" | "team" | "company";
 export type FeeRateSource = "override" | "provider_rate" | "general_rate" | "item_default";
@@ -14,12 +17,19 @@ export const FEE_CALC_UNIT: Record<FeeCalcUnit, string> = {
   ton_settlement: "元/吨（结算重）",
   trip: "元/车次",
 };
-export const FEE_DOC_SCOPE: Record<FeeDocScope, string> = {
+/** 流程原子的固定顺序：CSV 规范化与展示都按它排 */
+export const FEE_DOC_KIND_ORDER: FeeDocKind[] = ["inbound", "outbound", "processing"];
+export const FEE_DOC_KIND: Record<FeeDocKind, string> = {
   inbound: "入库单",
   outbound: "出库单",
-  both: "入库 + 出库",
   processing: "加工单",
 };
+/** 集合成员判定（与 Rust fees.rs::scope_has 同口径） */
+export const feeScopeHas = (scope: string, kind: FeeDocKind): boolean => scope.split(",").includes(kind);
+/** 勾选集合 → 落库 CSV：固定顺序、去重；空集合返回 ""（保存会被后端拒） */
+export const feeScopeCanonical = (kinds: FeeDocKind[]): string => FEE_DOC_KIND_ORDER.filter((k) => kinds.includes(k)).join(",");
+/** 台账/列表展示："入库单 + 加工单" */
+export const feeScopeLabel = (scope: string): string => FEE_DOC_KIND_ORDER.filter((k) => feeScopeHas(scope, k)).map((k) => FEE_DOC_KIND[k]).join(" + ");
 export const FEE_PAYER: Record<FeePayer, string> = {
   station: "粮站承担",
   counterparty: "对方承担（入库从粮款扣 / 出库记客户承担）",
@@ -42,14 +52,14 @@ export const FEE_STATUS: Record<FeeStatus, string> = {
 };
 
 export interface FeeItem {
-  id: ID; station_id: ID; code: string; name: string; doc_scope: FeeDocScope; calc_unit: FeeCalcUnit;
+  id: ID; station_id: ID; code: string; name: string; doc_scope: FeeDocScopeSet; calc_unit: FeeCalcUnit;
   default_rate_fen: number | null; default_payer: FeePayer;
   required_on_create: 0 | 1; required_on_confirm: 0 | 1; allow_exempt: 0 | 1; enabled: 0 | 1;
   sort_order: number; remark: string | null; created_at: string; updated_at: string;
 }
 export interface FeeItemFilters { doc_kind?: "inbound" | "outbound" | "processing" | null; enabled?: number | null; }
 export interface FeeItemSaveInput {
-  id?: ID | null; code: string; name: string; doc_scope: FeeDocScope; calc_unit: FeeCalcUnit;
+  id?: ID | null; code: string; name: string; doc_scope: FeeDocScopeSet; calc_unit: FeeCalcUnit;
   default_rate_fen: number | null; default_payer: FeePayer;
   required_on_create: 0 | 1; required_on_confirm: 0 | 1; allow_exempt: 0 | 1; enabled: 0 | 1;
   sort_order: number; remark?: string | null; expected_updated_at?: string | null;
@@ -115,6 +125,8 @@ export interface FeeItemView { item: FeeItem; record: FeeRecord | null; rate: Ra
 export interface FeeDocLine {
   fee_item_id: ID; fee_item_name: string; status: FeeStatus; is_exempt: 0 | 1;
   provider_id: ID | null; provider_name: string | null; payer: FeePayer | null; amount_fen: number;
+  /** 0074 加工单同项目多档时标出档名（其它单据恒为空） */
+  tier_name?: string | null;
 }
 /** 0072 加工单按价格档汇总的投料重量（与 `fees.rs::ProcessingFeeGroup` 逐字一致） */
 export interface ProcessingFeeGroup {

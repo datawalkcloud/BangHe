@@ -1367,7 +1367,7 @@ fn outbound_list_and_detail_expose_fee_summary() {
     let add_item = |code: &str, name: &str| -> i64 {
         conn.execute(
             "INSERT INTO fee_item (station_id, code, name, doc_scope, calc_unit, default_payer, created_at, updated_at)
-             VALUES (1, ?1, ?2, 'both', 'trip', 'station', ?3, ?3)",
+             VALUES (1, ?1, ?2, 'inbound,outbound', 'trip', 'station', ?3, ?3)",
             params![code, name, ts],
         )
         .unwrap();

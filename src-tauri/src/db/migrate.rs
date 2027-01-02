@@ -358,6 +358,10 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0072_processing_labor_fee.sql",
         sql: include_str!("migrations/0072_processing_labor_fee.sql"),
     },
+    Migration {
+        name: "0073_fee_scope_multi.sql",
+        sql: include_str!("migrations/0073_fee_scope_multi.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。
@@ -398,6 +402,8 @@ static FK_OFF_MIGRATIONS: &[&str] = &[
     "0071_fee_fixed_price.sql",
     // 费用记录表加 rate_key（加工按档多记录）与 doc_kind 扩展重建；同上
     "0072_processing_labor_fee.sql",
+    // 费用项目 doc_scope 改多选集合重建；fee_rate/fee_record 外键指向它
+    "0073_fee_scope_multi.sql",
 ];
 
 /// 程序侧**前置清理**：某些脚本因历史脏行撞上收紧后的约束会整段回滚、把库永久卡在中途。
