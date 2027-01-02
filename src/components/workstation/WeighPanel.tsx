@@ -34,6 +34,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { HandCoinsIcon, PencilIcon, TagIcon } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { announce } from "@/lib/voice-prompt";
@@ -74,6 +76,8 @@ export function WeighPanel({
   mean01kg,
   tolerancePct,
   scalePort,
+  measureMode,
+  defaultPieceWeight01kg,
   scales = [],
   onSelectScale,
   switchingScale = false,
@@ -86,6 +90,10 @@ export function WeighPanel({
   mean01kg: number | null;
   tolerancePct: number;
   scalePort: string;
+  /** 商品计量方式：piece 时入库也走数量折算，不再显示地磅称重 */
+  measureMode?: "weight" | "piece";
+  /** 商品默认每件/每袋重量（0.1kg） */
+  defaultPieceWeight01kg?: number | null;
   /**
    * 台账里启用的真磅（`kind='scale' && is_enabled=1 && is_mock=0`）。
    * 两台以上时称重区头部给切换下拉：车开上哪台秤就在这儿切哪台——切的是台账里
@@ -132,6 +140,8 @@ export function WeighPanel({
    * 换算是提交那一步的事（`draftOf`）。
    */
   const [draft, setDraft] = useState<Record<WeighType, string>>({ gross: "", tare: "" });
+  const [pieceCount, setPieceCount] = useState("");
+  const [pieceWeightKg, setPieceWeightKg] = useState("");
   /** 已经捕到读数的那一格被人点「修改」开了口（没捕过的格子本来就是框，不需要这个标记） */
   const [editing, setEditing] = useState<Record<WeighType, boolean>>({ gross: false, tare: false });
   const [flash, setFlash] = useState<"gross" | "tare" | null>(null);
@@ -158,6 +168,13 @@ export function WeighPanel({
   const priorNet = useRef<number | null>(null);
 
   const scaleDown = !scale.connected;
+  const pieceMode = measureMode === "piece";
+  const pieceCountNum = Number(pieceCount.replace(/[,，\s]/g, ""));
+  const pieceWeightNum = Number(pieceWeightKg.replace(/[,，\s]/g, ""));
+  const pieceNet01 =
+    pieceCount.trim() !== "" && pieceWeightKg.trim() !== "" && Number.isFinite(pieceCountNum) && Number.isFinite(pieceWeightNum) && pieceCountNum > 0 && pieceWeightNum > 0
+      ? Math.round(pieceCountNum * fromKg(pieceWeightNum))
+      : null;
   /** 这个岗位录得了手录吗（`weigh.manual`＝磅员 / 站长）。录不了就没有「修改」这只按钮，那一格是死的 */
   const canManual = can("weigh.manual");
 
@@ -221,7 +238,15 @@ export function WeighPanel({
     setDraft({ gross: "", tare: "" });
     setEditing({ gross: false, tare: false });
     setPendingTare(null);
+    setPieceCount("");
+    setPieceWeightKg("");
   }, [order?.order_no]);
+
+  useEffect(() => {
+    if (pieceMode && defaultPieceWeight01kg != null && pieceWeightKg.trim() === "") {
+      setPieceWeightKg(String(defaultPieceWeight01kg / 10));
+    }
+  }, [pieceMode, defaultPieceWeight01kg, pieceWeightKg]);
 
   const capture = useMutation({
     mutationFn: async (args: Pending & { weigh_type: WeighType; warning?: string | null }) => {
@@ -311,6 +336,66 @@ export function WeighPanel({
     },
   });
 
+  const pieceCapture = useMutation({
+    mutationFn: async (net01: number) => {
+      const no = order!.order_no;
+      const [before, frames] = await Promise.all([
+        api.getOrder(no).catch(() => null),
+        grabCaptureFrames(captureCams),
+      ]);
+      frameOut.current = frames.length;
+      priorNet.current = before ? before.net_weight_01kg : (order?.net_weight_01kg ?? null);
+      await api.capture({
+        order_no: no,
+        weigh_type: "gross",
+        weight_01kg: net01,
+        source: "manual",
+        operator_id: actorId(),
+        raw_frame: `=W${(net01 / 10).toFixed(1)}kg ST`,
+        has_photo: anyCamOnline,
+        frames,
+      });
+      const mid = await api.getOrder(no).catch(() => null);
+      if (!mid) return null;
+      if (mid.tare_weight_01kg == null) {
+        return api.capture({
+          order_no: no,
+          weigh_type: "tare",
+          weight_01kg: 0,
+          source: "manual",
+          operator_id: actorId(),
+          has_photo: false,
+          frames: [],
+          tare_confirmed: "scene_checked",
+        });
+      }
+      return mid;
+    },
+    onSuccess: (o) => {
+      if (!o) {
+        toast.error("按件计量失败：磅单不存在或已被他人修改");
+        return;
+      }
+      if (anyCamOnline || frameOut.current > 0) setCamera({ lastCaptureAt: nowLocalISO() });
+      setFlash("gross");
+      window.setTimeout(() => setFlash(null), 700);
+      toast.success(`按件折算净重 ${weight(o.net_weight_01kg ?? pieceNet01 ?? 0)} 已录入（手录）`);
+      announce("按件净重已录入，可以结算", `piece-net:${o.order_no}`);
+      if (priorNet.current == null && o.net_weight_01kg != null && o.settled_at == null) {
+        onNetDetermined?.(o);
+      }
+      qc.invalidateQueries({ queryKey: ["order", o.order_no] });
+      qc.invalidateQueries({ queryKey: ["orders"] });
+      qc.invalidateQueries({ queryKey: ["open-orders"] });
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+      qc.invalidateQueries({ queryKey: ["party", o.party_id] });
+    },
+    onError: (e: Error) => {
+      toast.error(`按件计量失败：${e.message || "请重试；数量没有丢"}`);
+      announce("按件计量失败，数量没有丢，再确认一次", `piece-catch:${order?.order_no ?? "-"}`);
+    },
+  });
+
   /**
    * 这一捕被价闸拦下时该说的话（02 §F1.4）。
    *
@@ -323,6 +408,29 @@ export function WeighPanel({
     toast.warning(message, { id: `ws-price-required:${order?.order_no ?? "-"}` });
     announce("这一单还没有单价，请先填好单价再回皮", `ws-price-required:${order?.order_no ?? "-"}`);
     if (can("price.override")) setPriceOpen(true);
+  }
+
+  function confirmPieceNet() {
+    if (!order) {
+      toast.error("尚未制单，无法录入按件净重");
+      announce("还没有制单，先点制单再录入数量", "piece-noorder");
+      return;
+    }
+    if (!can("weigh.capture") || !can("weigh.manual")) {
+      toast.error("按件计量需要磅员或站长岗位");
+      announce("当前岗位不能按件计量，请换磅员或站长登录", "piece-noperm");
+      return;
+    }
+    if (pieceNet01 == null) {
+      toast.error("请填写件/袋数和每件（每袋）重量，且都必须大于 0");
+      return;
+    }
+    const priceMsg = priceGateOf(order, "tare");
+    if (priceMsg) {
+      blockOnPrice(priceMsg);
+      return;
+    }
+    pieceCapture.mutate(pieceNet01);
   }
 
   function submit(type: WeighType, value01kg: number, source: "scale" | "manual") {
@@ -510,6 +618,52 @@ export function WeighPanel({
         </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-1.5 p-2">
+        {pieceMode ? (
+          <div className="flex flex-col gap-2 border bg-muted/20 p-2">
+            <div className="text-[11px] font-medium text-muted-foreground">按件 / 按袋计量</div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                件/袋数
+                <Input aria-label="件袋数" inputMode="numeric" className="tnum h-8 text-xs" value={pieceCount} onChange={(e) => setPieceCount(e.target.value)} placeholder="如 120" />
+              </Label>
+              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                每件/袋重量 kg
+                <Input aria-label="每件袋重量" inputMode="decimal" className="tnum h-8 text-xs" value={pieceWeightKg} onChange={(e) => setPieceWeightKg(e.target.value)} placeholder="如 25" />
+              </Label>
+            </div>
+            <div className="grid gap-2 text-sm sm:grid-cols-3">
+              <div>
+                <span className="block text-[11px] text-muted-foreground">折算净重</span>
+                <span className="tnum font-bold text-primary">{pieceNet01 == null ? "—" : weight(pieceNet01)}</span>
+              </div>
+              <div>
+                <span className="block text-[11px] text-muted-foreground">已录入净重</span>
+                <span className="tnum font-semibold text-foreground">{order?.net_weight_01kg != null ? weight(order.net_weight_01kg) : "—"}</span>
+              </div>
+              <div>
+                <span className="block text-[11px] text-muted-foreground">单价</span>
+                {order?.price_fen_per_ton != null ? (
+                  <span className="tnum font-semibold text-foreground">{fmtPrice(order.price_fen_per_ton)}</span>
+                ) : (
+                  <span className="font-semibold text-destructive">未定价</span>
+                )}
+              </div>
+            </div>
+            <div className="grid gap-1.5 sm:grid-cols-2">
+              {can("price.override") && (
+                <Button size="default" variant="outline" onClick={() => setPriceOpen(true)} disabled={!order || pieceCapture.isPending} className={cn("h-8 text-xs", order && order.price_fen_per_ton == null && "border-warning bg-warning-bg text-warning")}>
+                  <TagIcon className="size-3.5" />
+                  {order?.price_fen_per_ton == null ? "先定价（本单还没价）" : "定价 / 改价"}
+                </Button>
+              )}
+              <Button size="default" onClick={confirmPieceNet} disabled={!order || pieceNet01 == null || pieceCapture.isPending || !can("weigh.capture") || !can("weigh.manual")} className="h-8 text-xs">
+                {pieceCapture.isPending ? "录入中…" : "确认按件净重"}
+              </Button>
+            </div>
+            {!order && <p className="text-xs text-warning">尚未制单，取号后才能录入按件净重。</p>}
+            {order && order.price_fen_per_ton == null && <p className="text-xs text-destructive">按件录入净重前必须先定价，否则结算重量没有价格口径。</p>}
+          </div>
+        ) : (
         <div
           className={cn(
             "flex flex-col sm:flex-row items-stretch justify-between gap-2 border bg-muted/20 p-2 transition-colors",
@@ -676,13 +830,15 @@ export function WeighPanel({
             )}
           </div>
         </div>
-        {!order && <p className="text-xs text-warning">尚未制单，取号后才能捕获重量。</p>}
-        {order && !scale.connected && (
+        )}
+        {!pieceMode && !order && <p className="text-xs text-warning">尚未制单，取号后才能捕获重量。</p>}
+        {!pieceMode && order && !scale.connected && (
           <p className="text-xs text-destructive">
             仪表离线{scale.error ? `：${scale.error}` : ""}。在「毛重 / 皮重」格里照仪表小票敲数、按回车即可。本单将永久标记为「手录」。
           </p>
         )}
-        {order &&
+        {!pieceMode &&
+          order &&
           scale.connected &&
           !scale.stable &&
           !submitsManual("gross") &&
@@ -697,7 +853,7 @@ export function WeighPanel({
           本单仍算手录），所以这里绝不写"仪表恢复后重捕一次即可改回地磅"。出库单可以那样改
           （那边看"当前采用的那一捕"），磅单不行，说错了等于给人留一个假出口。
         */}
-        {order && canManual && (draft.gross.trim() !== "" || draft.tare.trim() !== "") && (
+        {!pieceMode && order && canManual && (draft.gross.trim() !== "" || draft.tare.trim() !== "") && (
           <p className="text-[11px] text-warning">
             这个数按「手录」记录：本单将永久标为手录，之后重新捕获也改不回去。请与仪表小票核对一遍。
           </p>
@@ -706,7 +862,7 @@ export function WeighPanel({
           价闸的说明（02 §F1.4）：回皮（捕皮重）之前单上必须有价——农产品按质论价，卸货化验后价才谈得准，
           毛重那一捕不设这道闸。所以只在"毛重已捕、皮重未捕、还没定价"时说这句：正是该定价再回皮的当口。
         */}
-        {order && order.price_fen_per_ton == null && order.gross_weight_01kg != null && order.tare_weight_01kg == null && (
+        {!pieceMode && order && order.price_fen_per_ton == null && order.gross_weight_01kg != null && order.tare_weight_01kg == null && (
           <p className="text-xs text-destructive">
             本单还没有单价：
             {can("price.override")

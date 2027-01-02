@@ -1017,6 +1017,8 @@ export function WorkstationPage() {
         mean01kg={tareMean01kg}
         tolerancePct={tolerancePct}
         scalePort={String(scaleDevice?.config?.port ?? "COM1")}
+        measureMode={variety?.sale_mode}
+        defaultPieceWeight01kg={variety?.default_piece_weight_01kg}
         scales={scales}
         onSelectScale={(code) => switchScale.mutate(code)}
         switchingScale={switchScale.isPending}

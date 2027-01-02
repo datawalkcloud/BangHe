@@ -505,10 +505,10 @@ function VarietiesSection() {
             )}
             {form.saleEnabled && (
               <>
-                <div className="border-t pt-2 text-xs font-medium text-muted-foreground sm:col-span-2">销售属性（计量方式 / 默认单重）</div>
-                <Field label="销售计量方式">
+                <div className="border-t pt-2 text-xs font-medium text-muted-foreground sm:col-span-2">计量属性（称重或按件 / 默认单重）</div>
+                <Field label="计量方式">
                   <Choose
-                    aria-label="销售计量方式"
+                    aria-label="计量方式"
                     value={form.saleMode}
                     onChange={(v) => patch({ saleMode: v as GrainVariety["sale_mode"] })}
                     options={[{ value: "weight", label: "按重量" }, { value: "piece", label: "按件 / 按袋" }]}
