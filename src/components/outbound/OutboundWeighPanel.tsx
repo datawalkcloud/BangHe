@@ -41,7 +41,7 @@ import {
 } from "@/lib/outbound-form";
 import { useDeviceStore } from "@/store/device";
 import { actorId, useSession } from "@/store/session";
-import { Choose } from "@/components/business/Choose";
+
 import { WeightDisplay } from "@/components/business/WeightDisplay";
 import { InlineNumField } from "@/components/business/NumField";
 import { CapturePhotoThumb } from "@/components/business/CapturePhotoThumb";
@@ -93,19 +93,7 @@ function OutboundPieceDraftPanel({
         </Label>
         {draft.kind === "sale" ? (
           <>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              计价方式
-              <Choose
-                aria-label="按件按袋计价方式"
-                disabled={!editable}
-                value={draft.piece_price_mode}
-                onChange={(v) => {
-                  const pm = v as "piece" | "weight";
-                  patch(pm === "weight" ? { piece_price_mode: pm, price_yuan_piece: "" } : { piece_price_mode: pm, price_yuan_kg: "" });
-                }}
-                options={[{ value: "piece", label: `按${unit}（元/${unit}）` }, { value: "weight", label: "按公斤" }]}
-              />
-            </Label>
+            {/* 计价单位不再手选：按件/按袋商品默认按件/袋单价；历史按公斤价的旧单仍保留原口径 */}
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
               {draft.piece_price_mode === "weight" ? "单价（元/公斤，必填）" : `单价（元/${unit}，必填）`}
               <Input
@@ -251,19 +239,7 @@ function OutboundPieceMeasurePanel({ order, editable }: { order: OutboundDetail 
         </Label>
         {draft.kind === "sale" ? (
           <>
-            <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              计价方式
-              <Choose
-                aria-label="按件按袋计价方式"
-                disabled={!editable}
-                value={draft.piece_price_mode}
-                onChange={(v) => {
-                  const pm = v as "piece" | "weight";
-                  patch(pm === "weight" ? { piece_price_mode: pm, price_yuan_piece: "" } : { piece_price_mode: pm, price_yuan_kg: "" });
-                }}
-                options={[{ value: "piece", label: `按${unit}（元/${unit}）` }, { value: "weight", label: "按公斤" }]}
-              />
-            </Label>
+            {/* 计价单位不再手选：按件/按袋商品默认按件/袋单价；历史按公斤价的旧单仍保留原口径 */}
             <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
               {draft.piece_price_mode === "weight" ? "单价（元/公斤，必填）" : `单价（元/${unit}，必填）`}
               <Input

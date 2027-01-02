@@ -20,7 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangleIcon, CheckIcon, PrinterIcon, XIcon } from "lucide-react";
 import { api } from "@/lib/api";
-import { OUTBOUND_KIND, OUTBOUND_SALE_MODE, OUTBOUND_STATUS, PARTY_TYPE, type OutboundKind, type OutboundSaleMode } from "@/lib/constants";
+import { OUTBOUND_KIND, OUTBOUND_SALE_MODE, OUTBOUND_STATUS, PARTY_TYPE, type OutboundKind } from "@/lib/constants";
 import { money, orDash, price, time, ton, weight } from "@/lib/format";
 import {
   missingOutboundFields,
@@ -314,25 +314,7 @@ export function OutboundFormPanel({
                 options={(Object.keys(OUTBOUND_KIND) as OutboundKind[]).map((k) => ({ value: k, label: OUTBOUND_KIND[k].label }))}
               />
             </Row>
-            {/* 计量方式（0066 按件，0067 按袋与登记出库）：称重，或 按件/按袋（数量 × 单重折净重） */}
-            <Row label="计量方式">
-              <Choose
-                aria-label="计量方式"
-                size="sm"
-                disabled={locked}
-                value={d.sale_mode}
-                onChange={(v) => {
-                  const mode = v as OutboundSaleMode;
-                  // 换档清掉另一档的格子：送上去前 saveInput 会各自置空，这里只管屏幕别留残值
-                  patch(
-                    mode === "piece"
-                      ? { sale_mode: mode, price_yuan_kg: "", piece_price_mode: "piece" }
-                      : { sale_mode: mode, bag_type_id: "", piece_count: "", piece_weight_kg: "", price_yuan_piece: "", piece_price_mode: "piece" },
-                  );
-                }}
-                options={(Object.keys(OUTBOUND_SALE_MODE) as OutboundSaleMode[]).map((m) => ({ value: m, label: OUTBOUND_SALE_MODE[m].label }))}
-              />
-            </Row>
+            {/* 计量方式不再手选：选择商品后由商品销售画像决定走地磅称重还是按件/按袋数量录入 */}
             <Row label="业务日期">
               <DatePicker aria-label="业务日期" disabled={locked} value={d.business_date} onChange={(v) => patch({ business_date: v })} className="h-7 min-w-0 flex-1 text-xs" />
             </Row>

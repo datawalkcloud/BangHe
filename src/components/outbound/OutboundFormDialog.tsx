@@ -19,7 +19,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { OUTBOUND_KIND, OUTBOUND_SALE_MODE, PARTY_TYPE, type OutboundKind, type OutboundSaleMode } from "@/lib/constants";
+import { OUTBOUND_KIND, PARTY_TYPE, type OutboundKind } from "@/lib/constants";
 import { money, ton, weight } from "@/lib/format";
 import {
   EMPTY_OUTBOUND_DRAFT,
@@ -193,24 +193,7 @@ export function OutboundFormDialog({
               }))}
             />
           </Label>
-          {/* 计量方式（0066 按件，0067 按袋与登记出库）：称重，或 按件/按袋（数量 × 单重折净重） */}
-          <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            计量方式
-            <Choose
-              aria-label="计量方式"
-              value={d.sale_mode}
-              onChange={(v) => {
-                const mode = v as OutboundSaleMode;
-                // 换档清掉另一档的格子：提交前 saveInput 会各自置空，这里只管屏幕别留残值
-                patch(
-                  mode === "piece"
-                    ? { sale_mode: mode, price_yuan_kg: "", piece_price_mode: "piece" }
-                    : { sale_mode: mode, bag_type_id: "", piece_count: "", piece_weight_kg: "", price_yuan_piece: "", piece_price_mode: "piece" },
-                );
-              }}
-              options={(Object.keys(OUTBOUND_SALE_MODE) as OutboundSaleMode[]).map((m) => ({ value: m, label: OUTBOUND_SALE_MODE[m].label }))}
-            />
-          </Label>
+          {/* 计量方式不再手选：商品销售画像决定走称重还是按件/按袋数量录入 */}
           <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
             业务日期
             <DatePicker value={d.business_date} onChange={(v) => patch({ business_date: v })} aria-label="业务日期" />
@@ -350,21 +333,7 @@ export function OutboundFormDialog({
               </Label>
               {isSale ? (
                 <>
-                  <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                    计价方式
-                    <Choose
-                      aria-label="按件按袋计价方式"
-                      value={d.piece_price_mode}
-                      onChange={(v) => {
-                        const pm = v as "piece" | "weight";
-                        patch(pm === "weight" ? { piece_price_mode: pm, price_yuan_piece: "" } : { piece_price_mode: pm, price_yuan_kg: "" });
-                      }}
-                      options={[
-                        { value: "piece", label: `按${unit}计价（元/${unit}）` },
-                        { value: "weight", label: "按公斤计价" },
-                      ]}
-                    />
-                  </Label>
+                  {/* 计价单位不再手选：商品画像决定按件/袋单价；历史按公斤价的旧单仍保留原口径 */}
                   {d.piece_price_mode === "weight" ? (
                     <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                       单价（元/公斤，必填）
