@@ -179,7 +179,6 @@ export const varieties: GrainVariety[] = VARIETY_SPECS.map((v, i) => ({
   sale_enabled: 1,
   qc_required: 1,
   sale_mode: "weight",
-  default_bag_type_id: null,
   // 与后端同口径的值表在下面挂，保存时由接口写回；这里只放空的。
   custom_fields: [],
 }));

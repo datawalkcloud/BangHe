@@ -31,7 +31,7 @@ import {
   outboundWeighed,
   type OutboundDraft,
 } from "@/lib/outbound-form";
-import { useBagTypes, useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
+import { useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
 import { saleProfilePatch, saleProducts } from "@/lib/product";
 import { actorId } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
@@ -59,7 +59,7 @@ export function OutboundFormDialog({
   const { data: varieties = [] } = useVarieties();
   const { data: warehouses = [] } = useWarehouses();
   const { data: slots = [] } = useSlots();
-  const { data: bagTypes = [] } = useBagTypes();
+
   const activeWh = useMemo(() => warehouses.filter((w) => w.is_active === 1), [warehouses]);
   /**
    * 领出方候选：不限类型，第二参数一律不传。
@@ -108,15 +108,8 @@ export function OutboundFormDialog({
 
   const isSale = d.kind === "sale";
   const pieceMode = d.sale_mode === "piece";
-  const bag = bagTypes.find((b) => String(b.id) === d.bag_type_id) ?? null;
-  const unit = bag ? "袋" : "件";
-  const bagOptions = useMemo(
-    () =>
-      bagTypes
-        .filter((b) => b.is_active === 1 || String(b.id) === d.bag_type_id)
-        .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
-    [bagTypes, d.bag_type_id],
-  );
+  // 出库只填数量与每件（每袋）重量，不再依赖袋型字典；历史 bag_type_id 仅保留读取。
+  const unit = "件/袋";
   const whId = Number(d.warehouse_id) || null;
   const varId = Number(d.variety_id) || null;
   const nums = outboundNumbers(d);
@@ -172,9 +165,7 @@ export function OutboundFormDialog({
           <DialogTitle>{editing ? "修改" : "新建"}{OUTBOUND_KIND[d.kind].label}{editing && ` ${editing.order_no}`}</DialogTitle>
           <DialogDescription>
             {pieceMode
-              ? bag
-                ? `按袋出库（${bag.name}）：净重 = 袋数 × ${weight(bag.weight_01kg)}，不走地磅，库存照折算净重扣账${isSale ? "；可按袋或按公斤计价" : ""}。`
-                : `按件出库：净重 = 件数 × 每件折算重量，不走地磅，库存照折算净重扣账${isSale ? "；可按件或按公斤计价" : ""}。`
+              ? `按件/按袋出库：净重 = 数量 × 每件（每袋）重量，不走地磅，库存照折算净重扣账${isSale ? "；可按件/袋或按公斤计价" : ""}。`
               : weighed
                 ? "本单重量已过地磅，这一格改不了。"
                 : "净重可手填或到详情页过磅。完成单据时才扣库存，销售单同时计算应收货款。"}
@@ -273,7 +264,7 @@ export function OutboundFormDialog({
               value={d.variety_id}
               onChange={(v) => {
                 const picked = varieties.find((x) => String(x.id) === v);
-                patch({ variety_id: v, ...saleProfilePatch(picked, bagTypes) });
+                patch({ variety_id: v, ...saleProfilePatch(picked) });
               }}
               options={[
                 { value: "", label: "请选择" },
@@ -336,43 +327,26 @@ export function OutboundFormDialog({
           {pieceMode ? (
             <>
               <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                袋型（选填）
-                <Choose
-                  aria-label="袋型"
-                  value={d.bag_type_id}
-                  onChange={(v) => {
-                    const picked = bagTypes.find((b) => String(b.id) === v);
-                    patch({ bag_type_id: v, ...(picked ? { piece_weight_kg: String(picked.weight_01kg / 10) } : {}) });
-                  }}
-                  options={[
-                    { value: "", label: "不选（自定义按件）" },
-                    ...bagOptions.map((b) => ({ value: String(b.id), label: `${b.name}（${weight(b.weight_01kg)}/袋）` })),
-                  ]}
-                />
-              </Label>
-              <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                 折算净重（kg）
                 {/* 按件/按袋档不称重：净重 = 数量 × 单重，只读回显，改数去右边两格 */}
-                <div className="flex h-8 items-center justify-between gap-2 border bg-muted/30 px-2" title={`按${unit}出库不走地磅：净重由 ${unit}数 × 每${unit}折算重量 折算，库存照此扣账`}>
+                <div className="flex h-8 items-center justify-between gap-2 border bg-muted/30 px-2" title={`按${unit}出库不走地磅：净重由 ${unit}数 × 每${unit}重量 折算，库存照此扣账`}>
                   <span className="tnum font-medium">{nums.net01 == null ? "—" : weight(nums.net01)}</span>
-                  <span className="text-[11px] text-muted-foreground">{unit}数 × 每{unit}折算</span>
+                  <span className="text-[11px] text-muted-foreground">{unit}数 × 每{unit}重量</span>
                 </div>
               </Label>
               <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                 {unit}数（必填）
-                <Input inputMode="numeric" className="tnum" value={d.piece_count} onChange={(e) => patch({ piece_count: e.target.value })} placeholder={bag ? "如 20" : "如 120"} />
+                <Input inputMode="numeric" className="tnum" value={d.piece_count} onChange={(e) => patch({ piece_count: e.target.value })} placeholder="如 120" />
               </Label>
               <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                 每{unit}重量（kg，必填）
                 <Input
                   inputMode="decimal"
                   className="tnum"
-                  disabled={!!bag}
                   value={d.piece_weight_kg}
-                  onChange={(e) => patch({ piece_weight_kg: e.target.value })}
-                  placeholder={bag ? weight(bag.weight_01kg) : "照包装标注或抽样称量，如 10"}
+                  onChange={(e) => patch({ piece_weight_kg: e.target.value, bag_type_id: "" })}
+                  placeholder="照包装标注或抽样称量，如 10"
                 />
-                {bag ? <span className="text-[11px] text-muted-foreground">按袋型「{bag.name}」固定重量，要改请到「基础档案 › 袋型」</span> : null}
               </Label>
               {isSale ? (
                 <>
@@ -399,7 +373,7 @@ export function OutboundFormDialog({
                   ) : (
                     <Label className="flex flex-col gap-1 text-xs text-muted-foreground">
                       单价（元/{unit}，必填）
-                      <Input inputMode="decimal" className="tnum" value={d.price_yuan_piece} onChange={(e) => patch({ price_yuan_piece: e.target.value })} placeholder={bag ? "如 125.00" : "如 30.00"} />
+                      <Input inputMode="decimal" className="tnum" value={d.price_yuan_piece} onChange={(e) => patch({ price_yuan_piece: e.target.value })} placeholder="如 30.00" />
                     </Label>
                   )}
                 </>

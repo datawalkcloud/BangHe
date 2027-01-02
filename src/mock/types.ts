@@ -194,8 +194,11 @@ export interface GrainVariety {
   qc_required: 0 | 1;
   /** 销售画像：weight 按重量 / piece 按件或按袋 */
   sale_mode: "weight" | "piece";
-  /** 销售画像：默认袋型（bag_type.id，可空） */
-  default_bag_type_id: number | null;
+  /**
+   * 销售画像：默认袋型（bag_type.id，可空）。
+   * 首期出库直接填每袋/每件重量，商品档案不再展示此字段；字段保留兼容历史数据。
+   */
+  default_bag_type_id?: number | null;
   /**
    * 销售画像：默认单件/单袋重量（0.1kg，可空）。
    * 首期界面不再填写，每袋重量统一取默认袋型；字段保留兼容旧数据。

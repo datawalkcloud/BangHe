@@ -125,7 +125,7 @@ interface VarietyForm {
   saleEnabled: boolean;
   qcRequired: boolean;
   saleMode: GrainVariety["sale_mode"];
-  defaultBagTypeId: string;
+  pieceWeight01kg: number | null;
   moisture: string;
   impurity: string;
   unsound: string;
@@ -156,7 +156,7 @@ function varietyForm(v?: GrainVariety): VarietyForm {
       saleEnabled: true,
       qcRequired: true,
       saleMode: "weight",
-      defaultBagTypeId: "",
+      pieceWeight01kg: null,
       moisture: "",
       impurity: "",
       unsound: "",
@@ -180,7 +180,7 @@ function varietyForm(v?: GrainVariety): VarietyForm {
     saleEnabled: (v.sale_enabled ?? 1) === 1,
     qcRequired: (v.qc_required ?? 1) === 1,
     saleMode: v.sale_mode ?? "weight",
-    defaultBagTypeId: v.default_bag_type_id != null ? String(v.default_bag_type_id) : "",
+    pieceWeight01kg: v.default_piece_weight_01kg ?? null,
     // NULL 回填成空串而不是 0：打开编辑框就该看得出"这项还没定"
     moisture: pctText(v.std_moisture_001pct),
     impurity: pctText(v.std_impurity_001pct),
@@ -211,7 +211,6 @@ function pctOrNull(text: string): number | null {
 
 function VarietiesSection() {
   const { data: rows = [] } = useVarieties();
-  const { data: bagTypes = [] } = useBagTypes();
   const queryClient = useQueryClient();
   const can = useSession((s) => s.can);
   const editable = can("setting.write");
@@ -263,7 +262,8 @@ function VarietiesSection() {
         sale_enabled: form.saleEnabled ? 1 : 0,
         qc_required: form.qcRequired ? 1 : 0,
         sale_mode: form.saleMode,
-        default_bag_type_id: form.defaultBagTypeId ? Number(form.defaultBagTypeId) : null,
+        default_bag_type_id: null,
+        default_piece_weight_01kg: form.pieceWeight01kg,
         custom_values: submitFieldValues(varietyFields, form.custom),
       }),
     onSuccess: (v) => {
@@ -379,9 +379,6 @@ function VarietiesSection() {
   // 但让站长点了保存才吃一条红字错误，等于把校验做成了往返。
   const customErr = missingVariety.length > 0 ? `必填：${missingVariety.map((f) => f.label).join("、")}` : "";
   const hasErr = !!(nameErr || roleErr || indicatorsErr || customErr);
-  const bagOptions = bagTypes
-    .filter((b) => b.is_active === 1 || String(b.id) === form.defaultBagTypeId)
-    .map((b) => ({ value: String(b.id), label: b.name }));
 
   return (
     <div className="flex flex-col gap-3">
@@ -508,7 +505,7 @@ function VarietiesSection() {
             )}
             {form.saleEnabled && (
               <>
-                <div className="border-t pt-2 text-xs font-medium text-muted-foreground sm:col-span-2">销售属性（计量方式 / 默认包装）</div>
+                <div className="border-t pt-2 text-xs font-medium text-muted-foreground sm:col-span-2">销售属性（计量方式 / 默认单重）</div>
                 <Field label="销售计量方式">
                   <Choose
                     aria-label="销售计量方式"
@@ -518,14 +515,10 @@ function VarietiesSection() {
                   />
                 </Field>
                 {form.saleMode === "piece" && (
-                  <Field label="默认袋型（选填）">
-                    <Choose
-                      aria-label="默认袋型"
-                      value={form.defaultBagTypeId || "none"}
-                      onChange={(v) => patch({ defaultBagTypeId: v === "none" ? "" : v })}
-                      options={[{ value: "none", label: "不指定" }, ...bagOptions]}
-                    />
-                  </Field>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">每袋 / 每件重量（选填）</span>
+                    <WeightField label="" value01kg={form.pieceWeight01kg} onChange={(v) => patch({ pieceWeight01kg: v })} hint="出库选择该商品时带出；现场仍可改" />
+                  </div>
                 )}
               </>
             )}

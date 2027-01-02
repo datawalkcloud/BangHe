@@ -32,7 +32,7 @@ import {
   outboundWeighed,
   type OutboundDraft,
 } from "@/lib/outbound-form";
-import { useBagTypes, useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
+import { useGradesForVariety, useSlots, useVarieties, useWarehouses } from "@/hooks/useLookups";
 import { saleProfilePatch, saleProducts } from "@/lib/product";
 import { actorId } from "@/store/session";
 import { Choose } from "@/components/business/Choose";
@@ -85,7 +85,7 @@ export function OutboundFormPanel({
   const { data: varieties = [] } = useVarieties();
   const { data: warehouses = [] } = useWarehouses();
   const { data: slots = [] } = useSlots();
-  const { data: bagTypes = [] } = useBagTypes();
+
   /**
    * 领出方候选：与弹窗那份同口径——**不限类型**，别传 `"all"` 之类的界面兜底值，
    * 真库侧会拿它去比对 `party_type`，查出来就是一张空表。
@@ -236,15 +236,9 @@ export function OutboundFormPanel({
 
   const goods = outboundGoodsFen(d);
   const pieceMode = d.sale_mode === "piece";
-  const bag = bagTypes.find((b) => String(b.id) === d.bag_type_id) ?? null;
-  const unit = bag ? "袋" : "件";
-  const bagOptions = useMemo(
-    () =>
-      bagTypes
-        .filter((b) => b.is_active === 1 || String(b.id) === d.bag_type_id)
-        .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
-    [bagTypes, d.bag_type_id],
-  );
+  // 出库不再要求维护袋型字典：按件/按袋只填数量与每件（每袋）重量。
+  // `bag_type_id` 仅保留给历史单据读取，新单和编辑单都走自定义重量。
+  const unit = "件/袋";
   const whId = Number(d.warehouse_id) || null;
   const varId = Number(d.variety_id) || null;
   const balanceQ = useQuery({ queryKey: ["stock-balance"], queryFn: () => api.stockBalance(), enabled: whId != null && varId != null });
@@ -387,7 +381,7 @@ export function OutboundFormPanel({
                 value={d.variety_id}
                 onChange={(v) => {
                   const picked = varieties.find((x) => String(x.id) === v);
-                  patch({ variety_id: v, ...saleProfilePatch(picked, bagTypes) });
+                  patch({ variety_id: v, ...saleProfilePatch(picked) });
                 }}
                 options={[
                   { value: "", label: "请选择（必填）" },
@@ -479,23 +473,6 @@ export function OutboundFormPanel({
             </Row>
             {pieceMode ? (
               <>
-                <Row label="袋型">
-                  <Choose
-                    aria-label="袋型"
-                    size="sm"
-                    disabled={locked}
-                    className="w-auto min-w-0 flex-1"
-                    value={d.bag_type_id}
-                    onChange={(v) => {
-                      const picked = bagTypes.find((b) => String(b.id) === v);
-                      patch({ bag_type_id: v, ...(picked ? { piece_weight_kg: String(picked.weight_01kg / 10) } : {}) });
-                    }}
-                    options={[
-                      { value: "", label: "不选（自定义按件）" },
-                      ...bagOptions.map((b) => ({ value: String(b.id), label: `${b.name}（${weight(b.weight_01kg)}/袋）` })),
-                    ]}
-                  />
-                </Row>
                 <Row label={`${unit}数`}>
                   <Input
                     aria-label={`${unit}数`}
@@ -504,7 +481,7 @@ export function OutboundFormPanel({
                     disabled={locked}
                     value={d.piece_count}
                     onChange={(e) => patch({ piece_count: e.target.value })}
-                    placeholder={bag ? "如 20" : "如 120"}
+                    placeholder="如 120"
                   />
                 </Row>
                 <Row label={`每${unit} kg`}>
@@ -512,10 +489,10 @@ export function OutboundFormPanel({
                     aria-label={`每${unit}重量（kg）`}
                     inputMode="decimal"
                     className="tnum h-7 min-w-0 text-xs"
-                    disabled={locked || !!bag}
+                    disabled={locked}
                     value={d.piece_weight_kg}
-                    onChange={(e) => patch({ piece_weight_kg: e.target.value })}
-                    placeholder={bag ? weight(bag.weight_01kg) : "照包装标注或抽样称量，如 10"}
+                    onChange={(e) => patch({ piece_weight_kg: e.target.value, bag_type_id: "" })}
+                    placeholder="照包装标注或抽样称量，如 10"
                   />
                 </Row>
                 {d.kind === "sale" ? (
@@ -558,7 +535,7 @@ export function OutboundFormPanel({
                           disabled={locked}
                           value={d.price_yuan_piece}
                           onChange={(e) => patch({ price_yuan_piece: e.target.value })}
-                          placeholder={bag ? "如 125.00" : "如 30.00"}
+                          placeholder="如 30.00"
                         />
                       </Row>
                     )}

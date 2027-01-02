@@ -84,7 +84,8 @@ export function outboundDraftOf(o: OutboundOrder | null): OutboundDraft {
     piece_count: o.piece_count == null ? "" : String(o.piece_count),
     piece_weight_kg: o.piece_weight_01kg == null ? "" : String(o.piece_weight_01kg / 10),
     price_yuan_piece: o.price_fen_per_piece == null ? "" : String(o.price_fen_per_piece / 100),
-    bag_type_id: o.bag_type_id == null ? "" : String(o.bag_type_id),
+    // 出库新流程不再维护袋型：编辑旧草稿时把历史袋型转成已存的每件重量，保存后不再回写袋型。
+    bag_type_id: "",
     // 按件/按袋老单只有件价；按公斤价的（price_fen_per_piece 为空）回显为按公斤
     piece_price_mode: mode === "piece" && o.price_fen_per_piece == null && o.price_fen_per_ton != null ? "weight" : "piece",
     remark: o.remark ?? "",
