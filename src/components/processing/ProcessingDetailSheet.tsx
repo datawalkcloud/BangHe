@@ -5,7 +5,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { PROCESSING_OUTPUT_ROLE, PROCESSING_STATUS } from "@/lib/constants";
-import { dateTime, orDash, tonPrecise } from "@/lib/format";
+import { dateTime, money, orDash, tonPrecise } from "@/lib/format";
+import { FEE_STATUS, type FeeDocLine } from "@/lib/fee-types";
 import { CallOut, InfoGrid } from "@/components/business/layout";
 import { ToneBadge } from "@/components/business/badges";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,19 @@ const inputColumns: Column<ProcessingInputRow>[] = [
   { key: "wh", header: "领料仓房", cell: (r) => r.warehouse_name },
   { key: "var", header: "原料商品", cell: (r) => `${r.variety_name}${r.grade ? ` · ${r.grade}` : ""}` },
   { key: "w", header: "投入重量", align: "right", cell: (r) => <span className="tnum">{tonPrecise(r.weight_01kg)}</span> },
+  {
+    key: "rate", header: "人工费价格档", cell: (r) => r.fee_rate_name
+      ? `${r.fee_rate_name}${r.fee_rate_fen != null ? ` · ${(r.fee_rate_fen / 100).toFixed(2)} 元/吨` : ""}`
+      : <span className="text-muted-foreground">默认档</span>,
+  },
+];
+
+const feeColumns: Column<FeeDocLine>[] = [
+  { key: "item", header: "费用项目", cell: (r) => r.fee_item_name },
+  { key: "provider", header: "收款对象", cell: (r) => r.is_exempt === 1 ? "免收" : orDash(r.provider_name) },
+  { key: "payer", header: "承担方", cell: (r) => r.payer === "counterparty" ? "对方承担" : r.payer === "station" ? "粮站承担" : "—" },
+  { key: "status", header: "状态", cell: (r) => FEE_STATUS[r.status] ?? r.status },
+  { key: "amount", header: "金额", align: "right", cell: (r) => <span className="tnum">{money(r.amount_fen)}</span> },
 ];
 
 const outputColumns: Column<ProcessingOutputRow>[] = [
@@ -85,6 +99,7 @@ export function ProcessingDetailBody({ id, embedded: _embedded }: { id: number; 
           { label: "产出合计", value: <span className="tnum">{tonPrecise(d.total_output_01kg)}</span> },
           { label: "加工损耗", value: <span className={cn("tnum", d.loss_01kg < 0 && "text-destructive")}>{tonPrecise(d.loss_01kg)}</span> },
           { label: "综合产出率", value: d.total_input_01kg > 0 ? <span className="tnum">{(d.total_output_01kg / d.total_input_01kg * 100).toFixed(2)}%</span> : "—" },
+          { label: "人工费用", value: <span className="tnum font-medium">{money(d.fee_total_fen)}</span> },
           { label: "完工过账", value: d.confirmed_at ? `${orDash(d.confirmed_by_name)} · ${dateTime(d.confirmed_at)}` : "—", span: 2 },
           { label: "备注", value: orDash(d.remark), span: 2 },
         ]}
@@ -104,6 +119,12 @@ export function ProcessingDetailBody({ id, embedded: _embedded }: { id: number; 
         <p className="mb-1.5 text-xs font-medium text-muted-foreground">产出成品 / 副产品（完工逐条记「加工产出」入仓）</p>
         <DataTable columns={outputColumns} rows={d.outputs} rowKey={(r) => `out-${r.id}`} dense />
       </div>
+      {(d.fee_lines ?? []).length > 0 ? (
+        <div>
+          <p className="mb-1.5 text-xs font-medium text-muted-foreground">人工费用（按价格档分组，完工过账落定金额；可在「人工费用」台账登记付款）</p>
+          <DataTable columns={feeColumns} rows={d.fee_lines} rowKey={(_r, i) => `fee-${i}`} dense />
+        </div>
+      ) : null}
       <div>
         <p className="mb-1.5 text-xs font-medium text-muted-foreground">关联库存流水（草稿/作废无流水；红冲后这里能看到成对的反向行）</p>
         <DataTable columns={moveColumns} rows={d.movements} rowKey={(r) => `${r.id}`} dense />

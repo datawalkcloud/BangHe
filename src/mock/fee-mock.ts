@@ -1,6 +1,6 @@
 /** 浏览器演示模式下的通用费用内存实现（与原生 fee_* 同 DTO 形状；演示数据不落库）。 */
 import type {
-  FeeAssignInput, FeeDocLine, FeeDocRef, FeeDocView, FeeEstimate, FeeItem, FeeItemFilters, FeeItemSaveInput,
+  FeeAssignInput, FeeCreateAssignment, FeeDocLine, FeeDocRef, FeeDocView, FeeEstimate, FeeItem, FeeItemFilters, FeeItemSaveInput,
   FeePayInput, FeePayPreview, FeePayPreviewInput, FeePaymentDetailView, FeePaymentFilters,
   FeePaymentPage, FeePreviewInput, FeeProvider, FeeProviderFilters, FeeProviderSaveInput,
   FeeProviderSummaryRow, FeeRate, FeeRateFilters, FeeRateSaveInput, FeeRecord, FeeRecordFilters,
@@ -9,13 +9,34 @@ import type {
 
 const now = () => new Date().toISOString();
 let seq = 1;
-const items: FeeItem[] = [{
-  id: seq++, station_id: 1, code: "unload", name: "卸货费", doc_scope: "inbound", calc_unit: "ton_net",
-  default_rate_fen: null, default_payer: "station", required_on_create: 0, required_on_confirm: 1,
-  allow_exempt: 1, enabled: 1, sort_order: 0, remark: null, created_at: now(), updated_at: now(),
-}];
+const items: FeeItem[] = [
+  {
+    id: seq++, station_id: 1, code: "unload", name: "卸货费", doc_scope: "inbound", calc_unit: "ton_net",
+    default_rate_fen: null, default_payer: "station", required_on_create: 0, required_on_confirm: 1,
+    allow_exempt: 1, enabled: 1, sort_order: 0, remark: null, created_at: now(), updated_at: now(),
+  },
+  // 0072 加工人工费种子：与 0072 迁移同口径，价格档可由站长自由增删改
+  {
+    id: seq++, station_id: 1, code: "processing_labor", name: "加工人工费", doc_scope: "processing", calc_unit: "ton_net",
+    default_rate_fen: 1800, default_payer: "station", required_on_create: 0, required_on_confirm: 0,
+    allow_exempt: 1, enabled: 1, sort_order: 1, remark: null, created_at: now(), updated_at: now(),
+  },
+];
 const providers: FeeProvider[] = [];
-const rates: FeeRate[] = [];
+const rates: FeeRate[] = [
+  {
+    id: seq++, station_id: 1, fee_item_id: 2, fee_item_name: "加工人工费", doc_kind: "processing",
+    variety_id: null, variety_name: null, provider_id: null, provider_name: null,
+    tier_code: "tier_18", tier_name: "18元/吨档", rate_fen: 1800, weight_basis: "net",
+    enabled: 1, remark: null, created_at: now(), updated_at: now(),
+  },
+  {
+    id: seq++, station_id: 1, fee_item_id: 2, fee_item_name: "加工人工费", doc_kind: "processing",
+    variety_id: null, variety_name: null, provider_id: null, provider_name: null,
+    tier_code: "tier_22", tier_name: "22元/吨档", rate_fen: 2200, weight_basis: "net",
+    enabled: 1, remark: null, created_at: now(), updated_at: now(),
+  },
+];
 const records: FeeRecord[] = [];
 const payments: FeePaymentDetailView[] = [];
 
@@ -74,11 +95,24 @@ export const feeMock = {
     providers.push(row); return { ...row };
   },
   async feeRateList(filters: FeeRateFilters = {}): Promise<FeeRate[]> {
-    return rates.filter((r) => (filters.fee_item_id == null || r.fee_item_id === filters.fee_item_id) && (filters.enabled == null || r.enabled === filters.enabled));
+    return rates.filter((r) =>
+      (filters.fee_item_id == null || r.fee_item_id === filters.fee_item_id)
+      && (filters.enabled == null || r.enabled === filters.enabled)
+      && (!filters.doc_kind || r.doc_kind === filters.doc_kind || r.doc_kind === "")
+      && (!filters.tier_code || r.tier_code === filters.tier_code),
+    );
   },
   async feeRateSave(input: FeeRateSaveInput): Promise<FeeRate> {
     const item = items.find((i) => i.id === input.fee_item_id); if (!item) throw new Error("费用项目不存在");
-    const row: FeeRate = { id: input.id ?? seq++, station_id: 1, fee_item_id: item.id, fee_item_name: item.name, doc_kind: input.doc_kind ?? "", variety_id: input.variety_id ?? null, variety_name: null, provider_id: input.provider_id ?? null, provider_name: providers.find((p) => p.id === input.provider_id)?.name ?? null, rate_fen: input.rate_fen, weight_basis: input.weight_basis ?? null, enabled: input.enabled, remark: input.remark ?? null, created_at: now(), updated_at: now() };
+    const docKind = input.doc_kind ?? "";
+    if (docKind !== "" && docKind !== "inbound" && docKind !== "outbound" && docKind !== "processing") throw new Error("单据方向不在值域内");
+    const tierCode = (input.tier_code ?? "").trim();
+    const tierName = (input.tier_name ?? "").trim();
+    if (docKind === "processing" && !tierCode) throw new Error("加工人工费费率必须填写价格档编码");
+    if (tierCode && docKind !== "processing") throw new Error("只有加工人工费支持价格档编码");
+    const duplicate = rates.find((r) => r.id !== input.id && r.enabled === 1 && r.fee_item_id === item.id && r.doc_kind === docKind && (r.variety_id ?? 0) === (input.variety_id ?? 0) && (r.provider_id ?? 0) === (input.provider_id ?? 0) && r.tier_code === tierCode);
+    if (duplicate) throw new Error("相同费用项目、方向、商品、对象与价格档编码的启用规则已存在");
+    const row: FeeRate = { id: input.id ?? seq++, station_id: 1, fee_item_id: item.id, fee_item_name: item.name, doc_kind: docKind, variety_id: input.variety_id ?? null, variety_name: null, provider_id: input.provider_id ?? null, provider_name: providers.find((p) => p.id === input.provider_id)?.name ?? null, tier_code: tierCode, tier_name: tierName, rate_fen: input.rate_fen, weight_basis: input.weight_basis ?? null, enabled: input.enabled, remark: input.remark ?? null, created_at: now(), updated_at: now() };
     const i = rates.findIndex((r) => r.id === row.id); if (i >= 0) rates[i] = row; else rates.push(row);
     return { ...row };
   },
@@ -90,7 +124,7 @@ export const feeMock = {
     if (!input.exempt && !prov) throw new Error("请选择收款对象");
     const rate = input.exempt ? null : resolve(item, prov?.id ?? null);
     const fixed = !input.exempt && input.fixed_amount_fen != null && input.fixed_amount_fen > 0;
-    const base: FeeRecord = old ? { ...old } : { id: seq++, station_id: 1, doc_kind: input.doc_kind, doc_id: input.doc_id, doc_no: `DEMO-${input.doc_id}`, vehicle_no: null, business_date: now().slice(0, 10), status: "recorded", fee_item_id: item.id, fee_item_name: item.name, is_exempt: 0, provider_id: null, provider_name: null, variety_id: null, variety_name: null, payer: null, calc_mode: "weight", weight_basis: null, weight_01kg: null, rate_id: null, rate_source: null, rate_fen: null, override_reason: null, amount_fen: 0, deduction_fen: 0, operator_id: 1, version: 1, created_at: now(), updated_at: now(), remark: null, paid_fen: 0, unpaid_fen: 0, payment_status: "unpaid" };
+    const base: FeeRecord = old ? { ...old } : { id: seq++, station_id: 1, doc_kind: input.doc_kind, doc_id: input.doc_id, doc_no: `DEMO-${input.doc_id}`, vehicle_no: null, business_date: now().slice(0, 10), status: "recorded", fee_item_id: item.id, fee_item_name: item.name, rate_key: "", is_exempt: 0, provider_id: null, provider_name: null, variety_id: null, variety_name: null, payer: null, calc_mode: "weight", weight_basis: null, weight_01kg: null, rate_id: null, rate_source: null, rate_fen: null, override_reason: null, amount_fen: 0, deduction_fen: 0, operator_id: 1, version: 1, created_at: now(), updated_at: now(), remark: null, paid_fen: 0, unpaid_fen: 0, payment_status: "unpaid" };
     Object.assign(base, { status: input.exempt ? "exempt" as const : "recorded" as const, is_exempt: input.exempt ? 1 as const : 0 as const, provider_id: prov?.id ?? null, provider_name: prov?.name ?? null, payer: input.exempt ? null : item.default_payer, calc_mode: fixed ? "fixed" as const : rate?.calc_mode ?? "weight" as const, weight_basis: fixed ? null : rate?.weight_basis ?? null, rate_id: fixed ? null : rate?.rate_id ?? null, rate_source: fixed ? "override" as const : rate?.rate_source ?? null, rate_fen: fixed ? input.fixed_amount_fen! : input.override_rate_fen ?? rate?.rate_fen ?? null, override_reason: fixed || input.override_rate_fen != null ? input.override_reason ?? null : null, remark: input.remark ?? null, version: (old?.version ?? 0) + 1, updated_at: now() });
     if (old) records[records.indexOf(old)] = base; else records.push(base);
     return view({ doc_kind: input.doc_kind, doc_id: input.doc_id });
@@ -131,7 +165,7 @@ export const feeMock = {
  * detail = 金额落定「项目 金额元（对象·承担方）」/ 未结算「项目（对象·待结算）」按记录 id 拼接。
  * 浏览器演示的进货/销售台账列表与导出都从这里取，避免页面各自再拼一遍。
  */
-export function docFeeSummary(doc_kind: "inbound" | "outbound", doc_id: number): {
+export function docFeeSummary(doc_kind: "inbound" | "outbound" | "processing", doc_id: number): {
   total_fen: number;
   detail: string;
   lines: FeeDocLine[];
@@ -157,4 +191,130 @@ export function docFeeSummary(doc_kind: "inbound" | "outbound", doc_id: number):
     }
   }
   return { total_fen, detail: parts.join("；"), lines };
+}
+
+/* ------------------------------------------------------- 0072 加工人工费（多价格档） */
+
+export interface MockProcessingInputForFee {
+  warehouse_id: number;
+  variety_id: number;
+  weight_01kg: number;
+  fee_rate_id?: number | null;
+}
+
+interface ProcessingFeeGroup {
+  rate_key: string;
+  rate_id: number | null;
+  rate_fen: number | null;
+  tier_name: string | null;
+  weight_01kg: number;
+}
+
+function processingFeeItem(): FeeItem {
+  const hit = items.find((i) => i.code === "processing_labor" && i.enabled === 1);
+  if (!hit) throw new Error("未启用加工人工费项目，请先在「人工费用 → 费用项目」中启用");
+  return hit;
+}
+
+/** 按投料行价格档汇总重量：显式 fee_rate_id 优先，未选则取加工默认费率。 */
+function groupProcessingInputs(inputs: MockProcessingInputForFee[]): ProcessingFeeGroup[] {
+  const item = processingFeeItem();
+  const map = new Map<string, ProcessingFeeGroup>();
+  for (const line of inputs) {
+    const explicit = line.fee_rate_id != null
+      ? rates.find((r) => r.id === line.fee_rate_id && r.enabled === 1 && r.doc_kind === "processing" && r.fee_item_id === item.id)
+      : null;
+    if (line.fee_rate_id != null && !explicit) throw new Error(`投料行所选价格档 ${line.fee_rate_id} 不存在或已停用`);
+    const fallback = rates.find((r) => r.enabled === 1 && r.doc_kind === "processing" && r.fee_item_id === item.id && r.tier_code === "tier_18");
+    const rateFen = explicit ? explicit.rate_fen : fallback ? fallback.rate_fen : item.default_rate_fen;
+    const rateKey = explicit ? `r:${explicit.id}` : `d:${rateFen ?? 0}`;
+    const g = map.get(rateKey) ?? {
+      rate_key: rateKey,
+      rate_id: explicit?.id ?? null,
+      rate_fen: rateFen,
+      tier_name: explicit?.tier_name || fallback?.tier_name || null,
+      weight_01kg: 0,
+    };
+    g.weight_01kg += line.weight_01kg;
+    map.set(rateKey, g);
+  }
+  return [...map.values()];
+}
+
+/** 草稿保存/改草稿时同步加工费用记录：旧档作废，按当前投料价格档重建；amount_fen 留待完工落定。 */
+export function syncProcessingFees(
+  doc: { id: number; processing_no: string; business_date: string },
+  inputs: MockProcessingInputForFee[],
+  assignments?: FeeCreateAssignment[] | null,
+): void {
+  const item = processingFeeItem();
+  const old = records.filter((r) => r.doc_kind === "processing" && r.doc_id === doc.id);
+  for (const r of old) {
+    r.status = "voided";
+    r.updated_at = now();
+  }
+  const assign = assignments?.find((a) => a.fee_item_id === item.id);
+  if (!assign) return;
+  const base = {
+    station_id: 1, doc_kind: "processing" as const, doc_id: doc.id, doc_no: doc.processing_no,
+    vehicle_no: null, business_date: doc.business_date, fee_item_id: item.id, fee_item_name: item.name,
+    calc_mode: "weight" as const, weight_basis: "net" as const, weight_01kg: null,
+    operator_id: 1, version: 1, created_at: now(), updated_at: now(),
+    remark: null, paid_fen: 0, unpaid_fen: 0, payment_status: "unpaid" as const,
+  };
+  if (assign.exempt === true) {
+    records.push({
+      ...base, id: seq++, status: "exempt", rate_key: "", is_exempt: 1,
+      provider_id: null, provider_name: null, variety_id: null, variety_name: null, payer: null,
+      rate_id: null, rate_source: null, rate_fen: null, override_reason: null,
+      amount_fen: 0, deduction_fen: 0,
+    });
+    return;
+  }
+  const prov = providers.find((p) => p.id === assign.provider_id && p.enabled === 1);
+  if (!prov) throw new Error("请选择收款对象");
+  const groups = groupProcessingInputs(inputs);
+  for (const g of groups) {
+    records.push({
+      ...base, id: seq++, status: "recorded", rate_key: g.rate_key, is_exempt: 0,
+      provider_id: prov.id, provider_name: prov.name, variety_id: null, variety_name: null,
+      payer: item.default_payer, weight_01kg: g.weight_01kg,
+      rate_id: g.rate_id, rate_source: g.rate_id != null ? "general_rate" : "item_default",
+      rate_fen: g.rate_fen, override_reason: null,
+      amount_fen: 0, deduction_fen: 0,
+    });
+  }
+}
+
+/** 完工过账：按分组重量 × 档位单价落定金额，已落定的记录跳过（confirm 幂等）。 */
+export function finalizeProcessingFees(doc_id: number): void {
+  for (const r of records) {
+    if (r.doc_kind !== "processing" || r.doc_id !== doc_id || r.status !== "recorded" || r.amount_fen > 0) continue;
+    const amount = r.weight_01kg != null && r.rate_fen != null
+      ? Math.floor((r.weight_01kg * r.rate_fen + 5000) / 10000)
+      : 0;
+    r.amount_fen = amount;
+    r.deduction_fen = r.payer === "counterparty" ? amount : 0;
+    r.updated_at = now();
+  }
+}
+
+/** 作废加工草稿：同步作废费用记录。 */
+export function voidProcessingFees(doc_id: number): void {
+  for (const r of records) {
+    if (r.doc_kind === "processing" && r.doc_id === doc_id && r.status !== "voided") {
+      r.status = "voided";
+      r.updated_at = now();
+    }
+  }
+}
+
+export function processingFeeInfo(doc_id: number): { total_fen: number; detail: string; lines: FeeDocLine[] } {
+  return docFeeSummary("processing", doc_id);
+}
+
+/** 价格档显示名与单价（供加工投料行详情列展示）。 */
+export function processingRateInfo(rateId: number | null): { name: string | null; rate_fen: number | null } {
+  const r = rateId == null ? null : rates.find((x) => x.id === rateId && x.enabled === 1 && x.doc_kind === "processing");
+  return { name: r ? (r.tier_name || r.tier_code || `${(r.rate_fen / 100).toFixed(2)}元/吨档`) : null, rate_fen: r?.rate_fen ?? null };
 }

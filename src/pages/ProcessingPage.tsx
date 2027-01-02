@@ -26,7 +26,7 @@ import { PROCESSING_STATUS } from "@/lib/constants";
 import { can } from "@/store/session";
 import { api } from "@/lib/api";
 import type { ProcessingFilters, ProcessingOrderRow, ProcessingPage } from "@/mock/types";
-import { dateTime, todayISO, ton } from "@/lib/format";
+import { dateTime, money, todayISO, ton } from "@/lib/format";
 import { csvName } from "@/lib/csv";
 import { exportCsvFile } from "@/lib/export-csv";
 import {
@@ -124,7 +124,7 @@ export function ProcessingPage() {
         toast.error("当前筛选结果为空，没有可导出的行");
         return;
       }
-      const headers = ["单据编号", "业务日期", "批次号", "车间班组", "投入合计(吨)", "产出合计(吨)", "损耗(吨)", "综合产出率(%)", "状态", "制单人", "完工时间", "备注"];
+      const headers = ["单据编号", "业务日期", "批次号", "车间班组", "投入合计(吨)", "产出合计(吨)", "损耗(吨)", "综合产出率(%)", "人工费用(元)", "状态", "制单人", "完工时间", "备注"];
       const rows = collected.map((r) => [
         r.processing_no,
         r.business_date,
@@ -134,6 +134,7 @@ export function ProcessingPage() {
         ton(r.total_output_01kg),
         ton(r.loss_01kg),
         r.total_input_01kg > 0 ? ((r.total_output_01kg * 10000) / r.total_input_01kg / 100).toFixed(2) : "",
+        (r.fee_total_fen / 100).toFixed(2),
         PROCESSING_STATUS[r.status].label,
         r.operator_name,
         r.confirmed_at ? dateTime(r.confirmed_at) : "",
@@ -151,6 +152,7 @@ export function ProcessingPage() {
   const total = pageQ.data?.total ?? 0;
   const sumIn = pageQ.data?.total_input_01kg ?? 0;
   const sumOut = pageQ.data?.total_output_01kg ?? 0;
+  const sumFee = pageQ.data?.total_fee_fen ?? 0;
   const rate = sumIn > 0 ? (sumOut * 10000) / sumIn / 100 : null;
 
   const columns: Column<ProcessingOrderRow>[] = [
@@ -195,6 +197,12 @@ export function ProcessingPage() {
       ),
     },
     {
+      key: "fee",
+      header: "人工费用",
+      align: "right",
+      cell: (r) => <span className="tnum">{money(r.fee_total_fen)}</span>,
+    },
+    {
       key: "status",
       header: "状态",
       cell: (r) => {
@@ -234,7 +242,7 @@ export function ProcessingPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="生产加工"
-        description={`共 ${total} 单 · 投入 ${ton(sumIn)} 吨 · 产出 ${ton(sumOut)} 吨${rate == null ? "" : ` · 综合产出率 ${rate.toFixed(1)}%`}`}
+        description={`共 ${total} 单 · 投入 ${ton(sumIn)} 吨 · 产出 ${ton(sumOut)} 吨${rate == null ? "" : ` · 综合产出率 ${rate.toFixed(1)}%`} · 人工费用 ${money(sumFee, false)} 元`}
         actions={
           <>
             <Button size="sm" variant="outline" onClick={onExport} disabled={busy}>
@@ -303,6 +311,7 @@ export function ProcessingPage() {
             unit={rate == null ? undefined : "%"}
             hint="产出 ÷ 投入：榨油 15-18%、稻谷出米 65-70%、小麦出粉 70-75%"
           />
+          <StatCard label="人工费用" value={money(sumFee, false)} unit="元" tone="warning" hint="仅已完工口径；按投入净重 × 价格档汇总" />
         </StatCardGrid>
 
         <DataTable

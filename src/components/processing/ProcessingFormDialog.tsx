@@ -18,6 +18,8 @@ import { orDash, todayISO, ton, tonPrecise } from "@/lib/format";
 import { useWarehouses, useVarieties, useAllVarietyGrades } from "@/hooks/useLookups";
 import { ALL, Choose } from "@/components/business/Choose";
 import { InlineNumField } from "@/components/business/NumField";
+import { money } from "@/lib/format";
+import type { FeeCreateAssignment, FeeItem, FeeRate } from "@/lib/fee-types";
 import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Input } from "@/components/ui/input";
@@ -41,13 +43,15 @@ interface RowState {
   variety_id: string;
   grade: string;
   weight: string;
+  /** 0072 投料行价格档：空串＝走默认费率规则 */
+  fee_rate_id: string;
 }
 interface OutRowState extends RowState {
   output_role: ProcessingOutputRole;
 }
 
 let rowSeq = 1;
-const newRow = (): RowState => ({ key: rowSeq++, warehouse_id: "", variety_id: "", grade: ALL, weight: "" });
+const newRow = (): RowState => ({ key: rowSeq++, warehouse_id: "", variety_id: "", grade: ALL, weight: "", fee_rate_id: "" });
 const newOutRow = (): OutRowState => ({ ...newRow(), output_role: "main" });
 
 /** 重量吨文本 → 0.1kg；空串视作未填（null），非法/零/超精度返回 undefined 判失败 */
@@ -71,6 +75,9 @@ export function ProcessingFormDialog({
   const { data: varieties = [] } = useVarieties();
   const { data: grades = [] } = useAllVarietyGrades();
   const balanceQ = useQuery({ queryKey: ["stock-balance"], queryFn: () => api.stockBalance(), enabled: open, staleTime: 5_000 });
+  const feeItemsQ = useQuery({ queryKey: ["fees", "items", "processing"], queryFn: () => api.feeItemList({ doc_kind: "processing", enabled: 1 }), enabled: open });
+  const feeTiersQ = useQuery({ queryKey: ["fees", "rates", "processing"], queryFn: () => api.feeRateList({ doc_kind: "processing", enabled: 1 }), enabled: open });
+  const feeProvidersQ = useQuery({ queryKey: ["fees", "providers", "active"], queryFn: () => api.feeProviderList({ enabled: 1 }), enabled: open });
 
   // 编辑模式：target 只带 id，详情在这里取（从台账行点开也是新鲜数据）
   const editId = target?.mode === "edit" ? target.id : null;
@@ -109,9 +116,12 @@ export function ProcessingFormDialog({
           varieties={varieties.filter((v) => v.is_active === 1).map((v) => ({ value: String(v.id), label: v.name }))}
           grades={grades}
           balances={balanceQ.data ?? []}
+          feeItems={feeItemsQ.data ?? []}
+          feeTiers={feeTiersQ.data ?? []}
+          feeProviders={(feeProvidersQ.data ?? []).map((p) => ({ value: String(p.id), label: `${p.code} ${p.name}` }))}
           onOpenChange={onOpenChange}
           onDone={() => {
-            for (const k of ["processing-list", "processing-detail", "stock-balance", "stock-movements", "warehouse-totals"]) {
+            for (const k of ["processing-list", "processing-detail", "stock-balance", "stock-movements", "warehouse-totals", "fees"]) {
               void qc.invalidateQueries({ queryKey: [k] });
             }
           }}
@@ -130,6 +140,9 @@ function FormBody({
   varieties,
   grades,
   balances,
+  feeItems,
+  feeTiers,
+  feeProviders,
   onOpenChange,
   onDone,
 }: {
@@ -141,6 +154,9 @@ function FormBody({
   varieties: { value: string; label: string }[];
   grades: { variety_id: number; name: string; is_active: number; sort_order: number }[];
   balances: { warehouse_id: number; variety_id: number | null; balance_01kg: number }[];
+  feeItems: FeeItem[];
+  feeTiers: FeeRate[];
+  feeProviders: { value: string; label: string }[];
   onOpenChange: (o: boolean) => void;
   onDone: () => void;
 }) {
@@ -148,14 +164,19 @@ function FormBody({
   const [batchNo, setBatchNo] = useState(mode === "copy" ? "" : source?.batch_no ?? "");
   const [workshop, setWorkshop] = useState(mode === "copy" ? "" : source?.workshop ?? "");
   const [remark, setRemark] = useState(mode === "copy" ? "" : source?.remark ?? "");
+  const feeItem = feeItems.find((i) => i.code === "processing_labor") ?? feeItems[0] ?? null;
+  const sourceFeeLine = source && feeItem ? source.fee_lines?.find((l) => l.fee_item_id === feeItem.id && l.status !== "voided") : null;
+  const [responsibility, setResponsibility] = useState(
+    sourceFeeLine == null ? "" : sourceFeeLine.status === "exempt" || sourceFeeLine.is_exempt === 1 ? "__exempt__" : sourceFeeLine.provider_id != null ? String(sourceFeeLine.provider_id) : "",
+  );
   const [inputs, setInputs] = useState<RowState[]>(
     source && mode !== "create" && source.inputs.length > 0
-      ? source.inputs.map((l) => ({ key: rowSeq++, warehouse_id: String(l.warehouse_id), variety_id: String(l.variety_id), grade: l.grade ?? ALL, weight: mode === "copy" ? "" : String(l.weight_01kg / 10000) }))
+      ? source.inputs.map((l) => ({ key: rowSeq++, warehouse_id: String(l.warehouse_id), variety_id: String(l.variety_id), grade: l.grade ?? ALL, weight: mode === "copy" ? "" : String(l.weight_01kg / 10000), fee_rate_id: mode === "copy" ? "" : l.fee_rate_id != null ? String(l.fee_rate_id) : "" }))
       : [newRow()],
   );
   const [outputs, setOutputs] = useState<OutRowState[]>(
     source && mode !== "create" && source.outputs.length > 0
-      ? source.outputs.map((l) => ({ key: rowSeq++, warehouse_id: String(l.warehouse_id), variety_id: String(l.variety_id), grade: l.grade ?? ALL, weight: mode === "copy" ? "" : String(l.weight_01kg / 10000), output_role: l.output_role }))
+      ? source.outputs.map((l) => ({ key: rowSeq++, warehouse_id: String(l.warehouse_id), variety_id: String(l.variety_id), grade: l.grade ?? ALL, weight: mode === "copy" ? "" : String(l.weight_01kg / 10000), fee_rate_id: "", output_role: l.output_role }))
       : [newOutRow()],
   );
   // 保存成功后 id 落在这里：失败重试走同一张草稿，绝不重复建单
@@ -167,6 +188,26 @@ function FormBody({
   const totalOut = outputs.reduce((s, r) => s + (parseWeight(r.weight) ?? 0), 0);
   const loss = totalIn - totalOut;
   const rate = totalIn > 0 ? (totalOut * 10000) / totalIn / 100 : null;
+
+  // 人工费用按「价格档」汇总投料净重实时预估：与后端 fees::processing_fee_groups 同口径
+  const feeGroups = (() => {
+    const map = new Map<string, { label: string; weight_01kg: number; rate_fen: number | null }>();
+    for (const r of inputs) {
+      const w = parseWeight(r.weight);
+      if (w == null || w <= 0) continue;
+      const tier = r.fee_rate_id ? feeTiers.find((t) => t.id === Number(r.fee_rate_id)) : null;
+      const key = tier ? `r:${tier.id}` : `d:${feeItem?.default_rate_fen ?? 0}`;
+      const label = tier ? tier.tier_name || tier.tier_code || `${(tier.rate_fen / 100).toFixed(2)} 元/吨档` : "默认档";
+      const rateFen = tier ? tier.rate_fen : feeItem?.default_rate_fen ?? null;
+      const g = map.get(key) ?? { label, weight_01kg: 0, rate_fen: rateFen };
+      g.weight_01kg += w;
+      map.set(key, g);
+    }
+    return [...map.values()];
+  })();
+  const feeEstimateFen = responsibility === "__exempt__" || !responsibility
+    ? 0
+    : feeGroups.reduce((s, g) => s + (g.rate_fen != null ? Math.round((g.weight_01kg * g.rate_fen) / 10000) : 0), 0);
 
   const balanceOf = (warehouseId: string, varietyId: string): number | null => {
     if (!warehouseId || !varietyId) return null;
@@ -184,7 +225,7 @@ function FormBody({
     for (const r of inputs) {
       const w = parseWeight(r.weight);
       if (!r.warehouse_id || !r.variety_id || w == null) return null;
-      ins.push({ warehouse_id: Number(r.warehouse_id), variety_id: Number(r.variety_id), grade: r.grade === ALL ? null : r.grade, weight_01kg: w });
+      ins.push({ warehouse_id: Number(r.warehouse_id), variety_id: Number(r.variety_id), grade: r.grade === ALL ? null : r.grade, weight_01kg: w, fee_rate_id: r.fee_rate_id ? Number(r.fee_rate_id) : null });
     }
     const outs = [];
     for (const r of outputs) {
@@ -201,7 +242,14 @@ function FormBody({
       remark: remark.trim() || null,
       inputs: ins,
       outputs: outs,
+      fee_assignments: feeAssignments(),
     };
+  }
+
+  function feeAssignments(): FeeCreateAssignment[] | undefined {
+    if (!feeItem || !responsibility) return undefined;
+    if (responsibility === "__exempt__") return [{ fee_item_id: feeItem.id, exempt: true, provider_id: null }];
+    return [{ fee_item_id: feeItem.id, exempt: false, provider_id: Number(responsibility) }];
   }
 
   const invalidWeight = [...inputs, ...outputs].some((r) => parseWeight(r.weight) === undefined);
@@ -291,6 +339,20 @@ function FormBody({
             invalid={w === undefined}
           />
         </TableCell>
+        {side === "in" ? (
+          <TableCell className="py-1 pr-2">
+            <Choose
+              aria-label="人工费价格档"
+              size="sm"
+              value={r.fee_rate_id || ALL}
+              onChange={(v) => patchRow(side, r.key, { fee_rate_id: v === ALL ? "" : v })}
+              options={[{ value: ALL, label: "默认档" }, ...feeTiers.map((t) => ({
+                value: String(t.id),
+                label: `${t.tier_name || t.tier_code || `${(t.rate_fen / 100).toFixed(2)}元档`} · ${(t.rate_fen / 100).toFixed(2)}`,
+              }))]}
+            />
+          </TableCell>
+        ) : null}
         <TableCell className="whitespace-nowrap py-1 text-right text-[11px] text-muted-foreground">
           {side === "in" ? (over ? <span className="text-destructive">结存 {bal == null ? "—" : ton(bal)}，不足</span> : bal == null ? "—" : `结存 ${ton(bal)}`) : yield001 == null ? "—" : `出成 ${(yield001 / 100).toFixed(2)}%`}
         </TableCell>
@@ -315,7 +377,7 @@ function FormBody({
 
   if (loading) {
     return (
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-w-4xl">
         <DialogHeader><DialogTitle className="text-sm">{title}</DialogTitle></DialogHeader>
         <Skeleton className="h-64 w-full" />
       </DialogContent>
@@ -330,6 +392,7 @@ function FormBody({
         <TableHead className="h-7 px-2 py-1 text-xs font-normal text-muted-foreground">等级</TableHead>
         {side === "out" ? <TableHead className="h-7 px-2 py-1 text-xs font-normal text-muted-foreground">主/副</TableHead> : null}
         <TableHead className="h-7 px-2 py-1 text-right text-xs font-normal text-muted-foreground">重量(吨)</TableHead>
+        {side === "in" ? <TableHead className="h-7 px-2 py-1 text-xs font-normal text-muted-foreground">人工费价格档</TableHead> : null}
         <TableHead className="h-7 px-2 py-1 text-right text-xs font-normal text-muted-foreground">{side === "in" ? "账面结存" : "出成率"}</TableHead>
         <TableHead className="h-7 px-0 py-1" />
       </TableRow>
@@ -337,7 +400,7 @@ function FormBody({
   );
 
   return (
-    <DialogContent className="max-w-3xl">
+    <DialogContent className="max-w-4xl">
       <DialogHeader>
         <DialogTitle className="text-sm">{title}</DialogTitle>
         <DialogDescription className="text-xs">
@@ -370,6 +433,43 @@ function FormBody({
           <TableBody>{inputs.map((r) => rowCells(r, "in"))}</TableBody>
         </Table>
       </section>
+
+      {feeItem ? (
+        <section className="space-y-2 rounded-md border p-3">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="space-y-1">
+              <Label className="text-xs">人工费用 · 收款对象（{feeItem.name}）</Label>
+              <Choose
+                aria-label="人工费用收款对象"
+                className="w-60"
+                value={responsibility || ALL}
+                onChange={(v) => setResponsibility(v === ALL ? "" : v)}
+                options={[
+                  { value: ALL, label: "不登记人工费用" },
+                  ...feeProviders,
+                  ...(feeItem.allow_exempt === 1 ? [{ value: "__exempt__", label: "免收（无费用）" }] : []),
+                ]}
+              />
+            </div>
+            <div className="text-right text-xs text-muted-foreground">
+              按投入净重计费，每行可选价格档；同一张单可混投不同档
+              <div className="mt-0.5 text-sm font-medium text-foreground">
+                预估人工费 <span className="tnum">{responsibility === "__exempt__" ? "免收" : money(feeEstimateFen)}</span>
+              </div>
+            </div>
+          </div>
+          {responsibility !== "__exempt__" && responsibility !== "" && feeGroups.length > 0 && (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 border-t pt-2 text-[11px] text-muted-foreground">
+              {feeGroups.map((g, i) => (
+                <span key={i}>
+                  {g.label}：<span className="tnum">{ton(g.weight_01kg)} 吨</span>
+                  {g.rate_fen != null ? ` × ${(g.rate_fen / 100).toFixed(2)} = ${money(Math.round((g.weight_01kg * g.rate_fen) / 10000))}` : "（未设单价）"}
+                </span>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
 
       <section className="space-y-1.5">
         <div className="flex items-center justify-between">

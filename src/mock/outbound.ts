@@ -65,7 +65,9 @@ import { bagTypes, parties, users, varieties, warehouses, TODAY, int, pick, grad
 import { applyAlign } from "@/lib/scale-align";
 import { orders, printLogs, captureCameras, auditLogs } from "./orders";
 import { dateKey, isoOf, pad } from "./rng";
-import { docFeeSummary } from "./fee-mock";
+import {
+  docFeeSummary, finalizeProcessingFees, processingFeeInfo, processingRateInfo, syncProcessingFees, voidProcessingFees,
+} from "./fee-mock";
 
 /** 站内经办人里能开出库单的那几位（值仓/站长/磅员/登记员）。 */
 const KEEPERS = users.filter((u) =>
@@ -2190,6 +2192,8 @@ interface StoredProcInput {
   grade: string | null;
   weight_01kg: number;
   sort_order: number;
+  /** 0072 投料行价格档 */
+  fee_rate_id?: number | null;
 }
 interface StoredProcOutput extends StoredProcInput {
   output_role: ProcessingOutputRole;
@@ -2201,6 +2205,8 @@ interface ProcDoc {
   reverse_request_id: string | null;
   inputs: StoredProcInput[];
   outputs: StoredProcOutput[];
+  /** 0072 人工费用分配（收款对象 / 免收）；改草稿时沿用 */
+  fee_assignments: import("@/lib/fee-types").FeeCreateAssignment[] | null;
 }
 interface ProcRow extends ProcessingOrderRow {
   /** 与主表一起存内部行序：流水负 id 由它派生（见上方注释） */
@@ -2298,6 +2304,9 @@ function procDetail(p: ProcRow): ProcessingDetail {
       variety_name: vName(l.variety_id) ?? "未知商品",
       grade: l.grade,
       weight_01kg: l.weight_01kg,
+      fee_rate_id: l.fee_rate_id ?? null,
+      fee_rate_name: processingRateInfo(l.fee_rate_id ?? null).name,
+      fee_rate_fen: processingRateInfo(l.fee_rate_id ?? null).rate_fen,
     }));
   const outs = p.proc.outputs
     .slice()
@@ -2320,6 +2329,7 @@ function procDetail(p: ProcRow): ProcessingDetail {
     inputs: ins,
     outputs: outs,
     movements: processingMoves().filter((m) => m.processing_id === p.id).sort((a, b) => Math.abs(a.id) - Math.abs(b.id)),
+    fee_lines: processingFeeInfo(p.id).lines,
   };
 }
 
@@ -2393,11 +2403,12 @@ export function listProcessing(f: ProcessingFilters = {}): ProcessingPage {
   const page = f.page ?? 1;
   const size = f.page_size ?? 50;
   return {
-    rows: rows.slice((page - 1) * size, page * size).map(({ proc: _p, ...rest }) => rest),
+    rows: rows.slice((page - 1) * size, page * size).map(({ proc: _p, ...rest }) => ({ ...rest, fee_total_fen: processingFeeInfo(rest.id).total_fen })),
     total: rows.length,
     total_input_01kg: done.reduce((s, p) => s + p.total_input_01kg, 0),
     total_output_01kg: done.reduce((s, p) => s + p.total_output_01kg, 0),
     total_loss_01kg: done.reduce((s, p) => s + p.loss_01kg, 0),
+    total_fee_fen: done.reduce((s, p) => s + processingFeeInfo(p.id).total_fen, 0),
   };
 }
 
@@ -2422,6 +2433,7 @@ export function saveProcessing(i: ProcessingSaveInput): ProcessingDetail {
     grade: l.grade?.trim() || null,
     weight_01kg: l.weight_01kg,
     sort_order: idx,
+    fee_rate_id: l.fee_rate_id ?? null,
   }));
   const packOutputs = (i.outputs ?? []).map(
     (l, idx): StoredProcOutput => ({
@@ -2438,7 +2450,7 @@ export function saveProcessing(i: ProcessingSaveInput): ProcessingDetail {
   if (i.id == null) {
     const row: ProcRow = {
       id: 300_000 + procs.length + 1,
-      proc: { seq: procSeq, request_id: null, reverse_request_id: null, inputs: packInputs, outputs: packOutputs },
+      proc: { seq: procSeq, request_id: null, reverse_request_id: null, inputs: packInputs, outputs: packOutputs, fee_assignments: i.fee_assignments ?? null },
       processing_no: nextProcNo(biz),
       business_date: biz,
       batch_no: i.batch_no?.trim() || null,
@@ -2461,8 +2473,10 @@ export function saveProcessing(i: ProcessingSaveInput): ProcessingDetail {
       reverse_reason: null,
       reversed_by_name: null,
       reversed_at: null,
+      fee_total_fen: 0,
     };
     procs.push(row);
+    if (i.fee_assignments != null) syncProcessingFees(row, packInputs, i.fee_assignments);
     return procDetail(row);
   }
   const p = procs.find((x) => x.id === i.id);
@@ -2480,6 +2494,11 @@ export function saveProcessing(i: ProcessingSaveInput): ProcessingDetail {
   p.updated_at = now;
   p.proc.inputs = packInputs;
   p.proc.outputs = packOutputs;
+  if (i.fee_assignments != null) {
+    if (processingFeeInfo(p.id).total_fen > 0) throw new Error("人工费用金额已随完工落定，不能再改草稿；要更正请走红冲后另开一张");
+    p.proc.fee_assignments = i.fee_assignments;
+    syncProcessingFees(p, packInputs, i.fee_assignments);
+  }
   return procDetail(p);
 }
 
@@ -2517,6 +2536,8 @@ export function confirmProcessing(i: ProcessingConfirmInput): ProcessingDetail {
   p.confirmed_by_name = keeper.display_name;
   p.confirmed_at = now;
   p.updated_at = now;
+  finalizeProcessingFees(p.id);
+  p.fee_total_fen = processingFeeInfo(p.id).total_fen;
   auditLogs.unshift({
     id: auditLogs.length + 1,
     at: now,
@@ -2525,7 +2546,7 @@ export function confirmProcessing(i: ProcessingConfirmInput): ProcessingDetail {
     action: "processing.confirm",
     entity: "processing_order",
     entity_no: p.processing_no,
-    reason: `加工完工过账：投入 ${tonText(p.total_input_01kg)} 吨、产出 ${tonText(p.total_output_01kg)} 吨、损耗 ${tonText(Math.max(p.loss_01kg, 0))} 吨（${p.business_date}）`,
+    reason: `加工完工过账：投入 ${tonText(p.total_input_01kg)} 吨、产出 ${tonText(p.total_output_01kg)} 吨、损耗 ${tonText(Math.max(p.loss_01kg, 0))} 吨（${p.business_date}）${p.fee_total_fen > 0 ? `、人工费用 ${(p.fee_total_fen / 100).toFixed(2)} 元` : ""}`,
     authorized_by: null,
     result: "ok",
   });
@@ -2549,6 +2570,8 @@ export function voidProcessing(i: ProcessingVoidInput): ProcessingDetail {
   p.voided_by_name = keeper.display_name;
   p.voided_at = now;
   p.updated_at = now;
+  voidProcessingFees(p.id);
+  p.fee_total_fen = 0;
   auditLogs.unshift({
     id: auditLogs.length + 1,
     at: now,
@@ -2657,7 +2680,7 @@ function seedProcDemo(): void {
   outputs.forEach((o) => (o.yield_001pct = procYield(o.weight_01kg, totalIn)));
   const row: ProcRow = {
     id: 300_000 + procs.length + 1,
-    proc: { seq: procSeq, request_id: "demo-jg-1", reverse_request_id: null, inputs, outputs },
+    proc: { seq: procSeq, request_id: "demo-jg-1", reverse_request_id: null, inputs, outputs, fee_assignments: null },
     processing_no: nextProcNo(biz),
     business_date: biz,
     batch_no: "D2601",
@@ -2680,6 +2703,7 @@ function seedProcDemo(): void {
     reverse_reason: null,
     reversed_by_name: null,
     reversed_at: null,
+    fee_total_fen: 0,
   };
   procs.push(row);
   auditLogs.unshift({

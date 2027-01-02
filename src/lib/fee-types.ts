@@ -1,7 +1,7 @@
 /** 通用人工费用（fee_*）前端类型，与 src-tauri/src/fees.rs DTO 同源。 */
 export type ID = number;
 export type FeeCalcUnit = "ton_net" | "ton_settlement" | "trip";
-export type FeeDocScope = "inbound" | "outbound" | "both";
+export type FeeDocScope = "inbound" | "outbound" | "both" | "processing";
 export type FeePayer = "station" | "counterparty";
 export type FeeProviderType = "person" | "team" | "company";
 export type FeeRateSource = "override" | "provider_rate" | "general_rate" | "item_default";
@@ -18,6 +18,7 @@ export const FEE_DOC_SCOPE: Record<FeeDocScope, string> = {
   inbound: "入库单",
   outbound: "出库单",
   both: "入库 + 出库",
+  processing: "加工单",
 };
 export const FEE_PAYER: Record<FeePayer, string> = {
   station: "粮站承担",
@@ -46,7 +47,7 @@ export interface FeeItem {
   required_on_create: 0 | 1; required_on_confirm: 0 | 1; allow_exempt: 0 | 1; enabled: 0 | 1;
   sort_order: number; remark: string | null; created_at: string; updated_at: string;
 }
-export interface FeeItemFilters { doc_kind?: "inbound" | "outbound" | null; enabled?: number | null; }
+export interface FeeItemFilters { doc_kind?: "inbound" | "outbound" | "processing" | null; enabled?: number | null; }
 export interface FeeItemSaveInput {
   id?: ID | null; code: string; name: string; doc_scope: FeeDocScope; calc_unit: FeeCalcUnit;
   default_rate_fen: number | null; default_payer: FeePayer;
@@ -67,15 +68,18 @@ export interface FeeProviderSaveInput {
 }
 
 export interface FeeRate {
-  id: ID; station_id: ID; fee_item_id: ID; fee_item_name: string; doc_kind: "" | "inbound" | "outbound";
+  id: ID; station_id: ID; fee_item_id: ID; fee_item_name: string; doc_kind: "" | "inbound" | "outbound" | "processing";
   variety_id: ID | null; variety_name: string | null; provider_id: ID | null; provider_name: string | null;
+  /** 0072 价格档编码/名称：加工人工费可同项目同维度并存多档，入库/出库为空 */
+  tier_code: string; tier_name: string;
   rate_fen: number; weight_basis: "net" | "settlement" | null; enabled: 0 | 1; remark: string | null;
   created_at: string; updated_at: string;
 }
-export interface FeeRateFilters { fee_item_id?: ID | null; doc_kind?: string | null; variety_id?: ID | null; provider_id?: ID | null; enabled?: number | null; }
+export interface FeeRateFilters { fee_item_id?: ID | null; doc_kind?: string | null; variety_id?: ID | null; provider_id?: ID | null; tier_code?: string | null; enabled?: number | null; }
 export interface FeeRateSaveInput {
-  id?: ID | null; fee_item_id: ID; doc_kind?: "" | "inbound" | "outbound"; variety_id?: ID | null;
-  provider_id?: ID | null; rate_fen: number; weight_basis?: "net" | "settlement" | null;
+  id?: ID | null; fee_item_id: ID; doc_kind?: "" | "inbound" | "outbound" | "processing"; variety_id?: ID | null;
+  provider_id?: ID | null; tier_code?: string | null; tier_name?: string | null;
+  rate_fen: number; weight_basis?: "net" | "settlement" | null;
   enabled: 0 | 1; remark?: string | null; expected_updated_at?: string | null;
 }
 
@@ -89,10 +93,12 @@ export interface FeeEstimate {
   amount_fen: number; deduction_fen: number; message: string | null;
 }
 export interface FeeRecord {
-  id: ID; station_id: ID; doc_kind: "inbound" | "outbound"; doc_id: ID; doc_no: string;
+  id: ID; station_id: ID; doc_kind: "inbound" | "outbound" | "processing"; doc_id: ID; doc_no: string;
   vehicle_no: string | null; business_date: string; status: FeeStatus; fee_item_id: ID;
   fee_item_name: string; is_exempt: 0 | 1; provider_id: ID | null; provider_name: string | null;
   variety_id: ID | null; variety_name: string | null; payer: FeePayer | null;
+  /** 0072 价格档快照：加工按档可能产生多条记录，入库/出库恒为空串 */
+  rate_key: string;
   calc_mode: FeeCalcMode;
   weight_basis: "net" | "settlement" | null; weight_01kg: number | null; rate_id: ID | null;
   rate_source: FeeRateSource | null; rate_fen: number | null; override_reason: string | null;
@@ -110,16 +116,22 @@ export interface FeeDocLine {
   fee_item_id: ID; fee_item_name: string; status: FeeStatus; is_exempt: 0 | 1;
   provider_id: ID | null; provider_name: string | null; payer: FeePayer | null; amount_fen: number;
 }
+/** 0072 加工单按价格档汇总的投料重量（与 `fees.rs::ProcessingFeeGroup` 逐字一致） */
+export interface ProcessingFeeGroup {
+  fee_item_id: ID; fee_item_name: string; rate_id: ID | null; rate_key: string;
+  rate_fen: number | null; weight_basis: "net" | "settlement" | null;
+  rate_source: FeeRateSource | null; tier_name: string | null; weight_01kg: number;
+}
 export const FEE_PAY_STATUS: Record<FeeRecord["payment_status"], string> = { unpaid: "未付款", partial: "部分付款", paid: "已付清" };
 export interface FeeDocView {
-  doc_kind: "inbound" | "outbound"; doc_id: ID; doc_no: string; business_date: string;
+  doc_kind: "inbound" | "outbound" | "processing"; doc_id: ID; doc_no: string; business_date: string;
   status: string; open: boolean; items: FeeItemView[];
 }
-export interface FeeDocRef { doc_kind: "inbound" | "outbound"; doc_id: ID; }
-export interface FeePreviewInput { doc_kind: "inbound" | "outbound"; doc_id: ID; weight_01kg?: number | null; settlement_weight_01kg?: number | null; }
+export interface FeeDocRef { doc_kind: "inbound" | "outbound" | "processing"; doc_id: ID; }
+export interface FeePreviewInput { doc_kind: "inbound" | "outbound" | "processing"; doc_id: ID; weight_01kg?: number | null; settlement_weight_01kg?: number | null; }
 export interface FeeCreateAssignment { fee_item_id: ID; exempt?: boolean; provider_id?: ID | null; }
 export interface FeeAssignInput {
-  doc_kind: "inbound" | "outbound"; doc_id: ID; fee_item_id: ID; expected_version: number;
+  doc_kind: "inbound" | "outbound" | "processing"; doc_id: ID; fee_item_id: ID; expected_version: number;
   exempt?: boolean; provider_id?: ID | null;
   override_rate_fen?: number | null; override_reason?: string | null; remark?: string | null;
   /** 0071 本单一口价（分）：一车不论重量按此总价；须授权权限＋原因，与 override_rate_fen 二选一 */
@@ -128,7 +140,7 @@ export interface FeeAssignInput {
 
 export interface FeeRecordFilters {
   date_from?: string | null; date_to?: string | null; fee_item_id?: ID | null;
-  doc_kind?: "inbound" | "outbound" | null; provider_id?: ID | null; status?: FeeStatus | null;
+  doc_kind?: "inbound" | "outbound" | "processing" | null; provider_id?: ID | null; status?: FeeStatus | null;
   variety_id?: ID | null; payer?: FeePayer | null; unpaid_only?: boolean | null;
   payment_status?: "unpaid" | "partial" | "paid" | null;
   sort?: string | null; page?: number | null; page_size?: number | null;

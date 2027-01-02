@@ -45,6 +45,17 @@ const PAGE_SIZE = 50;
 /** 0071 记录级一口价：金额与重量无关，rate_fen 即本单总价（元/车次项目不算） */
 const isRecordFixed = (r: FeeRecord) => r.calc_mode === "fixed" && r.rate_source === "override";
 
+/** 台账单号按单据类型跳对应详情抽屉（加工单抽屉按数字 id 打开） */
+function feeDocLink(r: FeeRecord) {
+  return <QuickDetailLink
+    type={r.doc_kind === "inbound" ? "order" : r.doc_kind === "processing" ? "processing" : "outbound"}
+    id={r.doc_kind === "processing" ? r.doc_id : r.doc_no}
+    className="tnum font-medium"
+  >{r.doc_no}</QuickDetailLink>;
+}
+
+const DOC_KIND_LABEL: Record<FeeRecord["doc_kind"], string> = { inbound: "入库", outbound: "出库", processing: "加工" };
+
 export function UnloadPage() {
   const [tab, setTab] = useState<Tab>("records");
   const [action, setAction] = useState<HeaderAction | null>(null);
@@ -54,7 +65,7 @@ export function UnloadPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="人工费用"
-        description="卸货费、拉货司机费等统一由费用项目驱动；入库与出库共用一套登记、付款与台账，登记即生效"
+        description="卸货费、拉货司机费、加工人工费等统一由费用项目驱动；入库、出库与加工共用一套登记、付款与台账，登记即生效"
         tabs={
           <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="gap-0">
             <TabsList className="mb-1 h-auto max-w-full flex-wrap justify-start">
@@ -119,11 +130,16 @@ function RecordsTab() {
   const [page, setPage] = useState(1);
   const itemsQ = useQuery({ queryKey: ["fees", "items", "all"], queryFn: () => api.feeItemList() });
   const providersQ = useQuery({ queryKey: ["fees", "providers", "all"], queryFn: () => api.feeProviderList() });
+  const ratesQ = useQuery({ queryKey: ["fees", "rates", "all"], queryFn: () => api.feeRateList({}) });
+  const tierNames = new Map<number, string>();
+  for (const r of ratesQ.data ?? []) {
+    if (r.tier_name || r.tier_code) tierNames.set(r.id, r.tier_name || r.tier_code);
+  }
   const filters: FeeRecordFilters = {
     date_from: from || null, date_to: to || null,
     fee_item_id: itemId === ALL ? null : Number(itemId),
     provider_id: providerId === ALL ? null : Number(providerId),
-    doc_kind: docKind === ALL ? null : (docKind as "inbound" | "outbound"),
+    doc_kind: docKind === ALL ? null : (docKind as FeeRecordFilters["doc_kind"]),
     status: status === ALL ? null : (status as FeeRecord["status"]),
     payment_status: payState === ALL ? null : (payState as "unpaid" | "partial" | "paid"),
     page, page_size: PAGE_SIZE,
@@ -151,13 +167,16 @@ function RecordsTab() {
 
   const columns: Column<FeeRecord>[] = [
     { key: "date", header: "业务日", cell: (r) => <span className="tnum">{r.business_date}</span> },
-    {
-      key: "doc_no", header: "单号", cell: (r) => (
-        <QuickDetailLink type={r.doc_kind === "inbound" ? "order" : "outbound"} id={r.doc_no} className="tnum font-medium">{r.doc_no}</QuickDetailLink>
-      ),
-    },
-    { key: "doc_kind", header: "单据", cell: (r) => r.doc_kind === "inbound" ? "入库" : "出库" },
+    { key: "doc_no", header: "单号", cell: feeDocLink },
+    { key: "doc_kind", header: "单据", cell: (r) => DOC_KIND_LABEL[r.doc_kind] ?? r.doc_kind },
     { key: "item", header: "费用项目", cell: (r) => r.fee_item_name },
+    {
+      key: "tier", header: "价格档", cell: (r) => {
+        if (!r.rate_key) return <span className="text-muted-foreground">—</span>;
+        const m = /^r:(\d+)$/.exec(r.rate_key);
+        return m ? tierNames.get(Number(m[1])) ?? `档 #${m[1]}` : `默认 ${r.rate_fen != null ? (r.rate_fen / 100).toFixed(2) : "—"}`;
+      },
+    },
     { key: "provider", header: "收款对象", cell: (r) => r.is_exempt === 1 ? <ToneBadge tone="neutral">免收</ToneBadge> : orDash(r.provider_name) },
     { key: "weight", header: "计费重量", align: "right", cell: (r) => r.weight_01kg == null ? "—" : <span className="tnum">{ton(r.weight_01kg)}</span> },
     { key: "rate", header: "单价", align: "right", cell: (r) => r.rate_fen == null ? "—" : isRecordFixed(r) ? <span className="tnum">一口价</span> : <span className="tnum">{price(r.rate_fen)}</span> },
@@ -182,7 +201,7 @@ function RecordsTab() {
           ? <Button size="xs" variant="outline" onClick={() => setPayTarget([r])}>标记付款</Button>
           : null;
         // 改单价只对本单结算前的记录开放（金额未落定＝单据还开着；结算后服务端硬锁）
-        const rateBtn = mayOverride && r.status === "recorded" && r.amount_fen === 0 && r.provider_id != null
+        const rateBtn = mayOverride && r.doc_kind !== "processing" && r.status === "recorded" && r.amount_fen === 0 && r.provider_id != null
           ? <Button size="xs" variant="ghost" onClick={() => setRateTarget(r)}>{isRecordFixed(r) ? "改一口价" : "改单价"}</Button>
           : null;
         const detailBtn = <Button size="xs" variant="ghost" onClick={() => setDetailRecord(r)}>详情</Button>;
@@ -205,7 +224,7 @@ function RecordsTab() {
         </InlineField>
         <InlineField label="单据" className="w-32">
           <Choose aria-label="单据" className={bareControl} value={docKind} onChange={(v) => { setDocKind(v); setPage(1); }}
-            options={[{ value: ALL, label: "全部" }, { value: "inbound", label: "入库" }, { value: "outbound", label: "出库" }]} />
+            options={[{ value: ALL, label: "全部" }, { value: "inbound", label: "入库" }, { value: "outbound", label: "出库" }, { value: "processing", label: "加工" }]} />
         </InlineField>
         <InlineField label="状态" className="w-32">
           <Choose aria-label="状态" className={bareControl} value={status} onChange={(v) => { setStatus(v); setPage(1); }}
@@ -261,12 +280,20 @@ function RecordsTab() {
 
 /* -------------------------------------------------- 费用记录详情（台账内速查，不跳页） */
 function FeeRecordDetailDialog({ record, onClose }: { record: FeeRecord; onClose: () => void }) {
+  const ratesQ = useQuery({ queryKey: ["fees", "rates", "all"], queryFn: () => api.feeRateList({}) });
+  const tierName = (() => {
+    const m = /^r:(\d+)$/.exec(record.rate_key);
+    if (!m) return record.rate_key ? `默认 ${record.rate_fen != null ? (record.rate_fen / 100).toFixed(2) : "—"}` : "—";
+    const hit = (ratesQ.data ?? []).find((r) => r.id === Number(m[1]));
+    return hit ? (hit.tier_name || hit.tier_code || `档 #${m[1]}`) : `档 #${m[1]}`;
+  })();
   const rows: Array<[string, ReactNode]> = [
-    ["单据", record.doc_kind === "inbound" ? "入库" : "出库"],
+    ["单据", DOC_KIND_LABEL[record.doc_kind] ?? record.doc_kind],
     ["业务日期", <span className="tnum">{record.business_date}</span>],
     ["车牌", orDash(record.vehicle_no)],
     ["商品", orDash(record.variety_name)],
     ["费用项目", record.fee_item_name],
+    ["价格档", tierName],
     ["收款对象", record.is_exempt === 1 ? "免收" : orDash(record.provider_name)],
     ["承担方", record.payer === "counterparty" ? "对方承担" : record.payer === "station" ? "粮站承担" : "—"],
     ["计费重量", record.weight_01kg == null ? "—" : <span className="tnum">{ton(record.weight_01kg)} 吨</span>],
@@ -289,10 +316,8 @@ function FeeRecordDetailDialog({ record, onClose }: { record: FeeRecord; onClose
         <DialogHeader>
           <DialogTitle>费用详情</DialogTitle>
           <DialogDescription>
-            <QuickDetailLink type={record.doc_kind === "inbound" ? "order" : "outbound"} id={record.doc_no} className="tnum font-medium">
-              {record.doc_no}
-            </QuickDetailLink>
-            <span className="text-muted-foreground"> · 点击单号在右侧抽屉查看磅单/出库单详情（与进货台账、销售台账同一组件）</span>
+            {feeDocLink(record)}
+            <span className="text-muted-foreground"> · 点击单号在右侧抽屉查看磅单 / 出库单 / 加工单详情（与进货、销售、加工台账同一组件）</span>
           </DialogDescription>
         </DialogHeader>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
@@ -715,24 +740,34 @@ function RatesTab({ bindAction }: { bindAction: (a: HeaderAction | null) => void
   const ratesQ = useQuery({ queryKey: ["fees", "rates"], queryFn: () => api.feeRateList({}) });
   const varietiesQ = useQuery({ queryKey: ["varieties"], queryFn: () => api.varieties() });
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<{ id?: number; fee_item_id: string; doc_kind: string; variety_id: string; provider_id: string; rateYuan: number | null; enabled: 0 | 1; remark: string; updated_at?: string }>({ fee_item_id: "", doc_kind: "", variety_id: "", provider_id: "", rateYuan: null, enabled: 1, remark: "" });
+  const [form, setForm] = useState<{ id?: number; fee_item_id: string; doc_kind: string; variety_id: string; provider_id: string; tier_code: string; tier_name: string; rateYuan: number | null; enabled: 0 | 1; remark: string; updated_at?: string }>({ fee_item_id: "", doc_kind: "", variety_id: "", provider_id: "", tier_code: "", tier_name: "", rateYuan: null, enabled: 1, remark: "" });
 
   useEffect(() => {
     bindAction({
       label: "新增费率规则",
       disabled: !editable,
       onClick: () => {
-        setForm({ fee_item_id: String(itemsQ.data?.[0]?.id ?? ""), doc_kind: "", variety_id: "", provider_id: "", rateYuan: null, enabled: 1, remark: "" });
+        setForm({ fee_item_id: String(itemsQ.data?.[0]?.id ?? ""), doc_kind: "", variety_id: "", provider_id: "", tier_code: "", tier_name: "", rateYuan: null, enabled: 1, remark: "" });
         setOpen(true);
       },
     });
     return () => bindAction(null);
   }, [bindAction, editable, itemsQ.data]);
 
+  const itemScope = itemsQ.data?.find((i) => String(i.id) === form.fee_item_id)?.doc_scope ?? "both";
+  const docKindOptions = [
+    { value: "", label: "不限", disabled: itemScope !== "both" },
+    { value: "inbound", label: "入库", disabled: itemScope !== "both" && itemScope !== "inbound" },
+    { value: "outbound", label: "出库", disabled: itemScope !== "both" && itemScope !== "outbound" },
+    { value: "processing", label: "加工", disabled: itemScope !== "both" && itemScope !== "processing" },
+  ];
+
   const save = useMutation({
     mutationFn: () => api.feeRateSave({
-      id: form.id, fee_item_id: Number(form.fee_item_id), doc_kind: form.doc_kind as "" | "inbound" | "outbound",
+      id: form.id, fee_item_id: Number(form.fee_item_id), doc_kind: form.doc_kind as "" | "inbound" | "outbound" | "processing",
       variety_id: form.variety_id ? Number(form.variety_id) : null, provider_id: form.provider_id ? Number(form.provider_id) : null,
+      tier_code: form.doc_kind === "processing" ? form.tier_code.trim() : null,
+      tier_name: form.doc_kind === "processing" ? form.tier_name.trim() : null,
       rate_fen: Math.round((form.rateYuan ?? 0) * 100), enabled: form.enabled, remark: form.remark || null, expected_updated_at: form.updated_at ?? null,
     }),
     onSuccess: () => { toast.success("费率规则已保存"); qc.invalidateQueries({ queryKey: ["fees"] }); setOpen(false); },
@@ -740,7 +775,8 @@ function RatesTab({ bindAction }: { bindAction: (a: HeaderAction | null) => void
   });
   const columns: Column<FeeRate>[] = [
     { key: "item", header: "费用项目", cell: (r) => r.fee_item_name },
-    { key: "doc", header: "方向", cell: (r) => r.doc_kind === "inbound" ? "入库" : r.doc_kind === "outbound" ? "出库" : "不限" },
+    { key: "doc", header: "方向", cell: (r) => DOC_KIND_LABEL[r.doc_kind as FeeRecord["doc_kind"]] ?? "不限" },
+    { key: "tier", header: "价格档", cell: (r) => r.tier_name || r.tier_code || <span className="text-muted-foreground">—</span> },
     { key: "variety", header: "商品", cell: (r) => r.variety_name ?? "全部商品" },
     { key: "provider", header: "适用对象", cell: (r) => r.provider_name ?? "通用价" },
     { key: "rate", header: "单价", align: "right", cell: (r) => <span className="tnum">{(r.rate_fen / 100).toFixed(2)} 元</span> },
@@ -748,7 +784,7 @@ function RatesTab({ bindAction }: { bindAction: (a: HeaderAction | null) => void
     {
       key: "act", header: "操作", align: "right", cell: (r) => (
         <Button size="xs" variant="ghost" disabled={!editable} onClick={() => {
-          setForm({ id: r.id, fee_item_id: String(r.fee_item_id), doc_kind: r.doc_kind, variety_id: r.variety_id == null ? "" : String(r.variety_id), provider_id: r.provider_id == null ? "" : String(r.provider_id), rateYuan: r.rate_fen / 100, enabled: r.enabled, remark: r.remark ?? "", updated_at: r.updated_at });
+          setForm({ id: r.id, fee_item_id: String(r.fee_item_id), doc_kind: r.doc_kind, variety_id: r.variety_id == null ? "" : String(r.variety_id), provider_id: r.provider_id == null ? "" : String(r.provider_id), tier_code: r.tier_code ?? "", tier_name: r.tier_name ?? "", rateYuan: r.rate_fen / 100, enabled: r.enabled, remark: r.remark ?? "", updated_at: r.updated_at });
           setOpen(true);
         }}>编辑</Button>
       ),
@@ -756,7 +792,7 @@ function RatesTab({ bindAction }: { bindAction: (a: HeaderAction | null) => void
   ];
   return (
     <>
-      <p className="text-xs text-muted-foreground">取价顺序：本单改价 → 对象专属价 → 商品通用价 → 全部商品通用价 → 费用项目默认价。启用规则按「费用项目 + 方向 + 商品 + 对象」唯一。</p>
+      <p className="text-xs text-muted-foreground">取价顺序：本单改价 → 对象专属价 → 商品通用价 → 全部商品通用价 → 费用项目默认价。入库/出库启用规则按「费用项目 + 方向 + 商品 + 对象」唯一；加工人工费按「费用项目 + 商品 + 对象 + 价格档」唯一，同一项目可并存多档（如 18 元/吨、22 元/吨）。</p>
       {!editable && <CallOut tone="info" title="当前岗位只读">维护费率规则需要「人工费用管理（fee.manage）」权限。</CallOut>}
       <DataTable columns={columns} rows={ratesQ.data ?? []} rowKey={(r) => r.id} loading={ratesQ.isLoading}
         empty={<EmptyState title="还没有费率规则" description="未命中费率规则时使用费用项目默认单价；也可以在这里按商品/收款对象设置专属价。" />} />
@@ -764,20 +800,29 @@ function RatesTab({ bindAction }: { bindAction: (a: HeaderAction | null) => void
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{form.id ? "编辑费率规则" : "新增费率规则"}</DialogTitle>
-            <DialogDescription>费用项目、方向、商品、适用对象共同决定适用规则；单价单位为元。</DialogDescription>
+            <DialogDescription>费用项目、方向、商品、适用对象与价格档共同决定适用规则；单价单位为元。</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5"><Label>费用项目</Label><Choose value={form.fee_item_id} onChange={(v) => setForm({ ...form, fee_item_id: v })} options={(itemsQ.data ?? []).map((i) => ({ value: String(i.id), label: i.name }))} /></div>
-              <div className="space-y-1.5"><Label>方向</Label><Choose value={form.doc_kind} onChange={(v) => setForm({ ...form, doc_kind: v })} options={[{ value: "", label: "不限" }, { value: "inbound", label: "入库" }, { value: "outbound", label: "出库" }]} /></div>
+              <div className="space-y-1.5"><Label>费用项目</Label><Choose value={form.fee_item_id} onChange={(v) => {
+                const scope = itemsQ.data?.find((i) => String(i.id) === v)?.doc_scope ?? "both";
+                setForm({ ...form, fee_item_id: v, doc_kind: scope !== "both" && form.doc_kind !== scope ? scope : form.doc_kind });
+              }} options={(itemsQ.data ?? []).map((i) => ({ value: String(i.id), label: i.name }))} /></div>
+              <div className="space-y-1.5"><Label>方向</Label><Choose value={form.doc_kind} onChange={(v) => setForm({ ...form, doc_kind: v })} options={docKindOptions} /></div>
               <div className="space-y-1.5"><Label>商品</Label><Choose value={form.variety_id} onChange={(v) => setForm({ ...form, variety_id: v })} options={[{ value: "", label: "全部商品" }, ...(varietiesQ.data ?? []).map((v: { id: number; name: string }) => ({ value: String(v.id), label: v.name }))]} /></div>
               <div className="space-y-1.5"><Label>适用对象</Label><Choose value={form.provider_id} onChange={(v) => setForm({ ...form, provider_id: v })} options={[{ value: "", label: "通用价" }, ...(providersQ.data ?? []).map((p) => ({ value: String(p.id), label: p.name }))]} /></div>
+              {form.doc_kind === "processing" ? (
+                <>
+                  <div className="space-y-1.5"><Label>价格档编码（必填，站内唯一）</Label><Input value={form.tier_code} onChange={(e) => setForm({ ...form, tier_code: e.target.value })} placeholder="如 tier_18 / tier_22" /></div>
+                  <div className="space-y-1.5"><Label>价格档名称</Label><Input value={form.tier_name} onChange={(e) => setForm({ ...form, tier_name: e.target.value })} placeholder="如 18元/吨档" /></div>
+                </>
+              ) : null}
               <div className="space-y-1.5"><Label>单价（元）</Label><Input type="number" min={0} step="0.01" value={form.rateYuan ?? ""} onChange={(e) => setForm({ ...form, rateYuan: e.target.value === "" ? null : Number(e.target.value) })} /></div>
               <div className="space-y-1.5"><Label>状态</Label><Choose value={form.enabled === 1 ? "1" : "0"} onChange={(v) => setForm({ ...form, enabled: v === "1" ? 1 : 0 })} options={[{ value: "1", label: "启用" }, { value: "0", label: "停用" }]} /></div>
             </div>
             <div className="space-y-1.5"><Label>备注</Label><Input value={form.remark} onChange={(e) => setForm({ ...form, remark: e.target.value })} /></div>
           </div>
-          <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>取消</Button><Button disabled={save.isPending || !form.fee_item_id || !form.rateYuan} onClick={() => save.mutate()}>保存</Button></DialogFooter>
+          <DialogFooter><Button variant="outline" onClick={() => setOpen(false)}>取消</Button><Button disabled={save.isPending || !form.fee_item_id || !form.rateYuan || (form.doc_kind === "processing" && !form.tier_code.trim())} onClick={() => save.mutate()}>保存</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </>

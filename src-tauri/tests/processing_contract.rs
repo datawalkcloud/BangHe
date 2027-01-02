@@ -13,6 +13,7 @@ use rusqlite::{params, Connection};
 
 use banghe_lib::auth::AuthProfile;
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
+use banghe_lib::fees::FeeCreateAssignment;
 use banghe_lib::processing::{
     confirm, load_detail, load_row, list, reverse, save, void, ProcessingConfirmInput,
     ProcessingFilters, ProcessingInputLine, ProcessingOutputLine, ProcessingReverseInput,
@@ -67,7 +68,31 @@ fn today() -> String {
 }
 
 fn line(warehouse_id: i64, variety_id: i64, weight: i64) -> ProcessingInputLine {
-    ProcessingInputLine { warehouse_id, variety_id, grade: None, weight_01kg: weight }
+    ProcessingInputLine { warehouse_id, variety_id, grade: None, weight_01kg: weight, fee_rate_id: None }
+}
+
+fn tiered_line(warehouse_id: i64, variety_id: i64, weight: i64, tier_code: &str) -> ProcessingInputLine {
+    let rate_id: i64 = conn_rate_id(tier_code);
+    ProcessingInputLine { warehouse_id, variety_id, grade: None, weight_01kg: weight, fee_rate_id: Some(rate_id) }
+}
+
+fn conn_rate_id(tier_code: &str) -> i64 {
+    let conn = db();
+    conn.query_row(
+        "SELECT r.id FROM fee_rate r JOIN fee_item i ON i.id=r.fee_item_id
+          WHERE i.code='processing_labor' AND r.tier_code=?1 AND r.enabled=1",
+        params![tier_code], |r| r.get(0),
+    ).unwrap_or_else(|e| panic!("种子价格档 {tier_code} 应存在：{e}"))
+}
+
+fn seed_provider(conn: &Connection) -> i64 {
+    let sid: i64 = conn.query_row("SELECT id FROM station LIMIT 1", [], |r| r.get(0)).unwrap();
+    conn.execute(
+        "INSERT INTO fee_provider (station_id, code, name, provider_type, enabled, created_at, updated_at)
+         VALUES (?1,'P01','加工班组','team',1,'2026-01-01T00:00:00.000+08:00','2026-01-01T00:00:00.000+08:00')",
+        params![sid],
+    ).unwrap();
+    conn.last_insert_rowid()
 }
 
 fn oline(warehouse_id: i64, variety_id: i64, weight: i64, role: &str) -> ProcessingOutputLine {
@@ -84,6 +109,7 @@ fn press_input(a: i64, b: i64, c: i64, dd: i64, oil: i64, cake: i64,residue: i64
         remark: Some("领料压榨".into()),
         inputs: vec![line(a, dd, 10 * T)],
         outputs: vec![oline(b, oil, 18 * (T / 10), "main"), oline(c, cake, 78 * (T / 10), "byproduct"), oline(c,residue, 2 * (T / 10), "byproduct")],
+        fee_assignments: None,
     }
 }
 
@@ -414,4 +440,104 @@ fn confirm_refuses_after_line_master_deactivated() {
     // 拦下即零写入：单据仍是草稿、没有流水
     assert_eq!(load_row(&conn, d.order.id).unwrap().unwrap().status, "draft");
     assert!(load_detail(&conn, d.order.id).unwrap().unwrap().movements.is_empty());
+}
+
+// ---------------------------------------- 0072 加工人工费：同项目多价格档
+
+#[test]
+fn processing_labor_fee_supports_multiple_price_tiers() {
+    let conn = db();
+    let fx = fixture(&conn);
+    let pid = seed_provider(&conn);
+    let item_id: i64 = conn.query_row(
+        "SELECT id FROM fee_item WHERE code='processing_labor'", [], |r| r.get(0),
+    ).unwrap();
+    stock::set_opening(&conn, &master(), fx.a, Some(fx.dd), Some(30 * T)).unwrap();
+
+    let mut inp = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
+    // 同一张加工单混投两档：10 吨 × 18 元/吨 + 5 吨 × 22 元/吨
+    inp.inputs = vec![
+        tiered_line(fx.a, fx.dd, 10 * T, "tier_18"),
+        tiered_line(fx.a, fx.dd, 5 * T, "tier_22"),
+    ];
+    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: item_id, exempt: false, provider_id: Some(pid) }]);
+
+    let draft = save(&conn, &master(), &inp).unwrap();
+    assert_eq!(draft.order.fee_total_fen, 0, "草稿期费用尚未落定");
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fee_record WHERE doc_kind='processing' AND doc_id=?1 AND status='recorded'",
+        params![draft.order.id], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(n, 2, "两档各出一条费用记录");
+
+    let done = confirm(&conn, &master(), &ProcessingConfirmInput { id: draft.order.id, request_id: "req-fee".into() }).unwrap();
+    assert_eq!(done.order.fee_total_fen, 18000 + 11000, "180 元 + 110 元 = 290 元");
+    let mut amounts: Vec<i64> = done.fee_lines.iter().map(|l| l.amount_fen).collect();
+    amounts.sort_unstable();
+    assert_eq!(amounts, vec![11000, 18000]);
+
+    let rows: Vec<(i64, i64, i64)> = {
+        let mut st = conn.prepare(
+            "SELECT weight_01kg, rate_fen, amount_fen FROM fee_record
+              WHERE doc_kind='processing' AND doc_id=?1 AND status='recorded' ORDER BY rate_fen",
+        ).unwrap();
+        st.query_map(params![done.order.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(rows, vec![(10 * T, 1800, 18000), (5 * T, 2200, 11000)]);
+
+    let page = list(&conn, &ProcessingFilters::default()).unwrap();
+    assert_eq!(page.total_fee_fen, 29000);
+    // 幂等重试不重复计费用
+    let again = confirm(&conn, &master(), &ProcessingConfirmInput { id: done.order.id, request_id: "req-fee".into() }).unwrap();
+    assert_eq!(again.order.fee_total_fen, 29000);
+}
+
+#[test]
+fn processing_labor_fee_edit_tier_exempt_and_void() {
+    let conn = db();
+    let fx = fixture(&conn);
+    let pid = seed_provider(&conn);
+    let item_id: i64 = conn.query_row("SELECT id FROM fee_item WHERE code='processing_labor'", [], |r| r.get(0)).unwrap();
+    let assign = vec![FeeCreateAssignment { fee_item_id: item_id, exempt: false, provider_id: Some(pid) }];
+
+    let mut inp = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
+    inp.inputs = vec![tiered_line(fx.a, fx.dd, 10 * T, "tier_18")];
+    inp.fee_assignments = Some(assign.clone());
+    let d = save(&conn, &master(), &inp).unwrap();
+
+    // 改草稿换价格档：旧档记录作废，新档生效
+    inp.id = Some(d.order.id);
+    inp.inputs = vec![tiered_line(fx.a, fx.dd, 10 * T, "tier_22")];
+    let d = save(&conn, &master(), &inp).unwrap();
+    let active: Vec<(i64, String)> = {
+        let mut st = conn.prepare(
+            "SELECT rate_fen, status FROM fee_record WHERE doc_kind='processing' AND doc_id=?1 ORDER BY id",
+        ).unwrap();
+        st.query_map(params![d.order.id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    assert_eq!(active, vec![(1800, "voided".to_string()), (2200, "recorded".to_string())]);
+    let done = confirm(&conn, &master(), &ProcessingConfirmInput { id: d.order.id, request_id: "req-edit".into() }).unwrap();
+    assert_eq!(done.order.fee_total_fen, 22000);
+
+    // 免收：落 exempt，不产生费用
+    let mut demo = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
+    demo.inputs = vec![tiered_line(fx.a, fx.dd, 8 * T, "tier_18")];
+    demo.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: item_id, exempt: true, provider_id: None }]);
+    let ex = save(&conn, &master(), &demo).unwrap();
+    let ex_done = confirm(&conn, &master(), &ProcessingConfirmInput { id: ex.order.id, request_id: "req-ex".into() }).unwrap();
+    assert_eq!(ex_done.order.fee_total_fen, 0);
+
+    // 作废草稿：费用记录随单据作废
+    let mut v = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
+    v.inputs = vec![tiered_line(fx.a, fx.dd, 3 * T, "tier_18")];
+    v.fee_assignments = Some(assign);
+    let vd = save(&conn, &master(), &v).unwrap();
+    void(&conn, &master(), &ProcessingVoidInput { id: vd.order.id, reason: "投料重量填错需要重开".into() }).unwrap();
+    let voided: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fee_record WHERE doc_kind='processing' AND doc_id=?1 AND status='voided'",
+        params![vd.order.id], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(voided, 1);
 }

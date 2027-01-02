@@ -161,8 +161,8 @@ pub fn item_list(conn: &Connection, f: FeeItemFilters) -> Result<Vec<FeeItem>, S
     let mut sql = format!("{ITEM_SELECT} WHERE station_id = ?1");
     let mut vals: Vec<rusqlite::types::Value> = vec![sid.into()];
     if let Some(dk) = f.doc_kind.as_deref().map(clean).filter(|s| !s.is_empty()) {
-        if dk != "inbound" && dk != "outbound" {
-            return Err("单据类型只能为入库或出库".into());
+        if !["inbound", "outbound", "processing"].contains(&dk.as_str()) {
+            return Err("单据类型只能为入库、出库或加工".into());
         }
         sql.push_str(" AND (doc_scope = ? OR doc_scope = 'both')");
         vals.push(dk.into());
@@ -197,8 +197,8 @@ pub fn item_save(conn: &Connection, actor: &AuthProfile, input: FeeItemSaveInput
     if code.is_empty() || name.is_empty() {
         return Err("费用项目编码和名称不能为空".into());
     }
-    if !["inbound", "outbound", "both"].contains(&input.doc_scope.as_str()) {
-        return Err("适用单据只能是入库、出库或两者".into());
+    if !["inbound", "outbound", "both", "processing"].contains(&input.doc_scope.as_str()) {
+        return Err("适用单据只能是入库、出库、加工或入库+出库".into());
     }
     if !["ton_net", "ton_settlement", "trip"].contains(&input.calc_unit.as_str()) {
         return Err("计费单位只能是元/吨（净重）、元/吨（结算重）或元/车次".into());
@@ -392,6 +392,9 @@ pub struct FeeRate {
     pub variety_name: Option<String>,
     pub provider_id: Option<i64>,
     pub provider_name: Option<String>,
+    /// 0072 价格档编码/名称：同项目同维度可并存多个价格档（加工人工费按投料行选档）
+    pub tier_code: String,
+    pub tier_name: String,
     pub rate_fen: i64,
     pub weight_basis: Option<String>,
     pub enabled: i64,
@@ -411,6 +414,8 @@ pub struct FeeRateFilters {
     #[serde(default)]
     pub provider_id: Option<i64>,
     #[serde(default)]
+    pub tier_code: Option<String>,
+    #[serde(default)]
     pub enabled: Option<i64>,
 }
 
@@ -422,6 +427,10 @@ pub struct FeeRateSaveInput {
     pub doc_kind: String,
     pub variety_id: Option<i64>,
     pub provider_id: Option<i64>,
+    #[serde(default)]
+    pub tier_code: Option<String>,
+    #[serde(default)]
+    pub tier_name: Option<String>,
     pub rate_fen: i64,
     pub weight_basis: Option<String>,
     pub enabled: i64,
@@ -431,7 +440,8 @@ pub struct FeeRateSaveInput {
 }
 
 const RATE_SELECT: &str = "SELECT r.id, r.station_id, r.fee_item_id, i.name, r.doc_kind, r.variety_id, v.name,
-       r.provider_id, p.name, r.rate_fen, r.weight_basis, r.enabled, r.remark, r.created_at, r.updated_at
+       r.provider_id, p.name, r.rate_fen, r.weight_basis, r.enabled, r.remark, r.created_at, r.updated_at,
+       r.tier_code, r.tier_name
 FROM fee_rate r
 JOIN fee_item i ON i.id = r.fee_item_id
 LEFT JOIN grain_variety v ON v.id = r.variety_id
@@ -443,6 +453,7 @@ fn map_rate(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeeRate> {
         doc_kind: r.get(4)?, variety_id: r.get(5)?, variety_name: r.get(6)?,
         provider_id: r.get(7)?, provider_name: r.get(8)?, rate_fen: r.get(9)?, weight_basis: r.get(10)?,
         enabled: r.get(11)?, remark: r.get(12)?, created_at: r.get(13)?, updated_at: r.get(14)?,
+        tier_code: r.get(15)?, tier_name: r.get(16)?,
     })
 }
 
@@ -455,14 +466,17 @@ pub fn rate_list(conn: &Connection, f: FeeRateFilters, actor: &AuthProfile) -> R
     if let Some(v) = f.variety_id { sql.push_str(" AND r.variety_id = ?"); vals.push(v.into()); }
     if let Some(v) = f.provider_id { sql.push_str(" AND r.provider_id = ?"); vals.push(v.into()); }
     if let Some(v) = f.doc_kind.as_deref().map(clean).filter(|s| !s.is_empty()) {
-        if v != "inbound" && v != "outbound" { return Err("单据方向只能为入库或出库".into()); }
+        if !["inbound", "outbound", "processing"].contains(&v.as_str()) { return Err("单据方向只能为入库、出库或加工".into()); }
         sql.push_str(" AND r.doc_kind = ?"); vals.push(v.into());
+    }
+    if let Some(tc) = f.tier_code.as_deref().map(clean).filter(|s| !s.is_empty()) {
+        sql.push_str(" AND r.tier_code = ?"); vals.push(tc.into());
     }
     if let Some(en) = f.enabled {
         if en != 0 && en != 1 { return Err("启用标记只允许 0 或 1".into()); }
         sql.push_str(" AND r.enabled = ?"); vals.push(en.into());
     }
-    sql.push_str(" ORDER BY i.sort_order, r.doc_kind, COALESCE(v.sort_order, 9999), CASE WHEN r.provider_id IS NULL THEN 0 ELSE 1 END, COALESCE(p.name,''), r.id");
+    sql.push_str(" ORDER BY i.sort_order, r.doc_kind, COALESCE(v.sort_order, 9999), CASE WHEN r.provider_id IS NULL THEN 0 ELSE 1 END, COALESCE(p.name,''), r.tier_code, r.id");
     let mut st = conn.prepare(&sql).map_err(db_err)?;
     let rows = st.query_map(rusqlite::params_from_iter(vals), map_rate)
         .map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err);
@@ -474,8 +488,8 @@ pub fn rate_save(conn: &Connection, actor: &AuthProfile, input: FeeRateSaveInput
     let sid = station_id(conn)?;
     let item = get_item(conn, sid, input.fee_item_id)?.ok_or_else(|| "所选费用项目不存在或不属于本站".to_string())?;
     let doc_kind = clean(&input.doc_kind);
-    if !["", "inbound", "outbound"].contains(&doc_kind.as_str()) {
-        return Err("单据方向只能留空或选择入库/出库".into());
+    if !["", "inbound", "outbound", "processing"].contains(&doc_kind.as_str()) {
+        return Err("单据方向只能留空或选择入库/出库/加工".into());
     }
     if !doc_kind.is_empty() && !scope_has(&item.doc_scope, &doc_kind) {
         return Err(format!("费用项目「{}」不适用于该单据方向", item.name));
@@ -485,6 +499,14 @@ pub fn rate_save(conn: &Connection, actor: &AuthProfile, input: FeeRateSaveInput
     let basis = input.weight_basis.as_deref().map(clean).filter(|s| !s.is_empty());
     if let Some(b) = basis.as_deref() {
         if !["net", "settlement"].contains(&b) { return Err("计重依据只能是净重或结算重".into()); }
+    }
+    let tier_code = input.tier_code.as_deref().map(clean).unwrap_or_default();
+    let tier_name = input.tier_name.as_deref().map(clean).unwrap_or_default();
+    if tier_code.contains(' ') || tier_code.len() > 64 {
+        return Err("价格档编码不能含空格且不超过 64 个字符".into());
+    }
+    if tier_name.chars().count() > 64 {
+        return Err("价格档名称不能超过 64 个字符".into());
     }
     let (variety_name, provider_name) = match (input.variety_id, input.provider_id) {
         (Some(vid), _) => {
@@ -502,7 +524,8 @@ pub fn rate_save(conn: &Connection, actor: &AuthProfile, input: FeeRateSaveInput
     let scope = {
         let v = if variety_name.is_empty() { "全部品种".to_string() } else { variety_name.clone() };
         let has_provider = input.provider_id.is_some();
-        format!("{} {}{}", item.name, v, if has_provider { format!(" 对象#{}", input.provider_id.unwrap()) } else { " 通用价".into() })
+        format!("{} {}{}{}", item.name, v, if has_provider { format!(" 对象#{}", input.provider_id.unwrap()) } else { " 通用价".into() },
+            if tier_name.is_empty() { String::new() } else { format!(" [{tier_name}]") })
     };
     let _ = provider_name;
     let now = now_iso();
@@ -516,16 +539,20 @@ pub fn rate_save(conn: &Connection, actor: &AuthProfile, input: FeeRateSaveInput
         }
         conn.execute(
             "UPDATE fee_rate SET fee_item_id=?1, doc_kind=?2, variety_id=?3, provider_id=?4, rate_fen=?5,
-                weight_basis=?6, enabled=?7, remark=?8, updated_at=?9 WHERE id=?10 AND station_id=?11",
-            params![input.fee_item_id, doc_kind, input.variety_id, input.provider_id, input.rate_fen, basis, input.enabled, remark, now, id, sid],
+                weight_basis=?6, enabled=?7, remark=?8, updated_at=?9, tier_code=?12, tier_name=?13
+             WHERE id=?10 AND station_id=?11",
+            params![input.fee_item_id, doc_kind, input.variety_id, input.provider_id, input.rate_fen, basis,
+                input.enabled, remark, now, id, sid, tier_code, tier_name],
         ).map_err(rate_save_err)?;
         audit(conn, actor, "fee.rate.update", "fee_rate", &scope, Some(&format!("启用 {}→{}，单价 {}分", old_enabled, input.enabled, input.rate_fen)), None);
         id
     } else {
         conn.execute(
             "INSERT INTO fee_rate (station_id, fee_item_id, doc_kind, variety_id, provider_id, rate_fen,
-                weight_basis, enabled, remark, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
-            params![sid, input.fee_item_id, doc_kind, input.variety_id, input.provider_id, input.rate_fen, basis, input.enabled, remark, now],
+                weight_basis, enabled, remark, created_at, updated_at, tier_code, tier_name)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12)",
+            params![sid, input.fee_item_id, doc_kind, input.variety_id, input.provider_id, input.rate_fen,
+                basis, input.enabled, remark, now, tier_code, tier_name],
         ).map_err(rate_save_err)?;
         let id = conn.last_insert_rowid();
         audit(conn, actor, "fee.rate.create", "fee_rate", &scope, Some(&format!("{}分", input.rate_fen)), None);
@@ -536,7 +563,7 @@ pub fn rate_save(conn: &Connection, actor: &AuthProfile, input: FeeRateSaveInput
 
 fn rate_save_err(e: rusqlite::Error) -> String {
     if e.to_string().contains("uk_fee_rate_rule") {
-        "本站已存在相同的启用费率规则（费用项目 + 方向 + 品种 + 适用对象）；请先停用旧规则再启用新规则".into()
+        "本站已存在相同的启用费率规则（费用项目 + 方向 + 品种 + 适用对象 + 价格档编码）；请换一个价格档编码或先停用旧规则".into()
     } else { db_err(e) }
 }
 
@@ -595,7 +622,8 @@ fn resolve_rate(
                AND (doc_kind = ?5 OR doc_kind = '')
              ORDER BY CASE WHEN provider_id IS NOT NULL THEN 0 ELSE 1 END,
                       CASE WHEN variety_id IS NOT NULL THEN 0 ELSE 1 END,
-                      CASE WHEN doc_kind = ?5 THEN 0 ELSE 1 END, id DESC LIMIT 1",
+                      CASE WHEN doc_kind = ?5 THEN 0 ELSE 1 END,
+                      CASE WHEN tier_code = '' THEN 0 ELSE 1 END, id ASC LIMIT 1",
             params![sid, item.id, provider_id, variety_id, doc_kind],
             |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional().map_err(db_err)?;
@@ -617,7 +645,8 @@ fn resolve_rate(
            AND (doc_kind = ?5 OR doc_kind = '')
          ORDER BY CASE WHEN provider_id IS NOT NULL THEN 0 ELSE 1 END,
                   CASE WHEN variety_id IS NOT NULL THEN 0 ELSE 1 END,
-                  CASE WHEN doc_kind = ?5 THEN 0 ELSE 1 END, id DESC LIMIT 1",
+                  CASE WHEN doc_kind = ?5 THEN 0 ELSE 1 END,
+                  CASE WHEN tier_code = '' THEN 0 ELSE 1 END, id ASC LIMIT 1",
         params![sid, item.id, provider_id, variety_id, doc_kind],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     ).optional().map_err(db_err)?;
@@ -680,6 +709,8 @@ pub struct FeeRecordDto {
     pub weight_basis: Option<String>,
     pub weight_01kg: Option<i64>,
     pub rate_id: Option<i64>,
+    /// 0072 价格档快照：入库/出库为 ''，加工按档分组时为唯一档键
+    pub rate_key: String,
     pub rate_source: Option<String>,
     pub rate_fen: Option<i64>,
     pub override_reason: Option<String>,
@@ -704,8 +735,9 @@ const RECORD_SELECT: &str = "SELECT r.id, r.station_id, r.doc_kind, r.doc_id, r.
                    WHERE d.fee_record_id = r.id AND p.status='normal'), 0) AS paid_fen,
         CASE r.doc_kind
              WHEN 'inbound' THEN (SELECT o.vehicle_no FROM weigh_order o WHERE o.id = r.doc_id)
-             ELSE (SELECT o.vehicle_no FROM outbound_order o WHERE o.id = r.doc_id) END AS vehicle_no,
-        r.calc_mode
+             WHEN 'outbound' THEN (SELECT o.vehicle_no FROM outbound_order o WHERE o.id = r.doc_id)
+             ELSE NULL END AS vehicle_no,
+        r.calc_mode, r.rate_key
 FROM fee_record r";
 
 fn payment_status_of(amount: i64, paid: i64) -> &'static str {
@@ -725,15 +757,29 @@ fn map_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeeRecordDto> {
         version: r.get(24)?, created_at: r.get(25)?, updated_at: r.get(26)?,
         remark: r.get(27)?, paid_fen: paid, unpaid_fen: (amount - paid).max(0),
         payment_status: payment_status_of(amount, paid).to_string(), vehicle_no: r.get(29)?,
-        calc_mode: r.get(30)?,
+        calc_mode: r.get(30)?, rate_key: r.get(31)?,
     })
 }
 
 fn get_record_for(conn: &Connection, doc_kind: &str, doc_id: i64, item_id: i64) -> Result<Option<FeeRecordDto>, String> {
     conn.query_row(
-        &format!("{RECORD_SELECT} WHERE r.doc_kind=?1 AND r.doc_id=?2 AND r.fee_item_id=?3"),
+        &format!("{RECORD_SELECT} WHERE r.doc_kind=?1 AND r.doc_id=?2 AND r.fee_item_id=?3 AND r.rate_key=''"),
         params![doc_kind, doc_id, item_id], map_record,
     ).optional().map_err(db_err)
+}
+
+fn get_records_for(conn: &Connection, doc_kind: &str, doc_id: i64, item_id: Option<i64>) -> Result<Vec<FeeRecordDto>, String> {
+    let mut sql = format!("{RECORD_SELECT} WHERE r.doc_kind=?1 AND r.doc_id=?2");
+    let mut vals: Vec<rusqlite::types::Value> = vec![doc_kind.to_string().into(), doc_id.into()];
+    if let Some(iid) = item_id {
+        sql.push_str(" AND r.fee_item_id=?");
+        vals.push(iid.into());
+    }
+    sql.push_str(" ORDER BY r.id");
+    let mut st = conn.prepare(&sql).map_err(db_err)?;
+    let rows = st.query_map(rusqlite::params_from_iter(vals), map_record)
+        .map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err);
+    rows
 }
 
 fn get_record_by_id(conn: &Connection, id: i64) -> Result<Option<FeeRecordDto>, String> {
@@ -790,7 +836,27 @@ fn load_doc(conn: &Connection, doc_kind: &str, doc_id: i64) -> Result<Option<Doc
                 })
             },
         ).optional().map_err(db_err),
-        _ => Err("单据类型只能为入库或出库".into()),
+        "processing" => {
+            // processing_order 不冗余 station_id（v1 单站），按当前启用站点归属；
+            // 计费重量＝投入合计（按投料行价格档拆分见 processing_fee_groups）。
+            let sid = station_id(conn)?;
+            conn.query_row(
+                "SELECT id, processing_no, business_date, status, total_input_01kg
+                   FROM processing_order WHERE id = ?1",
+                params![doc_id],
+                |r| {
+                    let status: String = r.get(3)?;
+                    Ok(DocFact {
+                        doc_kind: "processing".into(), doc_id: r.get(0)?, station_id: sid,
+                        doc_no: r.get(1)?, business_date: r.get(2)?, status: status.clone(),
+                        variety_id: None, variety_name: None, vehicle_no: None,
+                        net_weight_01kg: Some(r.get(4)?), settlement_weight_01kg: None,
+                        open: status == "draft", close_hint: "加工人工费",
+                    })
+                },
+            ).optional().map_err(db_err)
+        }
+        _ => Err("单据类型只能为入库、出库或加工".into()),
     }
 }
 
@@ -918,11 +984,181 @@ fn view_item_for(
     Ok(FeeItemView { item: item.clone(), record: record.clone(), rate, estimate })
 }
 
+/// 加工单按投料行价格档分组的计费重量与取价结果（0072）。
+///
+/// 一条投料行的价格档来源：显式选中 `fee_rate.id` 优先；未选则按费用项目默认规则/默认价取。
+/// 同一「费用项目 × 价格档」的投料重量合并，完工时各出一条 `fee_record`。
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessingFeeGroup {
+    pub fee_item_id: i64,
+    pub fee_item_name: String,
+    pub rate_id: Option<i64>,
+    pub rate_key: String,
+    pub rate_fen: Option<i64>,
+    pub weight_basis: Option<String>,
+    pub rate_source: Option<String>,
+    pub tier_name: Option<String>,
+    pub weight_01kg: i64,
+}
+
+fn processing_items(conn: &Connection, sid: i64) -> Result<Vec<FeeItem>, String> {
+    let mut st = conn.prepare(&format!("{ITEM_SELECT} WHERE station_id=?1 AND doc_scope='processing' AND enabled=1 ORDER BY sort_order, id")).map_err(db_err)?;
+    let rows = st.query_map([sid], map_item).map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err);
+    rows
+}
+
+struct InputRate {
+    fee_item_id: i64,
+    rate_fen: i64,
+    weight_basis: Option<String>,
+    doc_kind: String,
+    enabled: i64,
+    station_id: i64,
+    tier_name: String,
+    provider_id: Option<i64>,
+}
+
+pub fn processing_fee_groups(conn: &Connection, sid: i64, doc_id: i64) -> Result<Vec<ProcessingFeeGroup>, String> {
+    let items = processing_items(conn, sid)?;
+    let Some(default_item) = items.first() else { return Ok(Vec::new()); };
+    let item_map: std::collections::BTreeMap<i64, &FeeItem> = items.iter().map(|i| (i.id, i)).collect();
+    let mut st = conn.prepare(
+        "SELECT i.variety_id, i.weight_01kg, i.fee_rate_id,
+                fr.fee_item_id, fr.rate_fen, fr.weight_basis, fr.doc_kind, fr.enabled, fr.station_id,
+                fr.tier_name, fr.provider_id
+           FROM processing_input i
+           LEFT JOIN fee_rate fr ON fr.id = i.fee_rate_id
+          WHERE i.processing_id = ?1 ORDER BY i.sort_order, i.id",
+    ).map_err(db_err)?;
+    struct InputLine {
+        variety_id: i64,
+        weight_01kg: i64,
+        rate_id: Option<i64>,
+        rate: Option<InputRate>,
+    }
+    let lines: Vec<InputLine> = st
+        .query_map(params![doc_id], |r| {
+            let rate_id: Option<i64> = r.get(2)?;
+            let rate = if rate_id.is_some() {
+                Some(InputRate {
+                    fee_item_id: r.get(3)?, rate_fen: r.get(4)?, weight_basis: r.get(5)?,
+                    doc_kind: r.get(6)?, enabled: r.get(7)?, station_id: r.get(8)?,
+                    tier_name: r.get(9)?, provider_id: r.get(10)?,
+                })
+            } else { None };
+            Ok(InputLine { variety_id: r.get(0)?, weight_01kg: r.get(1)?, rate_id, rate })
+        })
+        .map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
+
+    let mut groups: Vec<ProcessingFeeGroup> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let (item, rid, rate_fen, basis, source, key, tier_name): (&FeeItem, Option<i64>, Option<i64>, Option<String>, Option<String>, String, String) = match &line.rate {
+            Some(fr) => {
+                if fr.station_id != sid || fr.enabled != 1 || !matches!(fr.doc_kind.as_str(), "" | "processing") {
+                    return Err(format!("投入第 {} 行选择的价格档不存在、已停用或不属于本站", idx + 1));
+                }
+                let Some(item) = item_map.get(&fr.fee_item_id) else {
+                    return Err(format!("投入第 {} 行选择的价格档不属于可用的加工费用项目", idx + 1));
+                };
+                let rid = line.rate_id;
+                let source = if fr.provider_id.is_some() { "provider_rate" } else { "general_rate" };
+                (item, rid, Some(fr.rate_fen), fr.weight_basis.clone().or_else(|| Some("net".into())),
+                    Some(source.into()), format!("r:{}", rid.unwrap_or(0)), fr.tier_name.clone())
+            }
+            None => {
+                let decision = resolve_rate(conn, sid, "processing", default_item, Some(line.variety_id), None, None)?;
+                let key = match decision.rate_id {
+                    Some(rid) => format!("r:{rid}"),
+                    None => format!("d:{}", decision.rate_fen.unwrap_or(0)),
+                };
+                let tier = match decision.rate_id {
+                    Some(rid) => conn.query_row("SELECT tier_name FROM fee_rate WHERE id=?1", params![rid], |r| r.get(0)).optional().map_err(db_err)?.unwrap_or_default(),
+                    None => String::new(),
+                };
+                (default_item, decision.rate_id, decision.rate_fen,
+                    decision.weight_basis.or_else(|| Some("net".into())), decision.rate_source, key, tier)
+            }
+        };
+        match groups.iter_mut().find(|g| g.fee_item_id == item.id && g.rate_key == key) {
+            Some(g) => g.weight_01kg += line.weight_01kg,
+            None => groups.push(ProcessingFeeGroup {
+                fee_item_id: item.id, fee_item_name: item.name.clone(), rate_id: rid, rate_key: key,
+                rate_fen, weight_basis: basis, rate_source: source,
+                tier_name: if tier_name.is_empty() { None } else { Some(tier_name) }, weight_01kg: line.weight_01kg,
+            }),
+        }
+    }
+    Ok(groups)
+}
+
+fn processing_doc_view(conn: &Connection, doc: &DocFact) -> Result<FeeDocView, String> {
+    let groups = processing_fee_groups(conn, doc.station_id, doc.doc_id)?;
+    let records = get_records_for(conn, "processing", doc.doc_id, None)?;
+    let items: std::collections::BTreeMap<i64, FeeItem> = conn
+        .prepare(&format!("{ITEM_SELECT} WHERE station_id=?1")).map_err(db_err)?
+        .query_map([doc.station_id], map_item).map_err(db_err)?
+        .collect::<Result<Vec<_>, _>>().map_err(db_err)?
+        .into_iter().map(|i| (i.id, i)).collect();
+    let mut views: Vec<FeeItemView> = Vec::new();
+    let mut matched = std::collections::BTreeSet::new();
+    for g in &groups {
+        let Some(item) = items.get(&g.fee_item_id) else { continue };
+        let rec = records.iter().find(|r| r.fee_item_id == g.fee_item_id && r.rate_key == g.rate_key && r.status != "voided");
+        if let Some(r) = rec { matched.insert(r.id); }
+        let exempt = rec.is_some_and(|r| r.status == "exempt");
+        let rate_fen = rec.and_then(|r| r.rate_fen).or(g.rate_fen);
+        let rate = RateDecision {
+            rate_fen, rate_id: rec.and_then(|r| r.rate_id).or(g.rate_id),
+            weight_basis: rec.and_then(|r| r.weight_basis.clone()).or_else(|| g.weight_basis.clone()),
+            rate_source: rec.and_then(|r| r.rate_source.clone()).or_else(|| g.rate_source.clone()),
+            override_reason: rec.and_then(|r| r.override_reason.clone()),
+            message: if rate_fen.is_none() { Some(format!("未设置「{}」单价，请联系站长", item.name)) } else { None },
+            calc_mode: rec.map(|r| r.calc_mode.clone()).unwrap_or_else(|| "weight".into()),
+        };
+        let amount = rec.map(|r| r.amount_fen).unwrap_or_else(|| rate_fen.map(|rf| amount_fen(g.weight_01kg, rf)).unwrap_or(0));
+        let deduction = rec.map(|r| r.deduction_fen).unwrap_or_else(|| {
+            if rec.and_then(|r| r.payer.as_deref()).or(Some(item.default_payer.as_str())) == Some("counterparty") { amount } else { 0 }
+        });
+        views.push(FeeItemView {
+            item: item.clone(), record: rec.cloned(), rate,
+            estimate: FeeEstimate {
+                weight_01kg: Some(g.weight_01kg),
+                weight_state: if exempt { "exempt".into() } else { "ready".into() },
+                amount_fen: amount, deduction_fen: deduction, message: None,
+            },
+        });
+    }
+    // 免收/改档前留下的非作废记录也要能看见，不能凭空消失
+    for r in records.iter().filter(|r| r.status != "voided" && !matched.contains(&r.id)) {
+        let Some(item) = items.get(&r.fee_item_id) else { continue };
+        let rate = RateDecision {
+            rate_fen: r.rate_fen, weight_basis: r.weight_basis.clone(), rate_source: r.rate_source.clone(),
+            rate_id: r.rate_id, override_reason: r.override_reason.clone(), message: None,
+            calc_mode: r.calc_mode.clone(),
+        };
+        views.push(FeeItemView {
+            item: item.clone(), record: Some(r.clone()), rate,
+            estimate: FeeEstimate {
+                weight_01kg: r.weight_01kg,
+                weight_state: if r.status == "exempt" { "exempt".into() } else { "ready".into() },
+                amount_fen: r.amount_fen, deduction_fen: r.deduction_fen, message: None,
+            },
+        });
+    }
+    Ok(FeeDocView {
+        doc_kind: doc.doc_kind.clone(), doc_id: doc.doc_id, doc_no: doc.doc_no.clone(),
+        business_date: doc.business_date.clone(), status: doc.status.clone(), open: doc.open, items: views,
+    })
+}
+
 pub fn get_doc_view(conn: &Connection, actor: &AuthProfile, doc_kind: &str, doc_id: i64) -> Result<Option<FeeDocView>, String> {
     require_read(conn, actor)?;
     let Some(doc) = load_doc(conn, doc_kind, doc_id)? else { return Ok(None); };
     if doc.station_id != station_id(conn)? {
         return Ok(None);
+    }
+    if doc_kind == "processing" {
+        return Ok(Some(processing_doc_view(conn, &doc)?));
     }
     let mut st = conn.prepare(&format!("{ITEM_SELECT} WHERE station_id=?1 ORDER BY sort_order, id")).map_err(db_err)?;
     let all_items = st.query_map([doc.station_id], map_item).map_err(db_err)?.collect::<Result<Vec<_>, _>>().map_err(db_err)?;
@@ -946,6 +1182,10 @@ pub fn preview(conn: &Connection, actor: &AuthProfile, input: FeePreviewInput) -
         return Err("单据不存在".into());
     };
     let mut view = get_doc_view(conn, actor, &input.doc_kind, input.doc_id)?.ok_or_else(|| "单据不存在".to_string())?;
+    if input.doc_kind == "processing" {
+        // 加工按投料行价格档分组算钱，各档重量取自 processing_input，不用单据总重覆盖
+        return Ok(view);
+    }
     let weights = (
         input.weight_01kg.or(doc.net_weight_01kg),
         input.settlement_weight_01kg.or(doc.settlement_weight_01kg),
@@ -1167,6 +1407,174 @@ pub fn on_outbound_created(
     on_doc_created(conn, actor, "outbound", order_id, order_no, business_date, variety_id, assignments, create_missing)
 }
 
+/// 同步加工单某一费用项目的记录（0072）：按「价格档」各出一条 `recorded`（金额待完工落定），
+/// 免收只落一条 `rate_key=''` 的 `exempt`；未选收款对象则把该项目旧记录作废。
+fn sync_processing_item(
+    conn: &Connection,
+    actor: &AuthProfile,
+    sid: i64,
+    doc_id: i64,
+    doc_no: &str,
+    business_date: &str,
+    item: &FeeItem,
+    pick: Option<&FeeCreateAssignment>,
+) -> Result<(), String> {
+    let existing = get_records_for(conn, "processing", doc_id, Some(item.id))?;
+    if existing.iter().any(|r| r.status == "recorded" && r.amount_fen > 0) {
+        return Err("本单人工费已随完工落定，不能修改；请先红冲加工单".into());
+    }
+    let paid: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id
+           JOIN fee_record r ON r.id=d.fee_record_id
+          WHERE r.doc_kind='processing' AND r.doc_id=?1 AND r.fee_item_id=?2 AND p.status='normal'",
+        params![doc_id, item.id], |r| r.get(0),
+    ).map_err(db_err)?;
+    if paid > 0 { return Err("该加工单的人工费已有付款记录，请先撤销付款再修改".into()); }
+
+    let now = now_iso();
+    let void_row = |conn: &Connection, id: i64| -> Result<(), String> {
+        conn.execute(
+            "UPDATE fee_record SET status='voided', version=version+1, updated_at=?1 WHERE id=?2",
+            params![now, id],
+        ).map_err(db_err)?;
+        Ok(())
+    };
+    let is_exempt = pick.is_some_and(|a| a.exempt);
+    if is_exempt && item.allow_exempt != 1 {
+        return Err(format!("费用项目「{}」不允许免收", item.name));
+    }
+    let provider = if is_exempt { None } else { pick.and_then(|a| a.provider_id) };
+    let (provider_name, payer) = match provider {
+        Some(pid) => {
+            let (name, _) = validate_provider(conn, sid, pid)?;
+            (Some(name), Some(item.default_payer.clone()))
+        }
+        None => (None, None),
+    };
+    let groups = processing_fee_groups(conn, sid, doc_id)?
+        .into_iter().filter(|g| g.fee_item_id == item.id).collect::<Vec<_>>();
+
+    if is_exempt {
+        for r in &existing {
+            if r.status != "voided" && r.status != "exempt" { void_row(conn, r.id)?; }
+        }
+        if !existing.iter().any(|r| r.status == "exempt" && r.rate_key.is_empty()) {
+            conn.execute(
+                "INSERT INTO fee_record (station_id, doc_kind, doc_id, doc_no, business_date, status,
+                    fee_item_id, fee_item_name, is_exempt, operator_id, version, created_at, updated_at)
+                 VALUES (?1,'processing',?2,?3,?4,'exempt',?5,?6,1,?7,1,?8,?8)",
+                params![sid, doc_id, doc_no, business_date, item.id, item.name, actor.id, now],
+            ).map_err(db_err)?;
+        }
+        return Ok(());
+    }
+    let Some(pid) = provider else {
+        // 未指定收款对象：该项目不留待登记占位（加工人工费默认非强制）
+        for r in &existing {
+            if r.status != "voided" { void_row(conn, r.id)?; }
+        }
+        return Ok(());
+    };
+    let keep: std::collections::BTreeSet<&str> = groups.iter().map(|g| g.rate_key.as_str()).collect();
+    for r in &existing {
+        if r.status != "voided" && (r.status == "exempt" || !keep.contains(r.rate_key.as_str())) {
+            void_row(conn, r.id)?;
+        }
+    }
+    for g in &groups {
+        let rate_fen = g.rate_fen;
+        let decision = RateDecision {
+            rate_fen, weight_basis: g.weight_basis.clone(), rate_source: g.rate_source.clone(),
+            rate_id: g.rate_id, override_reason: None, message: None, calc_mode: "weight".into(),
+        };
+        let cur = existing.iter().find(|r| r.status != "voided" && r.rate_key == g.rate_key);
+        if let Some(r) = cur {
+            conn.execute(
+                "UPDATE fee_record SET status='recorded', is_exempt=0, provider_id=?1, provider_name=?2,
+                    payer=?3, calc_mode='weight', weight_basis=?4, rate_id=?5, rate_source=?6, rate_fen=?7,
+                    override_reason=NULL, variety_name=NULL, version=version+1, updated_at=?8 WHERE id=?9 AND version=?10",
+                params![pid, provider_name, payer, decision.weight_basis, decision.rate_id,
+                    decision.rate_source, decision.rate_fen, now, r.id, r.version],
+            ).map_err(db_err)?;
+        } else {
+            conn.execute(
+                "INSERT INTO fee_record (station_id, doc_kind, doc_id, doc_no, business_date, status,
+                    fee_item_id, fee_item_name, is_exempt, provider_id, provider_name, payer, calc_mode,
+                    weight_basis, rate_id, rate_key, rate_source, rate_fen, operator_id, version,
+                    created_at, updated_at)
+                 VALUES (?1,'processing',?2,?3,?4,'recorded',?5,?6,0,?7,?8,?9,'weight',?10,?11,?12,?13,?14,?15,1,?16,?16)",
+                params![sid, doc_id, doc_no, business_date, item.id, item.name, pid, provider_name, payer,
+                    decision.weight_basis, decision.rate_id, g.rate_key, decision.rate_source,
+                    decision.rate_fen, actor.id, now],
+            ).map_err(db_err)?;
+        }
+    }
+    Ok(())
+}
+
+/// 仅校验加工单投料行选中的价格档是否合法（不改费用记录）。
+pub fn validate_processing_rates(conn: &Connection, order_id: i64) -> Result<(), String> {
+    let sid = station_id(conn)?;
+    processing_fee_groups(conn, sid, order_id)?;
+    Ok(())
+}
+
+/// 加工单建单 / 改草稿入口（processing::save 调用）：按投料行价格档同步费用记录。
+pub fn on_processing_created(
+    conn: &Connection,
+    actor: &AuthProfile,
+    order_id: i64,
+    order_no: &str,
+    business_date: &str,
+    assignments: Option<&[FeeCreateAssignment]>,
+) -> Result<(), String> {
+    let sid = station_id(conn)?;
+    for item in processing_items(conn, sid)? {
+        let pick = assignments.and_then(|list| list.iter().find(|a| a.fee_item_id == item.id));
+        sync_processing_item(conn, actor, sid, order_id, order_no, business_date, &item, pick)?;
+    }
+    Ok(())
+}
+
+/// 加工完工过账时按投料行价格档汇总重量、落定每条费用记录的金额（返回对方承担额合计）。
+/// 幂等：已落定金额（amount_fen > 0）的记录只累计代扣，不重算。
+pub fn finalize_processing_fees(conn: &Connection, _actor: &AuthProfile, order_id: i64) -> Result<i64, String> {
+    let sid = station_id(conn)?;
+    let groups = processing_fee_groups(conn, sid, order_id)?;
+    let records = get_records_for(conn, "processing", order_id, None)?;
+    let now = now_iso();
+    let mut total_deduction = 0i64;
+    for r in records.iter().filter(|r| r.status == "recorded") {
+        if r.amount_fen > 0 {
+            if r.payer.as_deref() == Some("counterparty") { total_deduction += r.deduction_fen; }
+            continue;
+        }
+        let Some(g) = groups.iter().find(|g| g.fee_item_id == r.fee_item_id && g.rate_key == r.rate_key) else { continue; };
+        if r.provider_id.is_none() {
+            let item = get_item(conn, sid, r.fee_item_id)?;
+            if item.as_ref().is_some_and(|i| i.required_on_confirm == 1) {
+                return Err(format!("请先登记费用「{}」的收款对象（或免收）再完工过账", r.fee_item_name));
+            }
+            continue;
+        }
+        let rate_fen = r.rate_fen.or(g.rate_fen)
+            .ok_or_else(|| format!("费用「{}」未设置单价，请联系站长", r.fee_item_name))?;
+        let amount = amount_fen(g.weight_01kg, rate_fen);
+        let ded = if r.payer.as_deref() == Some("counterparty") { amount } else { 0 };
+        let rows = conn.execute(
+            "UPDATE fee_record SET weight_01kg=?1, weight_basis=?2, rate_id=?3, rate_source=?4,
+                rate_fen=?5, amount_fen=?6, deduction_fen=?7, version=version+1, updated_at=?8
+              WHERE id=?9 AND version=?10",
+            params![g.weight_01kg, g.weight_basis.clone().or_else(|| Some("net".into())),
+                r.rate_id.or(g.rate_id), r.rate_source.clone().or_else(|| g.rate_source.clone()),
+                rate_fen, amount, ded, now, r.id, r.version],
+        ).map_err(db_err)?;
+        if rows != 1 { return Err("费用记录并发修改，请刷新后重试".into()); }
+        total_deduction += ded;
+    }
+    Ok(total_deduction)
+}
+
 impl Default for RateDecision {
     fn default() -> Self {
         Self { rate_fen: None, weight_basis: None, rate_source: None, rate_id: None, override_reason: None, message: None, calc_mode: "weight".into() }
@@ -1176,8 +1584,8 @@ impl Default for RateDecision {
 pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> Result<FeeDocView, String> {
     require_permission(conn, actor, "fee.assign", "登记或调整费用信息")?;
     let sid = station_id(conn)?;
-    if input.doc_kind != "inbound" && input.doc_kind != "outbound" {
-        return Err("单据类型只能为入库或出库".into());
+    if !["inbound", "outbound", "processing"].contains(&input.doc_kind.as_str()) {
+        return Err("单据类型只能为入库、出库或加工".into());
     }
     let Some(doc) = load_doc(conn, &input.doc_kind, input.doc_id)? else { return Err("单据不存在".into()); };
     if doc.station_id != sid { return Err("单据不属于当前站点，不能跨站登记费用".into()); }
@@ -1186,6 +1594,15 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
     if item.enabled != 1 { return Err(format!("费用项目「{}」已停用，不能登记", item.name)); }
     if !scope_has(&item.doc_scope, &input.doc_kind) {
         return Err(format!("费用项目「{}」不适用于该单据类型", item.name));
+    }
+    // 加工单按投料行价格档分组计钱，登记只改收款对象/免收，改价走价格档规则
+    if input.doc_kind == "processing" {
+        if input.override_rate_fen.is_some() || input.fixed_amount_fen.is_some() {
+            return Err("加工人工费按投料行选择的价格档计价，不能逐单改价；请调整费率规则或投料行价格档".into());
+        }
+        let pick = FeeCreateAssignment { fee_item_id: item.id, exempt: input.exempt, provider_id: input.provider_id };
+        sync_processing_item(conn, actor, sid, doc.doc_id, &doc.doc_no, &doc.business_date, &item, Some(&pick))?;
+        return get_doc_view(conn, actor, &doc.doc_kind, doc.doc_id)?.ok_or_else(|| "登记后读取费用信息失败".to_string());
     }
     let existing = get_record_for(conn, &input.doc_kind, input.doc_id, item.id)?;
     if let Some(r) = &existing {
@@ -1468,7 +1885,9 @@ fn record_where(f: &FeeRecordFilters, sid: i64) -> (String, Vec<rusqlite::types:
     if let Some(v) = f.provider_id { sql.push_str(" AND r.provider_id = ?"); vals.push(v.into()); }
     if let Some(v) = f.variety_id { sql.push_str(" AND r.variety_id = ?"); vals.push(v.into()); }
     if let Some(v) = f.doc_kind.as_deref().map(clean).filter(|s| !s.is_empty()) {
-        if v == "inbound" || v == "outbound" { sql.push_str(" AND r.doc_kind = ?"); vals.push(v.into()); }
+        if ["inbound", "outbound", "processing"].contains(&v.as_str()) {
+            sql.push_str(" AND r.doc_kind = ?"); vals.push(v.into());
+        }
     }
     if let Some(v) = f.status.as_deref().map(clean).filter(|s| !s.is_empty()) {
         if ["recorded", "exempt", "voided"].contains(&v.as_str()) { sql.push_str(" AND r.status = ?"); vals.push(v.into()); }
@@ -1659,7 +2078,8 @@ fn payment_detail_rows(conn: &Connection, payment_id: i64) -> Result<Vec<FeePaym
     let mut st = conn.prepare(
         "SELECT d.id, d.payment_id, d.fee_record_id, r.doc_no, r.business_date,
                 CASE r.doc_kind WHEN 'inbound' THEN (SELECT vehicle_no FROM weigh_order WHERE id=r.doc_id)
-                                ELSE (SELECT vehicle_no FROM outbound_order WHERE id=r.doc_id) END,
+                                WHEN 'outbound' THEN (SELECT vehicle_no FROM outbound_order WHERE id=r.doc_id)
+                                ELSE NULL END,
                 r.fee_item_name, r.weight_01kg, r.rate_fen, r.amount_fen, d.amount_fen, d.balance_after_fen
          FROM fee_payment_detail d JOIN fee_record r ON r.id = d.fee_record_id
          WHERE d.payment_id = ?1 ORDER BY r.business_date, r.id",
@@ -1693,7 +2113,8 @@ fn build_allocation(conn: &Connection, sid: i64, provider_id: i64, record_ids: &
     let sql = format!(
         "SELECT r.id, r.doc_no, r.business_date,
                 CASE r.doc_kind WHEN 'inbound' THEN (SELECT vehicle_no FROM weigh_order WHERE id=r.doc_id)
-                                ELSE (SELECT vehicle_no FROM outbound_order WHERE id=r.doc_id) END,
+                                WHEN 'outbound' THEN (SELECT vehicle_no FROM outbound_order WHERE id=r.doc_id)
+                                ELSE NULL END,
                 r.fee_item_name, r.weight_01kg, r.rate_fen, r.amount_fen, r.provider_id, r.status, r.station_id,
                 COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id
                            WHERE d.fee_record_id=r.id AND p.status='normal'),0) AS paid_fen
@@ -1947,12 +2368,21 @@ pub(crate) fn doc_lines(conn: &Connection, doc_kind: &str, doc_id: i64) -> Resul
                 params![doc_id], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?)),
             )
             .optional().map_err(db_err)?.unwrap_or((false, None, None)),
-        _ => return Err("单据类型只能为入库或出库".into()),
+        "processing" => conn
+            .query_row(
+                "SELECT status = 'draft', total_input_01kg, NULL FROM processing_order WHERE id=?1",
+                params![doc_id], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?)),
+            )
+            .optional().map_err(db_err)?.unwrap_or((false, None, None)),
+        _ => return Err("单据类型只能为入库、出库或加工".into()),
     };
+    let groups = if doc_kind == "processing" {
+        processing_fee_groups(conn, station_id(conn)?, doc_id)?
+    } else { Vec::new() };
     let mut st = conn
         .prepare(
             "SELECT fee_item_id, fee_item_name, status, is_exempt, provider_id, provider_name, payer, amount_fen,
-                    weight_basis, rate_fen
+                    weight_basis, rate_fen, rate_key
                FROM fee_record
               WHERE doc_kind = ?1 AND doc_id = ?2 AND status <> 'voided'
               ORDER BY id",
@@ -1963,11 +2393,17 @@ pub(crate) fn doc_lines(conn: &Connection, doc_kind: &str, doc_id: i64) -> Resul
             let amount: i64 = r.get(7)?;
             let basis: Option<String> = r.get(8)?;
             let rate: Option<i64> = r.get(9)?;
-            // 计重依据为空的按次计费：预估金额＝单价本身（与 calc_estimate 的 trip 口径一致）
-            let w = match basis.as_deref() {
-                None => Some(10_000),
-                Some("settlement") => if doc_kind == "outbound" { net } else { settle },
-                _ => net,
+            let item_id: i64 = r.get(0)?;
+            let rate_key: String = r.get(10)?;
+            // 加工按价格档各算各的；入库/出库沿用单据现重（按次计费预估＝单价本身）
+            let w = if doc_kind == "processing" {
+                groups.iter().find(|g| g.fee_item_id == item_id && g.rate_key == rate_key).map(|g| g.weight_01kg)
+            } else {
+                match basis.as_deref() {
+                    None => Some(10_000),
+                    Some("settlement") => if doc_kind == "outbound" { net } else { settle },
+                    _ => net,
+                }
             };
             let est = match (rate, w.filter(|x| *x > 0)) {
                 (Some(rate), Some(w)) => (w * rate + 5000) / 10000,

@@ -66,6 +66,8 @@ pub struct ProcessingRow {
     pub total_input_01kg: i64,
     pub total_output_01kg: i64,
     pub loss_01kg: i64,
+    /// 本单人工费用合计（分，0072）：已完工落定的费用记录金额之和
+    pub fee_total_fen: i64,
     pub stock_warning: Option<String>,
     pub remark: Option<String>,
     pub operator_id: i64,
@@ -91,6 +93,10 @@ pub struct ProcessingInputRow {
     pub variety_name: String,
     pub grade: Option<String>,
     pub weight_01kg: i64,
+    /// 0072 本行人工费价格档（选中的 fee_rate.id，空＝按默认价）
+    pub fee_rate_id: Option<i64>,
+    pub fee_rate_name: Option<String>,
+    pub fee_rate_fen: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,10 +121,14 @@ pub struct ProcessingDetail {
     pub outputs: Vec<ProcessingOutputRow>,
     /// 本单在库存账上的全部流水（完工的 out/in 行，红冲后再挂反向行）。
     pub movements: Vec<MovementRow>,
+    /// 本单人工费用明细（0072，按价格档各一条）；草稿期给出预估金额。
+    pub fee_lines: Vec<crate::fees::FeeLine>,
 }
 
 const ORDER_SELECT: &str = "SELECT p.id, p.processing_no, p.business_date, p.batch_no, p.workshop, p.status,
         p.total_input_01kg, p.total_output_01kg, p.loss_01kg,
+        COALESCE((SELECT SUM(r.amount_fen) FROM fee_record r
+                   WHERE r.doc_kind='processing' AND r.doc_id=p.id AND r.status='recorded'), 0),
         p.stock_warning, p.remark,
         p.operator_id, COALESCE(u.display_name, '—'), p.created_at, p.updated_at,
         cb.display_name, p.confirmed_at,
@@ -141,27 +151,31 @@ fn map_order_row(r: &rusqlite::Row) -> rusqlite::Result<ProcessingRow> {
         total_input_01kg: r.get(6)?,
         total_output_01kg: r.get(7)?,
         loss_01kg: r.get(8)?,
-        stock_warning: r.get(9)?,
-        remark: r.get(10)?,
-        operator_id: r.get(11)?,
-        operator_name: r.get(12)?,
-        created_at: r.get(13)?,
-        updated_at: r.get(14)?,
-        confirmed_by_name: r.get(15)?,
-        confirmed_at: r.get(16)?,
-        void_reason: r.get(17)?,
-        voided_by_name: r.get(18)?,
-        voided_at: r.get(19)?,
-        reverse_reason: r.get(20)?,
-        reversed_by_name: r.get(21)?,
-        reversed_at: r.get(22)?,
+        fee_total_fen: r.get(9)?,
+        stock_warning: r.get(10)?,
+        remark: r.get(11)?,
+        operator_id: r.get(12)?,
+        operator_name: r.get(13)?,
+        created_at: r.get(14)?,
+        updated_at: r.get(15)?,
+        confirmed_by_name: r.get(16)?,
+        confirmed_at: r.get(17)?,
+        void_reason: r.get(18)?,
+        voided_by_name: r.get(19)?,
+        voided_at: r.get(20)?,
+        reverse_reason: r.get(21)?,
+        reversed_by_name: r.get(22)?,
+        reversed_at: r.get(23)?,
     })
 }
 
-const INPUT_SELECT: &str = "SELECT i.id, i.warehouse_id, w.name, i.variety_id, v.name, i.grade, i.weight_01kg
+const INPUT_SELECT: &str = "SELECT i.id, i.warehouse_id, w.name, i.variety_id, v.name, i.grade, i.weight_01kg,
+        i.fee_rate_id, CASE WHEN fr.tier_name <> '' THEN fr.tier_name ELSE CAST(fr.rate_fen / 100 AS TEXT) || '元/吨' END,
+        fr.rate_fen
    FROM processing_input i
    JOIN warehouse w ON w.id = i.warehouse_id
-   JOIN grain_variety v ON v.id = i.variety_id";
+   JOIN grain_variety v ON v.id = i.variety_id
+   LEFT JOIN fee_rate fr ON fr.id = i.fee_rate_id";
 
 const OUTPUT_SELECT: &str = "SELECT o.id, o.warehouse_id, w.name, o.variety_id, v.name, o.grade,
         o.output_role, o.weight_01kg, o.yield_001pct
@@ -188,6 +202,9 @@ fn load_inputs(conn: &Connection, id: i64) -> Result<Vec<ProcessingInputRow>, St
             variety_name: r.get(4)?,
             grade: r.get(5)?,
             weight_01kg: r.get(6)?,
+            fee_rate_id: r.get(7)?,
+            fee_rate_name: r.get(8)?,
+            fee_rate_fen: r.get(9)?,
         })
     })
     .and_then(|m| m.collect::<Result<Vec<_>, _>>())
@@ -225,7 +242,8 @@ pub fn load_detail(conn: &Connection, id: i64) -> Result<Option<ProcessingDetail
         .query_map(params![id], map_move_row)
         .and_then(|m| m.collect::<Result<Vec<_>, _>>())
         .map_err(|e| format!("读取加工流水失败：{e}"))?;
-    Ok(Some(ProcessingDetail { order, inputs, outputs, movements }))
+    let fee_lines = crate::fees::doc_lines(conn, "processing", id)?;
+    Ok(Some(ProcessingDetail { order, inputs, outputs, movements, fee_lines }))
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -254,6 +272,8 @@ pub struct ProcessingPage {
     pub total_input_01kg: i64,
     pub total_output_01kg: i64,
     pub total_loss_01kg: i64,
+    /// 筛选范围内已完工单据的人工费用合计（分）
+    pub total_fee_fen: i64,
 }
 
 fn processing_where(f: &ProcessingFilters) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
@@ -296,14 +316,17 @@ pub fn list(conn: &Connection, f: &ProcessingFilters) -> Result<ProcessingPage, 
 
     // 统计合计与列表同一条 WHERE，只再加 status='done' 一闸（口径见 ProcessingPage 注释）
     let summary_where = format!("{where_sql} AND p.status = 'done'");
-    let (total_input_01kg, total_output_01kg, total_loss_01kg): (i64, i64, i64) = conn
+    let (total_input_01kg, total_output_01kg, total_loss_01kg, total_fee_fen): (i64, i64, i64, i64) = conn
         .query_row(
             &format!(
-                "SELECT COALESCE(SUM(p.total_input_01kg), 0), COALESCE(SUM(p.total_output_01kg), 0), COALESCE(SUM(p.loss_01kg), 0)
+                "SELECT COALESCE(SUM(p.total_input_01kg), 0), COALESCE(SUM(p.total_output_01kg), 0),
+                        COALESCE(SUM(p.loss_01kg), 0),
+                        COALESCE(SUM((SELECT COALESCE(SUM(r.amount_fen), 0) FROM fee_record r
+                                       WHERE r.doc_kind='processing' AND r.doc_id=p.id AND r.status='recorded')), 0)
                    FROM processing_order p{summary_where}"
             ),
             rusqlite::params_from_iter(args.iter()),
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .map_err(|e| format!("汇总加工量失败：{e}"))?;
 
@@ -320,7 +343,7 @@ pub fn list(conn: &Connection, f: &ProcessingFilters) -> Result<ProcessingPage, 
         .query_map(rusqlite::params_from_iter(args.iter()), map_order_row)
         .and_then(|m| m.collect::<Result<Vec<_>, _>>())
         .map_err(|e| format!("读取加工单失败：{e}"))?;
-    Ok(ProcessingPage { rows, total, total_input_01kg, total_output_01kg, total_loss_01kg })
+    Ok(ProcessingPage { rows, total, total_input_01kg, total_output_01kg, total_loss_01kg, total_fee_fen })
 }
 
 // ======================================================================= 写：校验
@@ -385,6 +408,9 @@ pub struct ProcessingInputLine {
     #[serde(default)]
     pub grade: Option<String>,
     pub weight_01kg: i64,
+    /// 0072 本行人工费价格档（fee_rate.id）；空＝按默认价/品种规则自动匹配
+    #[serde(default)]
+    pub fee_rate_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -411,6 +437,9 @@ pub struct ProcessingSaveInput {
     pub remark: Option<String>,
     pub inputs: Vec<ProcessingInputLine>,
     pub outputs: Vec<ProcessingOutputLine>,
+    /// 0072 人工费用选择（费用项目 + 收款对象或免收）；None＝不改动已有费用选择
+    #[serde(default)]
+    pub fee_assignments: Option<Vec<crate::fees::FeeCreateAssignment>>,
 }
 
 /// 出成率（万分比）：投入合计为 0 时返回 0——保存草稿允许明细还没填完。
@@ -468,9 +497,9 @@ fn replace_children(conn: &Connection, id: i64, input: &ProcessingSaveInput, tot
         .map_err(|e| format!("清理旧产出明细失败：{e}"))?;
     for (i, line) in input.inputs.iter().enumerate() {
         conn.execute(
-            "INSERT INTO processing_input (processing_id, warehouse_id, variety_id, grade, weight_01kg, sort_order)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, line.warehouse_id, line.variety_id, clean(&line.grade), line.weight_01kg, i as i64],
+            "INSERT INTO processing_input (processing_id, warehouse_id, variety_id, grade, weight_01kg, sort_order, fee_rate_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, line.warehouse_id, line.variety_id, clean(&line.grade), line.weight_01kg, i as i64, line.fee_rate_id],
         )
         .map_err(|e| format!("写入投入明细失败：{e}"))?;
     }
@@ -486,6 +515,20 @@ fn replace_children(conn: &Connection, id: i64, input: &ProcessingSaveInput, tot
         .map_err(|e| format!("写入产出明细失败：{e}"))?;
     }
     Ok(())
+}
+
+fn sync_fees(
+    conn: &Connection,
+    actor: &AuthProfile,
+    id: i64,
+    doc_no: &str,
+    business_date: &str,
+    input: &ProcessingSaveInput,
+) -> Result<(), String> {
+    match input.fee_assignments.as_deref() {
+        Some(assignments) => crate::fees::on_processing_created(conn, actor, id, doc_no, business_date, Some(assignments)),
+        None => crate::fees::validate_processing_rates(conn, id),
+    }
 }
 
 /// 新建或修改一张**草稿**加工单。只有草稿能改；完工后要更正只能红冲再开（§4.1-3）。
@@ -510,6 +553,7 @@ pub fn save(conn: &Connection, actor: &AuthProfile, input: &ProcessingSaveInput)
             .map_err(|e| format!("建加工单失败：{e}"))?;
             let id = conn.last_insert_rowid();
             replace_children(conn, id, input, total_input)?;
+            sync_fees(conn, actor, id, &processing_no, &business_date, input)?;
             audit_strict(conn, actor, "processing.save", "processing_order", &processing_no, Some("新建加工草稿"), None)?;
             load_detail(conn, id)?.ok_or_else(|| "建单后读回加工单失败".to_string())
         }
@@ -533,6 +577,7 @@ pub fn save(conn: &Connection, actor: &AuthProfile, input: &ProcessingSaveInput)
             )
             .map_err(|e| format!("修改加工单失败：{e}"))?;
             replace_children(conn, id, input, total_input)?;
+            sync_fees(conn, actor, id, &cur.processing_no, &business_date, input)?;
             audit_strict(
                 conn,
                 actor,
@@ -659,6 +704,14 @@ pub fn confirm(conn: &Connection, actor: &AuthProfile, input: &ProcessingConfirm
     )
     .map_err(|e| format!("完工过账失败：{e}"))?;
 
+    // 人工费用按投料行价格档落定金额（0072），与过账同事务
+    crate::fees::finalize_processing_fees(conn, actor, cur.id)?;
+    let fee_total_fen: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(amount_fen),0) FROM fee_record
+          WHERE doc_kind='processing' AND doc_id=?1 AND status='recorded'",
+        params![cur.id], |r| r.get(0),
+    ).map_err(|e| format!("读取人工费用合计失败：{e}"))?;
+
     // 投入：每条一笔 out（从领料仓扣）。加工语义由 processing_id 反查，不扩 kind 值域。
     for line in &inputs {
         conn.execute(
@@ -695,11 +748,12 @@ pub fn confirm(conn: &Connection, actor: &AuthProfile, input: &ProcessingConfirm
         "processing_order",
         &cur.processing_no,
         Some(&format!(
-            "加工完工过账：投入 {} 吨、产出 {} 吨、损耗 {} 吨（{}）{}",
+            "加工完工过账：投入 {} 吨、产出 {} 吨、损耗 {} 吨（{}）、人工费用 {:.2} 元{}",
             ton_text(total_input),
             ton_text(total_output),
             ton_text((total_input - total_output).max(0)),
             cur.business_date,
+            fee_total_fen as f64 / 100.0,
             warning.as_deref().map(|w| format!("；超库存警示：{w}")).unwrap_or_default(),
         )),
         None,
@@ -736,6 +790,7 @@ pub fn void(conn: &Connection, actor: &AuthProfile, input: &ProcessingVoidInput)
         params![cur.id, reason, actor.id, now],
     )
     .map_err(|e| format!("作废失败：{e}"))?;
+    crate::fees::on_doc_void(conn, actor, "processing", cur.id, &cur.processing_no)?;
     audit_strict(conn, actor, "processing.void", "processing_order", &cur.processing_no, Some(&reason), None)?;
     load_detail(conn, cur.id)?.ok_or_else(|| "作废后读回加工单失败".to_string())
 }

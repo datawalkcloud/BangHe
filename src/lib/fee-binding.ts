@@ -70,17 +70,21 @@ export interface FeeBindingContext {
   outbound?: { fee_lines?: FeeDocLine[] } | null;
 }
 
-/** 单个费用项目在本单上的取值：金额按记录状态给出人话，收款对象只给名字裸值 */
-function lineText(line: FeeDocLine | undefined, part: FeeBindingPart): string {
-  if (!line) return "—";
+/** 单个费用项目在本单上的取值：金额按记录状态给出人话，收款对象只给名字裸值。
+ * 0072 加工按价格档可能产生同一项目的多条记录：金额汇总，收款对象去重拼接。 */
+function lineText(lines: FeeDocLine[], part: FeeBindingPart): string {
+  const active = lines.filter((l) => l.status !== "voided");
+  if (active.length === 0) return "—";
   if (part === "amount") {
-    if (line.status === "exempt") return "免收";
-    if (line.status === "voided") return "—";
+    if (active.every((l) => l.status === "exempt")) return "免收";
+    const recorded = active.filter((l) => l.status === "recorded");
+    if (recorded.length === 0) return "—";
+    const sum = recorded.reduce((s, l) => s + l.amount_fen, 0);
     // 登记即生效：金额已随结算落定印数字，未结算（单还开着）印「待结算」
-    return line.amount_fen > 0 ? money(line.amount_fen, false) : "待结算";
+    return sum > 0 ? money(sum, false) : "待结算";
   }
-  if (line.status === "exempt" || line.status === "voided") return "—";
-  return (line.provider_name ?? "").trim() || "—";
+  const names = [...new Set(active.filter((l) => l.status === "recorded").map((l) => (l.provider_name ?? "").trim()).filter(Boolean))];
+  return names.length ? names.join("、") : "—";
 }
 
 /**
@@ -95,10 +99,10 @@ export function readFeeBinding(key: string, ctx: FeeBindingContext): FeeBindingR
   const b = parseFeeBinding(key);
   if (!b) return { state: "off" };
   const lines = ctx.order?.fee_lines ?? ctx.outbound?.fee_lines;
-  const line = lines?.find((l) => l.fee_item_id === b.itemId);
+  const matched = (lines ?? []).filter((l) => l.fee_item_id === b.itemId);
   const item = ctx.feeItems?.find((i) => i.id === b.itemId);
-  if (!item && !line) return { state: "deleted" };
-  const name = item?.name ?? line?.fee_item_name ?? String(b.itemId);
+  if (!item && matched.length === 0) return { state: "deleted" };
+  const name = item?.name ?? matched[0]?.fee_item_name ?? String(b.itemId);
   return {
     state: "ok",
     itemId: b.itemId,
@@ -106,6 +110,6 @@ export function readFeeBinding(key: string, ctx: FeeBindingContext): FeeBindingR
     label: feeFieldLabel(name, b.part),
     group: FEE_FIELD_GROUP,
     kind: b.part === "amount" ? "money" : "text",
-    text: lineText(line, b.part),
+    text: lineText(matched, b.part),
   };
 }

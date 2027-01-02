@@ -470,6 +470,7 @@ crate::db_enum! {
         Inbound => "inbound",
         Outbound => "outbound",
         Both => "both",
+        Processing => "processing",
     }
 }
 crate::db_enum! {
@@ -501,6 +502,7 @@ crate::db_enum! {
     FeeDocKind {
         Inbound => "inbound",
         Outbound => "outbound",
+        Processing => "processing",
     }
 }
 crate::db_enum! {

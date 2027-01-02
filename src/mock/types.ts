@@ -6,7 +6,7 @@
  *
  * 数值一律为定点整数（03 §3.1）：`_01kg` / `_fen` / `_fen_per_ton` / `_001pct`。
  */
-import type { FeeDocLine } from "@/lib/fee-types";
+import type { FeeCreateAssignment, FeeDocLine } from "@/lib/fee-types";
 import type {
   CardStatus,
   DeviceKind,
@@ -1687,6 +1687,8 @@ export interface ProcessingOrderRow {
   reverse_reason: string | null;
   reversed_by_name: string | null;
   reversed_at: string | null;
+  /** 0072 完工落定的人工费用合计（分）；草稿为 0 */
+  fee_total_fen: number;
 }
 
 export interface ProcessingInputRow {
@@ -1697,6 +1699,10 @@ export interface ProcessingInputRow {
   variety_name: string;
   grade: string | null;
   weight_01kg: number;
+  /** 0072 本行投料所选人工费用价格档 */
+  fee_rate_id: number | null;
+  fee_rate_name: string | null;
+  fee_rate_fen: number | null;
 }
 
 export interface ProcessingOutputRow {
@@ -1717,6 +1723,8 @@ export interface ProcessingDetail extends ProcessingOrderRow {
   inputs: ProcessingInputRow[];
   outputs: ProcessingOutputRow[];
   movements: StockMovementRow[];
+  /** 0072 人工费用明细行（与 fees.rs::FeeLine 同源） */
+  fee_lines: FeeDocLine[];
 }
 
 export interface ProcessingFilters {
@@ -1736,6 +1744,8 @@ export interface ProcessingPage {
   total_input_01kg: number;
   total_output_01kg: number;
   total_loss_01kg: number;
+  /** 0072 已完工单据的人工费用合计（分） */
+  total_fee_fen: number;
 }
 
 export interface ProcessingInputLine {
@@ -1743,6 +1753,8 @@ export interface ProcessingInputLine {
   variety_id: number;
   grade?: string | null;
   weight_01kg: number;
+  /** 0072 本行指定价格档；留空走默认规则解析 */
+  fee_rate_id?: number | null;
 }
 
 export interface ProcessingOutputLine {
@@ -1762,6 +1774,8 @@ export interface ProcessingSaveInput {
   remark?: string | null;
   inputs: ProcessingInputLine[];
   outputs: ProcessingOutputLine[];
+  /** 0072 人工费用分配；不传则仅校验投料行价格档与默认规则 */
+  fee_assignments?: FeeCreateAssignment[] | null;
 }
 
 export interface ProcessingConfirmInput {
