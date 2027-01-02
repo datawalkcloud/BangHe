@@ -390,7 +390,7 @@ function toRow(o: WeighOrder): OrderRow {
   const { records: _r, photos: _p, prints: _pr, timeline: _t, ...rest } = o;
   // 人工费用派生摘要与 Rust 侧 ORDER_SELECT 的按单聚合同口径；每次取行时现算，费用登记/确认后列表立即反映。
   const fee = docFeeSummary("inbound", o.id);
-  return { ...rest, fee_total_fen: fee.total_fen, fee_pending_count: fee.pending_count, fee_detail: fee.detail };
+  return { ...rest, fee_total_fen: fee.total_fen, fee_detail: fee.detail };
 }
 
 export interface PartyDetail extends Party {
@@ -848,7 +848,6 @@ export const api = {
     return {
       ...o,
       fee_total_fen: fee.total_fen,
-      fee_pending_count: fee.pending_count,
       fee_detail: fee.detail,
       fee_lines: fee.lines,
       records: o.records ?? [],

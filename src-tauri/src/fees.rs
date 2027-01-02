@@ -673,8 +673,6 @@ pub struct FeeRecordDto {
     pub amount_fen: i64,
     pub deduction_fen: i64,
     pub operator_id: i64,
-    pub confirmed_by: Option<i64>,
-    pub confirmed_at: Option<String>,
     pub version: i64,
     pub created_at: String,
     pub updated_at: String,
@@ -687,7 +685,7 @@ pub struct FeeRecordDto {
 const RECORD_SELECT: &str = "SELECT r.id, r.station_id, r.doc_kind, r.doc_id, r.doc_no, r.business_date, r.status,
        r.fee_item_id, r.fee_item_name, r.is_exempt, r.provider_id, r.provider_name, r.variety_id, r.variety_name,
        r.payer, r.weight_basis, r.weight_01kg, r.rate_id, r.rate_source, r.rate_fen, r.override_reason,
-       r.amount_fen, r.deduction_fen, r.operator_id, r.confirmed_by, r.confirmed_at, r.version,
+       r.amount_fen, r.deduction_fen, r.operator_id, r.version,
        r.created_at, r.updated_at, r.remark,
        COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id
                   WHERE d.fee_record_id = r.id AND p.status='normal'), 0) AS paid_fen,
@@ -702,17 +700,17 @@ fn payment_status_of(amount: i64, paid: i64) -> &'static str {
 
 fn map_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeeRecordDto> {
     let amount: i64 = r.get(21)?;
-    let paid: i64 = r.get(30)?;
+    let paid: i64 = r.get(28)?;
     Ok(FeeRecordDto {
         id: r.get(0)?, station_id: r.get(1)?, doc_kind: r.get(2)?, doc_id: r.get(3)?, doc_no: r.get(4)?,
         business_date: r.get(5)?, status: r.get(6)?, fee_item_id: r.get(7)?, fee_item_name: r.get(8)?,
         is_exempt: r.get(9)?, provider_id: r.get(10)?, provider_name: r.get(11)?, variety_id: r.get(12)?,
         variety_name: r.get(13)?, payer: r.get(14)?, weight_basis: r.get(15)?, weight_01kg: r.get(16)?,
         rate_id: r.get(17)?, rate_source: r.get(18)?, rate_fen: r.get(19)?, override_reason: r.get(20)?,
-        amount_fen: amount, deduction_fen: r.get(22)?, operator_id: r.get(23)?, confirmed_by: r.get(24)?,
-        confirmed_at: r.get(25)?, version: r.get(26)?, created_at: r.get(27)?, updated_at: r.get(28)?,
-        remark: r.get(29)?, paid_fen: paid, unpaid_fen: (amount - paid).max(0),
-        payment_status: payment_status_of(amount, paid).to_string(), vehicle_no: r.get(31)?,
+        amount_fen: amount, deduction_fen: r.get(22)?, operator_id: r.get(23)?,
+        version: r.get(24)?, created_at: r.get(25)?, updated_at: r.get(26)?,
+        remark: r.get(27)?, paid_fen: paid, unpaid_fen: (amount - paid).max(0),
+        payment_status: payment_status_of(amount, paid).to_string(), vehicle_no: r.get(29)?,
     })
 }
 
@@ -865,7 +863,8 @@ fn view_item_for(
 ) -> Result<FeeItemView, String> {
     let sid = doc.station_id;
     let (rate, estimate) = match &record {
-        Some(r) if r.status == "confirmed" => {
+        // 已随结算落定的行：直接展示落库金额，不再试算
+        Some(r) if r.status == "recorded" && !doc.open => {
             let rd = RateDecision {
                 rate_fen: r.rate_fen, weight_basis: r.weight_basis.clone(), rate_source: r.rate_source.clone(),
                 rate_id: r.rate_id, override_reason: r.override_reason.clone(), message: None,
@@ -877,7 +876,7 @@ fn view_item_for(
             };
             (rd, est)
         }
-        Some(r) if r.is_exempt == 1 && r.status == "pending" => {
+        Some(r) if r.status == "exempt" => {
             let rd = RateDecision { rate_fen: None, weight_basis: item_basis(item, None), rate_source: None, rate_id: None, override_reason: None, message: None };
             let est = FeeEstimate { weight_01kg: None, weight_state: "exempt".into(), amount_fen: 0, deduction_fen: 0, message: None };
             (rd, est)
@@ -935,10 +934,13 @@ pub fn preview(conn: &Connection, actor: &AuthProfile, input: FeePreviewInput) -
         input.weight_01kg.or(doc.net_weight_01kg),
         input.settlement_weight_01kg.or(doc.settlement_weight_01kg),
     );
-    for iv in view.items.iter_mut() {
-        if iv.record.as_ref().is_some_and(|r| r.status != "pending") { continue; }
-        if iv.record.as_ref().is_some_and(|r| r.is_exempt == 1) { continue; }
-        iv.estimate = calc_estimate(&iv.item, &iv.rate, &doc, Some(weights), iv.record.as_ref().and_then(|r| r.payer.as_deref()).or(Some(iv.item.default_payer.as_str())));
+    // 单据开放中才按最新重量试算；已结算/已作废的单展示落库值，不再随入参变动
+    if view.open {
+        for iv in view.items.iter_mut() {
+            if iv.record.as_ref().is_some_and(|r| r.status != "recorded") { continue; }
+            if iv.record.as_ref().is_some_and(|r| r.is_exempt == 1) { continue; }
+            iv.estimate = calc_estimate(&iv.item, &iv.rate, &doc, Some(weights), iv.record.as_ref().and_then(|r| r.payer.as_deref()).or(Some(iv.item.default_payer.as_str())));
+        }
     }
     Ok(view)
 }
@@ -1032,11 +1034,11 @@ pub fn check_create_assignments(conn: &Connection, doc_kind: &str, assignments: 
     Ok(())
 }
 
-/// 建单 / 改草稿时落费用记录：
-/// - 每个启用且适用该单据方向的费用项目各一条 pending；
+/// 建单 / 改草稿时落费用记录（0070 起登记即生效，没有「待确认」中间态）：
+/// - 每个启用且适用该单据方向的费用项目各一条 recorded；
 /// - `create_missing=true`（新建单）时，未选的费用项目也建 unset 占位；
 /// - 有选择（收款对象或免收）的项直接落到记录并锁定当时取到的单价；
-/// - 已确认/已免收的记录不动（改草稿只允许调整 pending 项）。
+/// - 免收选择落 exempt；已随单据作废的记录不动。
 pub fn on_doc_created(
     conn: &Connection,
     actor: &AuthProfile,
@@ -1061,7 +1063,7 @@ pub fn on_doc_created(
         let pick = assignments.and_then(|list| list.iter().find(|a| a.fee_item_id == item.id));
         let existing = get_record_for(conn, doc_kind, doc_id, item.id)?;
         if let Some(r) = existing {
-            if r.status != "pending" { continue; }
+            if r.status == "voided" { continue; }
             let Some(a) = pick else { continue; };
             if a.exempt {
                 if item.allow_exempt != 1 { return Err(format!("费用项目「{}」不允许免收", item.name)); }
@@ -1103,20 +1105,21 @@ pub fn on_doc_created(
             "INSERT INTO fee_record (station_id, doc_kind, doc_id, doc_no, business_date, status,
                 fee_item_id, fee_item_name, is_exempt, provider_id, provider_name, variety_id, variety_name,
                 payer, weight_basis, rate_id, rate_source, rate_fen, operator_id, version, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,1,?19,?19)",
+             VALUES (?1,?2,?3,?4,?5,?20,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,1,?19,?19)",
             params![sid, doc_kind, doc_id, doc_no, business_date, item.id, item.name,
                 if is_exempt { 1 } else { 0 }, provider_id, provider_name, variety_id, variety_name, payer,
                 if locked { decision.weight_basis.clone() } else { None },
                 if locked { decision.rate_id } else { None },
                 if locked { decision.rate_source.clone() } else { None },
                 if locked { decision.rate_fen } else { None },
-                actor.id, now],
+                actor.id, now,
+                if is_exempt { "exempt" } else { "recorded" }],
         ).map_err(db_err)?;
     }
     Ok(())
 }
 
-/// 入库建单入口（orders::create_order 调用）：同事务建 pending 费用记录。
+/// 入库建单入口（orders::create_order 调用）：同事务建费用记录（登记即生效）。
 pub fn on_inbound_created(
     conn: &Connection,
     actor: &AuthProfile,
@@ -1165,8 +1168,9 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
     }
     let existing = get_record_for(conn, &input.doc_kind, input.doc_id, item.id)?;
     if let Some(r) = &existing {
-        if r.status != "pending" { return Err(format!("费用记录当前为「{}」，不能修改", r.status)); }
-        if r.version != input.expected_version { return Err("本单费用信息已被他人修改，请刷新后重新确认".into()); }
+        if r.status == "voided" { return Err("该费用记录已随单据作废，不能修改".into()); }
+        if r.status == "recorded" && r.amount_fen > 0 { return Err("本单已结算，费用金额已随结算锁定，不能修改".into()); }
+        if r.version != input.expected_version { return Err("本单费用信息已被他人修改，请刷新后重试".into()); }
     } else if input.expected_version != 0 {
         return Err("该单据尚无此费用记录，首次登记请传版本 0".into());
     }
@@ -1209,16 +1213,18 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
         };
         (Some(pid), Some(pname), Some(payer), rate, source, rid, reason, basis, 0i64)
     };
+    // 免收行直接落 exempt，其余登记即 recorded 生效；金额仍由结算按最终重量重算，不再有待确认中间态
+    let new_status = if exempt_flag == 1 { "exempt" } else { "recorded" };
     if let Some(r) = &existing {
         let next_version = r.version + 1;
         conn.execute(
-            "UPDATE fee_record SET status='pending', is_exempt=?1, provider_id=?2, provider_name=?3,
+            "UPDATE fee_record SET status=?18, is_exempt=?1, provider_id=?2, provider_name=?3,
                 variety_id=?4, variety_name=?5, payer=?6, weight_basis=?7, rate_id=?8, rate_source=?9,
                 rate_fen=?10, override_reason=?11, operator_id=?12, remark=?13, version=?14, updated_at=?15
              WHERE id=?16 AND version=?17",
             params![exempt_flag, provider_id, provider_name, doc.variety_id, doc.variety_name, payer,
                 final_basis, final_rid, final_source, final_rate, final_reason, actor.id, remark,
-                next_version, now, r.id, r.version],
+                next_version, now, r.id, r.version, new_status],
         ).map_err(db_err)?;
     } else {
         conn.execute(
@@ -1226,10 +1232,10 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
                 fee_item_id, fee_item_name, is_exempt, provider_id, provider_name, variety_id, variety_name,
                 payer, weight_basis, rate_id, rate_source, rate_fen, override_reason, amount_fen, deduction_fen,
                 operator_id, version, created_at, updated_at, remark)
-             VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,0,0,?19,1,?20,?20,?21)",
+             VALUES (?1,?2,?3,?4,?5,?22,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,0,0,?19,1,?20,?20,?21)",
             params![sid, input.doc_kind, doc.doc_id, doc.doc_no, doc.business_date, item.id, item.name,
                 exempt_flag, provider_id, provider_name, doc.variety_id, doc.variety_name, payer,
-                final_basis, final_rid, final_source, final_rate, final_reason, actor.id, now, remark],
+                final_basis, final_rid, final_source, final_rate, final_reason, actor.id, now, remark, new_status],
         ).map_err(db_err)?;
     }
     let detail = format!(
@@ -1243,9 +1249,10 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
     get_doc_view(conn, actor, &doc.doc_kind, doc.doc_id)?.ok_or_else(|| "登记后读取费用信息失败".to_string())
 }
 
-/// 结算（入库）/完成出库（出库）时确认该单全部 pending 费用记录，返回由对方承担、
-/// 应从单据款项中代扣的合计（分）。必填费用项目未指派/未确认会整笔拒绝。
-pub fn confirm_doc_fees(
+/// 结算（入库）/完成出库（出库）时按最终净重/结算重重算该单全部已登记费用记录的金额，
+/// 返回由对方承担、应从单据款项中代扣的合计（分）。必填费用项目未指派收款对象会整笔拒绝。
+/// 0070 起费用登记即生效，这里只落金额，不再翻转任何「确认」状态。
+pub fn finalize_doc_fees(
     conn: &Connection,
     actor: &AuthProfile,
     doc_kind: &str,
@@ -1264,28 +1271,18 @@ pub fn confirm_doc_fees(
         let rec = get_record_for(conn, doc_kind, doc_id, item.id)?;
         let Some(r) = rec else {
             if item.enabled == 1 && item.required_on_confirm == 1 {
-                return Err(format!("请先登记费用「{}」的收款对象（或免收）后再确认", item.name));
+                return Err(format!("请先登记费用「{}」的收款对象（或免收）再结算", item.name));
             }
             continue;
         };
-        if r.status == "voided" { continue; }
-        if r.status == "exempt" { continue; }
-        if r.status == "confirmed" {
+        if r.status == "voided" || r.status == "exempt" { continue; }
+        // recorded：金额已落定（重复结算/红冲后再结）只累计代扣，不再重算
+        if r.amount_fen > 0 {
             if r.payer.as_deref() == Some("counterparty") { total_deduction += r.deduction_fen; }
             continue;
         }
-        // pending
-        if r.is_exempt == 1 {
-            conn.execute(
-                "UPDATE fee_record SET status='exempt', weight_01kg=NULL, weight_basis=NULL, rate_id=NULL,
-                    rate_source=NULL, rate_fen=NULL, amount_fen=0, deduction_fen=0, confirmed_by=?1,
-                    confirmed_at=?2, version=version+1, updated_at=?2 WHERE id=?3 AND version=?4",
-                params![actor.id, now, r.id, r.version],
-            ).map_err(db_err)?;
-            continue;
-        }
         if r.provider_id.is_none() {
-            return Err(format!("请先选择费用「{}」的收款对象（或免收）后再确认", item.name));
+            return Err(format!("请先选择费用「{}」的收款对象（或免收）再结算", item.name));
         }
         let decision = if r.rate_source.is_some() && r.rate_fen.is_some() {
             RateDecision { rate_fen: r.rate_fen, weight_basis: r.weight_basis.clone().or_else(|| item_basis(&item, None)), rate_source: r.rate_source.clone(), rate_id: r.rate_id, override_reason: r.override_reason.clone(), message: None }
@@ -1294,20 +1291,19 @@ pub fn confirm_doc_fees(
         };
         let est = calc_estimate(&item, &decision, &doc, Some(weights), r.payer.as_deref());
         if est.weight_state != "ready" {
-            return Err(est.message.clone().unwrap_or_else(|| format!("费用「{}」计费信息未齐备，不能确认", item.name)));
+            return Err(est.message.clone().unwrap_or_else(|| format!("费用「{}」计费信息未齐备，无法结算", item.name)));
         }
         let basis = decision.weight_basis.clone();
         let rows = conn.execute(
-            "UPDATE fee_record SET status='confirmed', weight_01kg=?1, weight_basis=?2, rate_id=?3,
-                rate_source=?4, rate_fen=?5, amount_fen=?6, deduction_fen=?7, confirmed_by=?8,
-                confirmed_at=?9, version=version+1, updated_at=?9,
+            "UPDATE fee_record SET weight_01kg=?1, weight_basis=?2, rate_id=?3,
+                rate_source=?4, rate_fen=?5, amount_fen=?6, deduction_fen=?7, version=version+1, updated_at=?8,
                 provider_name=COALESCE((SELECT name FROM fee_provider WHERE id=provider_id), provider_name)
-             WHERE id=?10 AND version=?11",
+             WHERE id=?9 AND version=?10",
             params![est.weight_01kg, basis, decision.rate_id, decision.rate_source, decision.rate_fen,
-                est.amount_fen, est.deduction_fen, actor.id, now, r.id, r.version],
+                est.amount_fen, est.deduction_fen, now, r.id, r.version],
         ).map_err(db_err)?;
-        if rows != 1 { return Err("费用记录并发修改，请刷新后重新确认".into()); }
-        let _ = &doc.close_hint;
+        if rows != 1 { return Err("费用记录并发修改，请刷新后重试".into()); }
+        let _ = (&doc.close_hint, actor);
         total_deduction += est.deduction_fen;
     }
     Ok(total_deduction)
@@ -1323,7 +1319,7 @@ pub fn on_doc_void(conn: &Connection, actor: &AuthProfile, doc_kind: &str, doc_i
     if paid > 0 { return Err("该单据的费用已有付款记录，请先撤销付款再作废".into()); }
     conn.execute(
         "UPDATE fee_record SET status='voided', version=version+1, updated_at=?1
-         WHERE doc_kind=?2 AND doc_id=?3 AND status IN ('pending','confirmed')",
+         WHERE doc_kind=?2 AND doc_id=?3 AND status IN ('recorded','exempt')",
         params![now_iso(), doc_kind, doc_id],
     ).map_err(db_err)?;
     audit(conn, actor, "fee.void", "fee_record", doc_no, Some("随单据作废费用记录"), None);
@@ -1332,16 +1328,16 @@ pub fn on_doc_void(conn: &Connection, actor: &AuthProfile, doc_kind: &str, doc_i
 
 pub fn on_doc_variety_changed(conn: &Connection, actor: &AuthProfile, doc_kind: &str, doc_id: i64, doc_no: &str) -> Result<(), String> {
     let conf: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM fee_record WHERE doc_kind=?1 AND doc_id=?2 AND status='confirmed'",
+        "SELECT COUNT(*) FROM fee_record WHERE doc_kind=?1 AND doc_id=?2 AND status='recorded' AND amount_fen > 0",
         params![doc_kind, doc_id], |r| r.get(0),
     ).map_err(db_err)?;
-    if conf > 0 { return Err("该单据的费用已确认，不能改品种；请先红冲或撤销结算".into()); }
+    if conf > 0 { return Err("该单据的费用金额已随结算落定，不能改品种；请先红冲或撤销结算".into()); }
     if doc_kind == "inbound" {
         conn.execute(
             "UPDATE fee_record SET variety_id=(SELECT variety_id FROM weigh_order WHERE id=?1),
                 variety_name=(SELECT v.name FROM weigh_order o LEFT JOIN grain_variety v ON v.id=o.variety_id WHERE o.id=?1),
                 version=version+1, updated_at=?2
-             WHERE doc_kind='inbound' AND doc_id=?1 AND status='pending'",
+             WHERE doc_kind='inbound' AND doc_id=?1 AND status='recorded' AND amount_fen = 0",
             params![doc_id, now_iso()],
         ).map_err(db_err)?;
     } else if doc_kind == "outbound" {
@@ -1349,7 +1345,7 @@ pub fn on_doc_variety_changed(conn: &Connection, actor: &AuthProfile, doc_kind: 
             "UPDATE fee_record SET variety_id=(SELECT variety_id FROM outbound_order WHERE id=?1),
                 variety_name=(SELECT v.name FROM outbound_order o LEFT JOIN grain_variety v ON v.id=o.variety_id WHERE o.id=?1),
                 version=version+1, updated_at=?2
-             WHERE doc_kind='outbound' AND doc_id=?1 AND status='pending'",
+             WHERE doc_kind='outbound' AND doc_id=?1 AND status='recorded' AND amount_fen = 0",
             params![doc_id, now_iso()],
         ).map_err(db_err)?;
     }
@@ -1380,7 +1376,7 @@ pub struct FeeRecordFilters {
     #[serde(default)]
     pub unpaid_only: Option<bool>,
     /// 按核销后的付款状态筛选：unpaid（分文未付）/ partial（部分付款）/ paid（已付清）。
-    /// 只作用于「已确认」且金额大于 0 的记录；免收、待确认、作废不参与付款口径。
+    /// 只作用于金额已随结算落定（amount > 0）的记录；免收、未结算、作废不参与付款口径。
     #[serde(default)]
     pub payment_status: Option<String>,
     #[serde(default)]
@@ -1400,8 +1396,6 @@ pub struct FeeRecordSummary {
     pub station_cost_fen: i64,
     pub paid_fen: i64,
     pub unpaid_fen: i64,
-    pub pending_count: i64,
-    pub pending_weight_01kg: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1425,20 +1419,20 @@ fn record_where(f: &FeeRecordFilters, sid: i64) -> (String, Vec<rusqlite::types:
         if v == "inbound" || v == "outbound" { sql.push_str(" AND r.doc_kind = ?"); vals.push(v.into()); }
     }
     if let Some(v) = f.status.as_deref().map(clean).filter(|s| !s.is_empty()) {
-        if ["pending", "confirmed", "exempt", "voided"].contains(&v.as_str()) { sql.push_str(" AND r.status = ?"); vals.push(v.into()); }
+        if ["recorded", "exempt", "voided"].contains(&v.as_str()) { sql.push_str(" AND r.status = ?"); vals.push(v.into()); }
     }
     if let Some(v) = f.payer.as_deref().map(clean).filter(|s| !s.is_empty()) {
         if v == "station" || v == "counterparty" { sql.push_str(" AND r.payer = ?"); vals.push(v.into()); }
     }
     if f.unpaid_only == Some(true) {
-        sql.push_str(" AND r.status='confirmed' AND r.amount_fen > COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id WHERE d.fee_record_id=r.id AND p.status='normal'),0)");
+        sql.push_str(" AND r.status='recorded' AND r.amount_fen > COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id WHERE d.fee_record_id=r.id AND p.status='normal'),0)");
     }
     if let Some(v) = f.payment_status.as_deref().map(clean).filter(|s| !s.is_empty()) {
         const PAID_SQL: &str = "COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id WHERE d.fee_record_id=r.id AND p.status='normal'),0)";
         let clause = match v.as_str() {
-            "unpaid" => Some(format!(" AND r.status='confirmed' AND r.amount_fen > 0 AND {PAID_SQL} <= 0")),
-            "partial" => Some(format!(" AND r.status='confirmed' AND {PAID_SQL} > 0 AND {PAID_SQL} < r.amount_fen")),
-            "paid" => Some(format!(" AND r.status='confirmed' AND r.amount_fen > 0 AND {PAID_SQL} >= r.amount_fen")),
+            "unpaid" => Some(format!(" AND r.status='recorded' AND r.amount_fen > 0 AND {PAID_SQL} <= 0")),
+            "partial" => Some(format!(" AND r.status='recorded' AND {PAID_SQL} > 0 AND {PAID_SQL} < r.amount_fen")),
+            "paid" => Some(format!(" AND r.status='recorded' AND r.amount_fen > 0 AND {PAID_SQL} >= r.amount_fen")),
             _ => None,
         };
         if let Some(c) = clause { sql.push_str(&c); }
@@ -1468,12 +1462,7 @@ pub fn record_list(conn: &Connection, actor: &AuthProfile, f: FeeRecordFilters) 
     let mut summary = FeeRecordSummary::default();
     for r in &all_rows {
         if r.status == "voided" { continue; }
-        if r.status == "pending" {
-            summary.pending_count += 1;
-            summary.pending_weight_01kg += r.weight_01kg.unwrap_or(0);
-            continue;
-        }
-        if r.status == "confirmed" || r.status == "exempt" {
+        if r.status == "recorded" || r.status == "exempt" {
             summary.car_count += 1;
             summary.weight_01kg += r.weight_01kg.unwrap_or(0);
             summary.amount_fen += r.amount_fen;
@@ -1504,13 +1493,13 @@ pub fn provider_summary(conn: &Connection, actor: &AuthProfile, f: FeeRecordFilt
     let (where_sql, vals) = record_where(&f, sid);
     let sql = format!(
         "SELECT r.provider_id, COALESCE(p.name, MAX(r.provider_name)), COALESCE(p.enabled, 1),
-                COUNT(*), COALESCE(SUM(CASE WHEN r.status='confirmed' THEN COALESCE(r.weight_01kg,0) ELSE 0 END),0),
+                COUNT(*), COALESCE(SUM(CASE WHEN r.status='recorded' THEN COALESCE(r.weight_01kg,0) ELSE 0 END),0),
                 COALESCE(SUM(r.amount_fen),0),
                 COALESCE(SUM(r.paid_fen),0),
                 COALESCE(SUM(r.unpaid_fen),0)
          FROM (SELECT r.*, COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id WHERE d.fee_record_id=r.id AND p.status='normal'),0) AS paid_fen,
                       r.amount_fen - COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id WHERE d.fee_record_id=r.id AND p.status='normal'),0) AS unpaid_fen
-               FROM fee_record r{where_sql} AND r.status='confirmed' AND r.provider_id IS NOT NULL)
+               FROM fee_record r{where_sql} AND r.status='recorded' AND r.provider_id IS NOT NULL)
          r LEFT JOIN fee_provider p ON p.id = r.provider_id
          GROUP BY r.provider_id ORDER BY unpaid_fen DESC, r.provider_id"
     );
@@ -1668,7 +1657,7 @@ fn build_allocation(conn: &Connection, sid: i64, provider_id: i64, record_ids: &
     for row in &rows {
         if row.10 != sid { return Err("所选记录包含跨站数据，不能合并付款".into()); }
         if row.8 != Some(provider_id) { return Err("所选记录不属于同一收款对象，不能合并付款".into()); }
-        if row.9 != "confirmed" { return Err(format!("单据 {} 的费用尚未确认或已作废，不能付款", row.1)); }
+        if row.9 != "recorded" { return Err(format!("单据 {} 的费用为免收或已作废，不能付款", row.1)); }
     }
     let provider_name: String = conn.query_row("SELECT name FROM fee_provider WHERE id=?1 AND station_id=?2", params![provider_id, sid], |r| r.get(0))
         .optional().map_err(db_err)?.ok_or_else(|| "收款对象不存在或不属于本站".to_string())?;
@@ -1835,7 +1824,7 @@ pub fn payment_list(conn: &Connection, actor: &AuthProfile, f: FeePaymentFilters
         paid_fen: conn.query_row(&format!("SELECT COALESCE(SUM(p.amount_fen),0) FROM fee_payment p{where_sql} AND p.status='normal'"), rusqlite::params_from_iter(vals.iter().cloned()), |r| r.get(0)).map_err(db_err)?,
         today_paid_fen: conn.query_row("SELECT COALESCE(SUM(amount_fen),0) FROM fee_payment WHERE station_id=?1 AND status='normal' AND substr(paid_at,1,10)=?2", params![sid, today_s], |r| r.get(0)).map_err(db_err)?,
         month_paid_fen: conn.query_row("SELECT COALESCE(SUM(amount_fen),0) FROM fee_payment WHERE station_id=?1 AND status='normal' AND substr(paid_at,1,7)=?2", params![sid, month], |r| r.get(0)).map_err(db_err)?,
-        unpaid_all_fen: conn.query_row("SELECT COALESCE(SUM(r.amount_fen - COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id WHERE d.fee_record_id=r.id AND p.status='normal'),0)),0) FROM fee_record r WHERE r.station_id=?1 AND r.status='confirmed'", [sid], |r| r.get(0)).map_err(db_err)?,
+        unpaid_all_fen: conn.query_row("SELECT COALESCE(SUM(r.amount_fen - COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id WHERE d.fee_record_id=r.id AND p.status='normal'),0)),0) FROM fee_record r WHERE r.station_id=?1 AND r.status='recorded'", [sid], |r| r.get(0)).map_err(db_err)?,
     };
     Ok(FeePaymentPage { rows, total, page, page_size, summary })
 }

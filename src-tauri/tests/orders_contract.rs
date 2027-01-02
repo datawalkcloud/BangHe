@@ -3332,8 +3332,8 @@ fn weigh_order_field_values_round_trip_through_create_and_update() {
     assert_eq!(after_off.custom_fields.iter().find(|x| x.field_id == team.id).unwrap().value_text, "白班");
 }
 
-/// 进货台账行与详情带出人工费用派生摘要（0064 费用引擎，按 inbound+单据 id 汇总）：
-/// 合计只算 confirmed，待确认只算 pending 且非免收，明细带对象/承担方，exempt 不出现。
+/// 进货台账行与详情带出人工费用派生摘要（0064 费用引擎 + 0070 登记即生效）：
+/// 合计只算 recorded，未结算行（amount=0）在明细标「待结算」，明细带对象/承担方，exempt 不出现。
 #[test]
 fn list_orders_and_detail_expose_fee_summary() {
     let conn = db();
@@ -3374,58 +3374,119 @@ fn list_orders_and_detail_expose_fee_summary() {
     let provider = conn.last_insert_rowid();
 
     let insert_rec = |item_id: i64, item_name: &str, status: &str, is_exempt: i64, provider: Option<i64>, payer: Option<&str>, amount: i64| {
-        conn.execute(
+        // 金额落定（recorded 且 amount>0）的行必须齐备对象/计重/单价，与 0070 表级 CHECK 同口径
+        let mut insert = conn.prepare(
             "INSERT INTO fee_record (station_id, doc_kind, doc_id, doc_no, business_date, status, fee_item_id, fee_item_name,
                  is_exempt, provider_id, provider_name, payer, weight_basis, weight_01kg, rate_fen, rate_source,
-                 amount_fen, deduction_fen, operator_id, confirmed_by, confirmed_at, version, created_at, updated_at)
+                 amount_fen, deduction_fen, operator_id, version, created_at, updated_at)
              VALUES (1, 'inbound', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                 CASE WHEN ?4 = 'confirmed' THEN 'net' ELSE NULL END,
-                 CASE WHEN ?4 = 'confirmed' THEN 1000 ELSE NULL END,
-                 CASE WHEN ?4 = 'confirmed' THEN 2000 ELSE NULL END,
-                 CASE WHEN ?4 = 'confirmed' THEN 'item_default' ELSE NULL END,
-                 ?11, 0, 1,
-                 CASE WHEN ?4 = 'confirmed' THEN 1 ELSE NULL END,
-                 CASE WHEN ?4 = 'confirmed' THEN ?12 ELSE NULL END,
-                 1, ?12, ?12)",
-            params![
-                oid, no, bd, status, item_id, item_name, is_exempt,
-                provider, if provider.is_some() { Some("张三") } else { None }, payer, amount, ts
-            ],
+                 CASE WHEN ?4 = 'recorded' AND ?11 > 0 THEN 'net' ELSE NULL END,
+                 CASE WHEN ?4 = 'recorded' AND ?11 > 0 THEN 1000 ELSE NULL END,
+                 CASE WHEN ?4 = 'recorded' AND ?11 > 0 THEN 2000 ELSE NULL END,
+                 CASE WHEN ?4 = 'recorded' AND ?11 > 0 THEN 'item_default' ELSE NULL END,
+                 ?11, 0, 1, 1, ?12, ?12)",
         )
         .unwrap();
+        insert.execute(params![
+            oid, no, bd, status, item_id, item_name, is_exempt,
+            provider, if provider.is_some() { Some("张三") } else { None }, payer, amount, ts
+        ])
+        .unwrap();
     };
-    insert_rec(unload, "卸车费", "confirmed", 0, Some(provider), Some("station"), 2000);
-    insert_rec(haul, "拉货费", "pending", 0, None, None, 0);
+    insert_rec(unload, "卸车费", "recorded", 0, Some(provider), Some("station"), 2000);
+    insert_rec(haul, "拉货费", "recorded", 0, None, None, 0);
     insert_rec(exempt_item, "免收项目", "exempt", 1, None, None, 0);
 
     let page = list_orders(&conn, &filters()).unwrap();
     let row = page.rows.iter().find(|r| r.order_no == no).expect("列表应返回该磅单");
     assert_eq!(row.fee_total_fen, 2000);
-    assert_eq!(row.fee_pending_count, 1);
     assert!(row.fee_detail.contains("卸车费 20.00元（张三·粮站承担）"), "实际：{}", row.fee_detail);
-    assert!(row.fee_detail.contains("拉货费 待确认"), "实际：{}", row.fee_detail);
+    assert!(row.fee_detail.contains("拉货费（未选对象·待结算）"), "实际：{}", row.fee_detail);
     assert!(!row.fee_detail.contains("免收项目"), "免收项不应进明细：{}", row.fee_detail);
 
     assert!(row.fee_lines.is_empty(), "列表不查结构化费用行，只有详情挂载");
     let detail = load_order_full(&conn, &no).unwrap().unwrap();
     assert_eq!(detail.fee_total_fen, 2000);
-    assert_eq!(detail.fee_pending_count, 1);
     assert_eq!(detail.fee_detail, row.fee_detail);
     // 打印模板按费用项目取「单笔金额 / 对应工人」：详情要带出每条 fee_record 的结构化摘要
-    assert_eq!(detail.fee_lines.len(), 3, "三条非作废记录（已确认 / 待确认 / 免收）都要带出");
+    assert_eq!(detail.fee_lines.len(), 3, "三条非作废记录（已登记 / 未结算 / 免收）都要带出");
     let unload_line = detail.fee_lines.iter().find(|l| l.fee_item_id == unload).expect("卸车费那一行");
     assert_eq!(unload_line.fee_item_name, "卸车费");
-    assert_eq!(unload_line.status, "confirmed");
+    assert_eq!(unload_line.status, "recorded");
     assert_eq!(unload_line.is_exempt, 0);
     assert_eq!(unload_line.provider_id, Some(provider));
     assert_eq!(unload_line.provider_name.as_deref(), Some("张三"));
     assert_eq!(unload_line.payer.as_deref(), Some("station"));
     assert_eq!(unload_line.amount_fen, 2000);
     let haul_line = detail.fee_lines.iter().find(|l| l.fee_item_id == haul).expect("拉货费那一行");
-    assert_eq!(haul_line.status, "pending");
+    assert_eq!(haul_line.status, "recorded");
     assert_eq!(haul_line.provider_name, None);
     assert_eq!(haul_line.amount_fen, 0);
     let exempt_line = detail.fee_lines.iter().find(|l| l.fee_item_id == exempt_item).expect("免收项目那一行");
     assert_eq!(exempt_line.status, "exempt");
     assert_eq!(exempt_line.is_exempt, 1);
+}
+
+/// 0070 登记即生效的端到端主链路：建单勾选费用 → 记录直接 recorded（没有待确认态）、
+/// 金额 0；过磅结算时服务端按最终净重自动落定金额；缺收款对象则结算被整笔拦下。
+#[test]
+fn fee_record_is_live_at_creation_and_finalized_by_settlement() {
+    let conn = db();
+    ensure_users(&conn);
+    let xm: i64 = conn.query_row("SELECT id FROM grain_variety WHERE code='XM'", [], |r| r.get(0)).unwrap();
+    seed_price(&conn, xm);
+    let ts = "2026-01-01T00:00:00.000+08:00";
+    conn.execute(
+        "INSERT INTO fee_provider (station_id, code, name, provider_type, created_at, updated_at)
+         VALUES (1, 'e2e_zhang', '张三', 'person', ?1, ?1)",
+        params![ts],
+    ).unwrap();
+    let provider = conn.last_insert_rowid();
+    // 元/吨（净重）、粮站承担、默认 30 元/吨
+    conn.execute(
+        "INSERT INTO fee_item (station_id, code, name, doc_scope, calc_unit, default_rate_fen, default_payer, created_at, updated_at)
+         VALUES (1, 'e2e_unload', '卸货费', 'inbound', 'ton_net', 3000, 'station', ?1, ?1)",
+        params![ts],
+    ).unwrap();
+    let item = conn.last_insert_rowid();
+
+    // 建单时就选好收款对象：记录应立刻 recorded、金额尚未落定（0）
+    let p = new_party(&conn, "费用e2e农户", "341204199301272023");
+    let no = create_order(&conn, &actor(1, "weigher"), CreateOrderInput {
+        fees: Some(vec![banghe_lib::fees::FeeCreateAssignment { fee_item_id: item, exempt: false, provider_id: Some(provider) }]),
+        party_id: p, variety_id: Some(xm), vehicle_no: Some("豫A12345".into()),
+        warehouse_id: None, slot_id: None, remark: None, card_no: Some(free_card(&conn)),
+        allow_no_card: false, registered_by: None, weight_source: "scale".into(), custom_values: None,
+    }).unwrap().order_no;
+    let (st0, amt0): (String, i64) = conn.query_row(
+        "SELECT status, amount_fen FROM fee_record WHERE doc_kind='inbound' AND doc_no=?1",
+        params![no], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!((st0.as_str(), amt0), ("recorded", 0), "建单勾选后费用应登记即生效，不再有中间态");
+
+    // 毛 20000.0kg − 皮 10000.0kg ＝ 净 10000.0kg ＝ 10 吨 → 30 元/吨 = 3000 分×10 = 30000 分
+    capture_gross(&conn, &no, 200000);
+    capture_tare(&conn, &no, 100000, None);
+    settle_now(&conn, &no, 240000, false);
+    let (st1, w1, rate1, amt1): (String, i64, i64, i64) = conn.query_row(
+        "SELECT status, weight_01kg, rate_fen, amount_fen FROM fee_record WHERE doc_kind='inbound' AND doc_no=?1",
+        params![no], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    ).unwrap();
+    assert_eq!((st1.as_str(), w1, rate1, amt1), ("recorded", 100000, 3000, 30000),
+        "结算应自动按最终净重落定金额，状态仍是 recorded");
+
+    // 缺收款对象的占位记录：结算整笔拦下（必填闸门还在，只是不再叫「确认」）
+    let p2 = new_party(&conn, "费用缺对象农户", "341204199301272024");
+    let no2 = create(&conn, p2, xm);
+    capture_gross(&conn, &no2, 200000);
+    capture_tare(&conn, &no2, 100000, None);
+    let err = settle(&conn, &actor(4, "cashier"), SettleInput {
+        unload: None, fee_deduction_fen: None, payee_account_id: None, payer_account_id: None, expected_org_party_id: None,
+        order_no: no2.clone(), price_fen_per_ton: 240000,
+        package_deduct_01kg: 0, moisture_deduct_01kg: 0, impurity_deduct_01kg: 0, other_deduct_01kg: 0,
+        deduction_fee_fen: 0, pay_now: false, paid_amount_fen: None, payment_method: "cash".into(),
+        settler_id: None, price_list_id: Some(latest_price(&conn)), price_override_reason: Some("测试结算价".into()),
+        party_signed: Some(true), grade: None, payee_choice: None,
+    }).unwrap_err();
+    assert!(err.contains("收款对象") && err.contains("再结算"), "实际：{err}");
 }

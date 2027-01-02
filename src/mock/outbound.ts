@@ -1873,7 +1873,7 @@ export function listOutbound(f: OutboundFilters = {}): OutboundPage {
   // 人工费用派生摘要与 Rust 侧 OUT_SELECT 同口径；列表与 CSV 导出直接取，不必再逐单查费用面板。
   const withFee = (d: OutboundOrder): OutboundOrder => {
     const fee = docFeeSummary("outbound", d.id);
-    return { ...d, fee_total_fen: fee.total_fen, fee_pending_count: fee.pending_count, fee_detail: fee.detail };
+    return { ...d, fee_total_fen: fee.total_fen, fee_detail: fee.detail };
   };
   return { rows: rows.slice((page - 1) * size, page * size).map(withFee), total: rows.length, summary };
 }
@@ -2009,7 +2009,6 @@ export function getOutbound(no: string): OutboundDetail | null {
   return {
     ...d,
     fee_total_fen: fee.total_fen,
-    fee_pending_count: fee.pending_count,
     fee_detail: fee.detail,
     fee_lines: fee.lines,
     movements: outLegRows().filter((m) => m.outbound_id === d.id).sort((a, b) => (a.operated_at < b.operated_at ? -1 : 1)),

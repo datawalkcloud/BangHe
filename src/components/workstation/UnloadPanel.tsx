@@ -25,12 +25,11 @@ function moneyUnit(fen: number | null | undefined): string {
 
 function feeSummary(iv: FeeItemView): string {
   const r = iv.record;
-  if (!r || (r.status === "pending" && !r.is_exempt && r.provider_id == null)) return "未选择";
+  if (!r || (r.status === "recorded" && !r.is_exempt && r.provider_id == null)) return "未选择";
   if (r.status === "exempt" || r.is_exempt === 1) return "免收";
+  // 登记即生效：后端对未结算单给实时试算、已结算单给落库金额，这里统一读试算结果
   const est = iv.estimate;
-  const tail = r.status === "confirmed"
-    ? money(r.amount_fen)
-    : est.weight_state === "ready" ? money(est.amount_fen) : est.weight_state === "no_rate" ? "未设单价" : est.weight_state === "awaiting_settlement" ? "待结算" : "待称重";
+  const tail = est.weight_state === "ready" ? money(est.amount_fen) : est.weight_state === "no_rate" ? "未设单价" : est.weight_state === "awaiting_settlement" ? "待结算" : "待称重";
   return `${r.provider_name ?? "—"} · ${tail}`;
 }
 
@@ -71,20 +70,19 @@ export function UnloadPanel({ order, docKind = "inbound" }: { order: { id: numbe
           )}
           {items.map((iv) => {
             const r = iv.record;
-            const pending = r?.status === "pending";
-            const canEdit = editableNow && (!r || pending);
+            const canEdit = editableNow && (!r || r.status === "recorded");
             return (
               <div key={iv.item.id} className="flex items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-muted/30">
                 <span className="w-[4.5em] shrink-0 truncate font-medium">{iv.item.name}</span>
-                <span className={cn("min-w-0 flex-1 truncate text-right", (!r || (pending && !r.is_exempt && r.provider_id == null)) && "text-muted-foreground")}>
+                <span className={cn("min-w-0 flex-1 truncate text-right", (!r || (r.status === "recorded" && !r.is_exempt && r.provider_id == null)) && "text-muted-foreground")}>
                   {feeSummary(iv)}
                 </span>
                 {canEdit ? (
                   <Button size="xs" variant="outline" className="h-6 shrink-0 px-2 text-[11px]" onClick={() => setEditing(iv)}>
-                    {!r || (pending && !r.is_exempt && r.provider_id == null) ? "登记" : "修改"}
+                    {!r || (r.status === "recorded" && !r.is_exempt && r.provider_id == null) ? "登记" : "修改"}
                   </Button>
                 ) : (
-                  <span className="w-[2.5em] shrink-0 text-right text-[11px] text-muted-foreground">{r?.status === "confirmed" ? "已确认" : r?.status === "exempt" || r?.is_exempt === 1 ? "免收" : ""}</span>
+                  <span className="w-[2.5em] shrink-0 text-right text-[11px] text-muted-foreground">{r?.status === "exempt" || r?.is_exempt === 1 ? "免收" : ""}</span>
                 )}
               </div>
             );
@@ -147,7 +145,7 @@ function FeeItemDialogBody({ iv, docKind, docId, editable, providers, onDone }: 
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["fees", "doc", docKind, docId] });
       qc.invalidateQueries({ queryKey: ["fees", "records"] });
-      // 进货/销售台账列表与单据详情都带人工费用派生汇总；费用一改，列表和随即打印的票面要立刻跟上新合计/待确认数
+      // 进货/销售台账列表与单据详情都带人工费用派生汇总；费用一改，列表和随即打印的票面要立刻跟上新合计
       qc.invalidateQueries({ queryKey: ["orders"] });
       qc.invalidateQueries({ queryKey: ["order"] });
       qc.invalidateQueries({ queryKey: ["outbound"] });

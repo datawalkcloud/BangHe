@@ -488,27 +488,24 @@ export function WorkstationPage() {
       }
       const d = settleDefaults(o, varieties.find((v) => v.id === o.variety_id) ?? null, qcReport, prices);
       const listed = d.listed;
-      // 人工费用联动：由服务端按最终净重/结算重确认全部费用记录；缺登记、缺价、对方承担需人工核对
+      // 人工费用联动：结算时服务端按最终净重/结算重重算金额；缺对象、缺价、对方承担需人工核对
       let deductionFeeFen = d.deduction_fee_fen;
       let feeDeductionFen = 0;
       const fv = await api.feeDocGet({ doc_kind: "inbound", doc_id: o.id });
       if (fv && fv.items.length > 0) {
-        if (fv.items.some((it) => it.record && it.record.status !== "pending")) {
-          throw new Error("本单费用记录不是待确认状态，请在结算框核对");
-        }
         const settleW = (o.net_weight_01kg ?? 0) - (d.package_deduct_01kg + d.moisture_deduct_01kg + d.impurity_deduct_01kg + d.other_deduct_01kg);
         const fp = await api.feePreview({ doc_kind: "inbound", doc_id: o.id, weight_01kg: o.net_weight_01kg, settlement_weight_01kg: settleW });
         for (const it of fp.items) {
           const rec = it.record;
-          if (rec?.is_exempt === 1) continue;
-          if (!rec || (rec.status === "pending" && rec.provider_id == null)) {
-            throw new Error(`本单尚未选择「${it.item.name}」的收款对象，请在结算框确认后再结算`);
+          if (rec?.is_exempt === 1 || rec?.status === "exempt") continue;
+          if (!rec || rec.provider_id == null) {
+            throw new Error(`本单尚未选择「${it.item.name}」的收款对象，请在结算框登记后再结算`);
           }
           if (rec.payer === "counterparty" || it.estimate.deduction_fen > 0) {
-            throw new Error(`本单「${it.item.name}」由对方承担，请在结算框核对扣款后确认结算`);
+            throw new Error(`本单「${it.item.name}」由对方承担，请在结算框核对扣款后结算`);
           }
           if (it.estimate.weight_state !== "ready") {
-            throw new Error(it.estimate.message ?? `「${it.item.name}」计费信息未齐备，请在结算框确认`);
+            throw new Error(it.estimate.message ?? `「${it.item.name}」计费信息未齐备，请在结算框处理`);
           }
           feeDeductionFen += it.estimate.deduction_fen;
         }

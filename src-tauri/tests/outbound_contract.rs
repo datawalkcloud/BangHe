@@ -1353,8 +1353,8 @@ fn bag_record_outbound_and_validation_guards() {
     assert_eq!(reread.bag_type_name.as_deref(), Some("25kg小袋"), "历史单保留保存当时的袋型名快照");
 }
 
-/// 销售台账行与详情带出人工费用派生摘要（0064 费用引擎同一口径）：
-/// 合计只算 confirmed，待确认只算 pending 且非免收，明细按记录顺序拼出对象/承担方，exempt/voided 不出现。
+/// 销售台账行与详情带出人工费用派生摘要（0064 费用引擎 + 0070 登记即生效）：
+/// 合计只算 recorded，未结算行（amount=0）在明细标「待结算」，exempt/voided 不出现。
 #[test]
 fn outbound_list_and_detail_expose_fee_summary() {
     let conn = db();
@@ -1386,56 +1386,53 @@ fn outbound_list_and_detail_expose_fee_summary() {
     let provider = conn.last_insert_rowid();
 
     let insert_rec = |item_id: i64, item_name: &str, status: &str, is_exempt: i64, provider: Option<i64>, payer: Option<&str>, amount: i64| {
-        conn.execute(
+        // 金额落定（recorded 且 amount>0）的行必须齐备对象/计重/单价，与 0070 表级 CHECK 同口径
+        let mut insert = conn.prepare(
             "INSERT INTO fee_record (station_id, doc_kind, doc_id, doc_no, business_date, status, fee_item_id, fee_item_name,
                  is_exempt, provider_id, provider_name, payer, weight_basis, weight_01kg, rate_fen, rate_source,
-                 amount_fen, deduction_fen, operator_id, confirmed_by, confirmed_at, version, created_at, updated_at)
+                 amount_fen, deduction_fen, operator_id, version, created_at, updated_at)
              VALUES (1, 'outbound', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                 CASE WHEN ?4 = 'confirmed' THEN 'net' ELSE NULL END,
-                 CASE WHEN ?4 = 'confirmed' THEN 1000 ELSE NULL END,
-                 CASE WHEN ?4 = 'confirmed' THEN 2000 ELSE NULL END,
-                 CASE WHEN ?4 = 'confirmed' THEN 'item_default' ELSE NULL END,
-                 ?11, 0, 1,
-                 CASE WHEN ?4 = 'confirmed' THEN 1 ELSE NULL END,
-                 CASE WHEN ?4 = 'confirmed' THEN ?12 ELSE NULL END,
-                 1, ?12, ?12)",
-            params![
-                doc.id, doc.order_no, doc.business_date, status, item_id, item_name, is_exempt,
-                provider, if provider.is_some() { Some("张三") } else { None }, payer, amount, ts
-            ],
+                 CASE WHEN ?4 = 'recorded' AND ?11 > 0 THEN 'net' ELSE NULL END,
+                 CASE WHEN ?4 = 'recorded' AND ?11 > 0 THEN 1000 ELSE NULL END,
+                 CASE WHEN ?4 = 'recorded' AND ?11 > 0 THEN 2000 ELSE NULL END,
+                 CASE WHEN ?4 = 'recorded' AND ?11 > 0 THEN 'item_default' ELSE NULL END,
+                 ?11, 0, 1, 1, ?12, ?12)",
         )
         .unwrap();
+        insert.execute(params![
+            doc.id, doc.order_no, doc.business_date, status, item_id, item_name, is_exempt,
+            provider, if provider.is_some() { Some("张三") } else { None }, payer, amount, ts
+        ])
+        .unwrap();
     };
-    // 已确认：station 承担 20 元；待确认：拉货费；免收：不应计入合计/待确认/明细
-    insert_rec(unload, "卸车费", "confirmed", 0, Some(provider), Some("station"), 2000);
-    insert_rec(haul, "拉货费", "pending", 0, None, None, 0);
+    // 已登记并结算落定：station 承担 20 元；未结算：拉货费（对象未选）；免收：不应计入合计/明细
+    insert_rec(unload, "卸车费", "recorded", 0, Some(provider), Some("station"), 2000);
+    insert_rec(haul, "拉货费", "recorded", 0, None, None, 0);
     insert_rec(exempt_item, "免收项目", "exempt", 1, None, None, 0);
 
     let page = outbound::list(&conn, &default_filters()).unwrap();
     let row = page.rows.iter().find(|r| r.id == doc.id).expect("列表应返回该出库单");
     assert_eq!(row.fee_total_fen, 2000);
-    assert_eq!(row.fee_pending_count, 1);
     assert!(row.fee_detail.contains("卸车费 20.00元（张三·粮站承担）"), "实际：{}", row.fee_detail);
-    assert!(row.fee_detail.contains("拉货费 待确认"), "实际：{}", row.fee_detail);
+    assert!(row.fee_detail.contains("拉货费（未选对象·待结算）"), "实际：{}", row.fee_detail);
     assert!(!row.fee_detail.contains("免收项目"), "免收项不应进明细：{}", row.fee_detail);
 
     assert!(row.fee_lines.is_empty(), "列表不查结构化费用行，只有详情挂载");
     let detail = outbound::detail(&conn, &doc.order_no).unwrap().unwrap().order;
     assert_eq!(detail.fee_total_fen, 2000);
-    assert_eq!(detail.fee_pending_count, 1);
     assert_eq!(detail.fee_detail, row.fee_detail);
     // 打印模板按费用项目取「单笔金额 / 对应工人」：出库详情同样带出结构化摘要
-    assert_eq!(detail.fee_lines.len(), 3, "三条非作废记录（已确认 / 待确认 / 免收）都要带出");
+    assert_eq!(detail.fee_lines.len(), 3, "三条非作废记录（已登记 / 未结算 / 免收）都要带出");
     let unload_line = detail.fee_lines.iter().find(|l| l.fee_item_id == unload).expect("卸车费那一行");
     assert_eq!(unload_line.fee_item_name, "卸车费");
-    assert_eq!(unload_line.status, "confirmed");
+    assert_eq!(unload_line.status, "recorded");
     assert_eq!(unload_line.is_exempt, 0);
     assert_eq!(unload_line.provider_id, Some(provider));
     assert_eq!(unload_line.provider_name.as_deref(), Some("张三"));
     assert_eq!(unload_line.payer.as_deref(), Some("station"));
     assert_eq!(unload_line.amount_fen, 2000);
     let haul_line = detail.fee_lines.iter().find(|l| l.fee_item_id == haul).expect("拉货费那一行");
-    assert_eq!(haul_line.status, "pending");
+    assert_eq!(haul_line.status, "recorded");
     assert_eq!(haul_line.provider_name, None);
     assert_eq!(haul_line.amount_fen, 0);
     let exempt_line = detail.fee_lines.iter().find(|l| l.fee_item_id == exempt_item).expect("免收项目那一行");

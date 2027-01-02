@@ -72,7 +72,7 @@ export function FeeItemsTab({ bindAction }: { bindAction: (a: HeaderAction | nul
     { key: "unit", header: "计费单位", cell: (r) => FEE_CALC_UNIT[r.calc_unit] },
     { key: "default_rate", header: "默认单价", align: "right", cell: (r) => r.default_rate_fen == null ? "—" : <span className="tnum">{(r.default_rate_fen / 100).toFixed(2)} 元</span> },
     { key: "create", header: "建单必填", cell: (r) => r.required_on_create === 1 ? <ToneBadge tone="warning">必填</ToneBadge> : <span className="text-muted-foreground">否</span> },
-    { key: "confirm", header: "确认前必填", cell: (r) => r.required_on_confirm === 1 ? "是" : <span className="text-muted-foreground">否</span> },
+    { key: "confirm", header: "结算前必填", cell: (r) => r.required_on_confirm === 1 ? "是" : <span className="text-muted-foreground">否</span> },
     { key: "exempt", header: "允许免收", cell: (r) => r.allow_exempt === 1 ? "是" : <span className="text-muted-foreground">否</span> },
     { key: "enabled", header: "状态", cell: (r) => <ToneBadge tone={r.enabled === 1 ? "success" : "neutral"}>{r.enabled === 1 ? "启用" : "停用"}</ToneBadge> },
     {
@@ -127,7 +127,7 @@ export function FeeItemsTab({ bindAction }: { bindAction: (a: HeaderAction | nul
             </div>
             <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">
               <SwitchRow title="建单必填" desc="新建入库/出库单时必须先选收款对象（或免收）才能制单取号" checked={form.required_on_create === 1} onChange={(v) => setForm({ ...form, required_on_create: v ? 1 : 0 })} />
-              <SwitchRow title="确认前必填" desc="结算（入库）/ 完成出库（出库）前必须已登记收款对象或免收" checked={form.required_on_confirm === 1} onChange={(v) => setForm({ ...form, required_on_confirm: v ? 1 : 0 })} />
+              <SwitchRow title="结算前必填" desc="结算（入库）/ 完成出库（出库）前必须已登记收款对象或免收" checked={form.required_on_confirm === 1} onChange={(v) => setForm({ ...form, required_on_confirm: v ? 1 : 0 })} />
               <SwitchRow title="允许免收" desc="允许选择「免收（无费用）」，例如卸货费可由农户自理" checked={form.allow_exempt === 1} onChange={(v) => setForm({ ...form, allow_exempt: v ? 1 : 0 })} />
               <SwitchRow title="启用" desc="停用只挡新登记，历史记录与付款保留" checked={form.enabled === 1} onChange={(v) => setForm({ ...form, enabled: v ? 1 : 0 })} />
             </div>

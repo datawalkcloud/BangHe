@@ -164,12 +164,10 @@ export function OutboundPage() {
         align: "right",
         cell: (r) => {
           const total = r.fee_total_fen ?? 0;
-          const pending = r.fee_pending_count ?? 0;
-          if (total <= 0 && pending === 0) return <span className="tnum text-muted-foreground">—</span>;
+          if (total <= 0 && !r.fee_detail) return <span className="tnum text-muted-foreground">—</span>;
           return (
             <span className="tnum" title={r.fee_detail || undefined}>
-              {total > 0 && money(total)}
-              {pending > 0 && <span className={total > 0 ? "ml-1 text-[10px] text-warning" : "text-[10px] text-warning"}>待确认{pending}</span>}
+              {total > 0 ? money(total) : <span className="text-[10px] text-muted-foreground">待结算</span>}
             </span>
           );
         },

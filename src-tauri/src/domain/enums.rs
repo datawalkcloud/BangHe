@@ -511,10 +511,10 @@ crate::db_enum! {
     }
 }
 crate::db_enum! {
-    /// 费用记录状态（§9.43 fee_record.status）：`exempt` 免收（承接原 `self` 农户自理）
+    /// 费用记录状态（§9.44 fee_record.status，0070 起）：登记即 `recorded` 生效，
+    /// 结算只重算金额不再翻转状态；`exempt` 免收（承接原 `self` 农户自理）
     FeeRecordStatus {
-        Pending => "pending",
-        Confirmed => "confirmed",
+        Recorded => "recorded",
         Exempt => "exempt",
         Voided => "voided",
     }

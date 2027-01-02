@@ -108,11 +108,10 @@ const SAMPLE_ORDER: WeighOrder = {
   deduction_fee_fen: 0,
   // 人工费用（0064 费用引擎）：编辑器样例要把「合计 + 明细」都印出来，不能是「—」
   fee_total_fen: 32000,
-  fee_pending_count: 0,
   fee_detail: "卸车费 320.00元（张三·粮站承担）",
   // 单项目 / 工人绑定（`fee:<id>:amount|provider`）的样例取值：id 1 对应迁移里预置的「卸车费」类费用项目
   fee_lines: [
-    { fee_item_id: 1, fee_item_name: "卸车费", status: "confirmed", is_exempt: 0, provider_id: 1, provider_name: "张三", payer: "station", amount_fen: 32000 },
+    { fee_item_id: 1, fee_item_name: "卸车费", status: "recorded", is_exempt: 0, provider_id: 1, provider_name: "张三", payer: "station", amount_fen: 32000 },
   ],
   advance_fee_fen: 0,
   payable_amount_fen: 12213340,
@@ -325,10 +324,9 @@ const SAMPLE_OUTBOUND: OutboundDetail = {
   price_fen_per_ton: 268000,
   goods_amount_fen: 4931200,
   fee_total_fen: 15000,
-  fee_pending_count: 0,
   fee_detail: "装车费 150.00元（李四·粮站承担）",
   fee_lines: [
-    { fee_item_id: 2, fee_item_name: "装车费", status: "confirmed", is_exempt: 0, provider_id: 2, provider_name: "李四", payer: "station", amount_fen: 15000 },
+    { fee_item_id: 2, fee_item_name: "装车费", status: "recorded", is_exempt: 0, provider_id: 2, provider_name: "李四", payer: "station", amount_fen: 15000 },
   ],
   payment_status: "unpaid",
   stock_warning: null,
@@ -521,7 +519,7 @@ export function withFeeItems(spec: ScenarioSpec, items: readonly FeeItem[] | und
   const sampleLine = (it: FeeItem): FeeDocLine => ({
     fee_item_id: it.id,
     fee_item_name: it.name,
-    status: "confirmed",
+    status: "recorded",
     is_exempt: 0,
     provider_id: 1,
     provider_name: docKind === "inbound" ? "张三" : "李四",
@@ -662,7 +660,6 @@ const WEIGH_FIELDS: FieldDef[] = [
   // 人工费用（0064 费用引擎）：票面读磅单 DTO 上已按 fee_record 聚合好的派生字段，与台账列表/导出同口径
   mk("fee_total", "人工费用合计", "人工费用", "money"),
   mk("fee_detail", "人工费用明细", "人工费用", "text"),
-  mk("fee_pending_count", "待确认人工费用笔数", "人工费用", "enum"),
   mk("business_date", "业务日期", "时间线", "text"),
   mk("qc_report_no", "检质证号", "时间线", "text"),
   // 「打印时间」是出票那一刻（每次补打都不同），「称重时间」取首磅时刻；
@@ -870,7 +867,6 @@ const OUTBOUND_FIELDS: FieldDef[] = [
   mk("payment_status_label", "付款状态", "金额", "enum"),
   mk("fee_total", "人工费用合计", "人工费用", "money"),
   mk("fee_detail", "人工费用明细", "人工费用", "text"),
-  mk("fee_pending_count", "待确认人工费用笔数", "人工费用", "enum"),
   mk("created_name", "制单人", "署名", "text"),
   mk("created_at", "制单时间", "署名", "datetime"),
   mk("completed_name", "值仓确认", "署名", "text"),
@@ -914,7 +910,6 @@ const VOUCHER_FIELDS: FieldDef[] = [
   mk("goods_amount", "金额", "金额", "money"),
   mk("fee_total", "人工费用合计", "人工费用", "money"),
   mk("fee_detail", "人工费用明细", "人工费用", "text"),
-  mk("fee_pending_count", "待确认人工费用笔数", "人工费用", "enum"),
   mk("driver_name", "司机名称", "车辆", "text"),
   mk("driver_phone", "司机电话", "车辆", "text"),
   mk("front_box_no", "前箱号", "箱封", "text"),
@@ -1000,7 +995,8 @@ const WEIGH_SPEC: ScenarioSpec = {
       case "price_override_reason": return o.price_override_reason ?? "—";
       case "fee_total": return money(o.fee_total_fen ?? 0, false);
       case "fee_detail": return o.fee_detail || "—";
-      case "fee_pending_count": return `${o.fee_pending_count ?? 0}`;
+      // 0070 起费用登记即生效，不再有「待确认笔数」；旧模板若仍绑此键按 0 兼容，不报错
+      case "fee_pending_count": return "0";
       case "business_date": return o.business_date;
       // 检质证号 = 这张磅单关联的质检报告号；没化验过印「—」（票面与窗口口径一致）
       case "qc_report_no": return qc?.report_no ?? "—";
@@ -1230,7 +1226,8 @@ const OUTBOUND_SPEC: ScenarioSpec = {
       case "payment_status_label": return PAYMENT_STATUS[o.payment_status].label;
       case "fee_total": return money(o.fee_total_fen ?? 0, false);
       case "fee_detail": return o.fee_detail || "—";
-      case "fee_pending_count": return `${o.fee_pending_count ?? 0}`;
+      // 0070 起费用登记即生效，不再有「待确认笔数」；旧模板若仍绑此键按 0 兼容，不报错
+      case "fee_pending_count": return "0";
       case "created_name": return o.created_name;
       case "created_at": return dateTime(o.created_at);
       case "completed_name": return o.completed_name ?? "—";
@@ -1294,7 +1291,8 @@ const VOUCHER_SPEC: ScenarioSpec = {
       case "goods_amount": return money(o.goods_amount_fen, false);
       case "fee_total": return money(o.fee_total_fen ?? 0, false);
       case "fee_detail": return o.fee_detail || "—";
-      case "fee_pending_count": return `${o.fee_pending_count ?? 0}`;
+      // 0070 起费用登记即生效，不再有「待确认笔数」；旧模板若仍绑此键按 0 兼容，不报错
+      case "fee_pending_count": return "0";
       case "driver_name": return o.driver_name ?? "";
       case "driver_phone": return "";
       case "front_box_no": return "";

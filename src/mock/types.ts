@@ -435,9 +435,7 @@ export interface WeighOrder {
   fee_deduction_fen?: number;
   /** 人工费用合计（分）：已确认 fee_record 的 amount_fen 之和（列表/导出派生字段） */
   fee_total_fen?: number;
-  /** 待确认的人工费用项数（pending 且非免收） */
-  fee_pending_count?: number;
-  /** 人工费用明细文本（已确认：项目 金额元（对象·承担方）；待确认：项目 待确认） */
+  /** 人工费用明细文本（金额已落定：项目 金额元（对象·承担方）；未结算：项目（对象·待结算）） */
   fee_detail?: string;
   /** 每条人工费用记录的结构化摘要（详情/出票才带）：打印模板按单个费用项目取金额与工人 */
   fee_lines?: FeeDocLine[];
@@ -1235,8 +1233,6 @@ export interface OutboundOrder {
   bag_type_name: string | null;
   /** 人工费用合计（分）：已确认 fee_record 的 amount_fen 之和（列表/导出派生字段） */
   fee_total_fen?: number;
-  /** 待确认的人工费用项数（pending 且非免收） */
-  fee_pending_count?: number;
   /** 人工费用明细文本，与入站侧同口径 */
   fee_detail?: string;
   /** 每条人工费用记录的结构化摘要（详情/出票才带）：打印模板按单个费用项目取金额与工人 */

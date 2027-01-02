@@ -346,6 +346,10 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "0069_print_custom_papers.sql",
         sql: include_str!("migrations/0069_print_custom_papers.sql"),
     },
+    Migration {
+        name: "0070_fee_no_confirm.sql",
+        sql: include_str!("migrations/0070_fee_no_confirm.sql"),
+    },
 ];
 
 /// 需要在**事务外关掉外键**才能跑的脚本，按文件名点名。
@@ -380,6 +384,8 @@ static FK_OFF_MIGRATIONS: &[&str] = &[
     "0051_method_def_group_tree.sql",
     // 卸货单价表去掉方式列重建；unload_record.rate_id 外键指向它
     "0063_unload_drop_type.sql",
+    // 费用记录表收敛状态值域重建；fee_payment_detail.fee_record_id 外键指向它
+    "0070_fee_no_confirm.sql",
 ];
 
 /// 程序侧**前置清理**：某些脚本因历史脏行撞上收紧后的约束会整段回滚、把库永久卡在中途。

@@ -1,7 +1,7 @@
 /**
  * 打印模板里的「单个费用项目 / 对应工人」绑定（0064 费用引擎的票面出口）。
  *
- * 票面原先只能印三项聚合：`fee_total`（合计）/ `fee_detail`（明细长句）/ `fee_pending_count`。
+ * 票面原先只能印两项聚合：`fee_total`（合计）/ `fee_detail`（明细长句）。
  * 站在自建了多个费用项目（卸车费、装车费、拉货费……）时想只印其中一个、连它的收款对象
  * （现场口语里的「工人」）一起印，聚合字段做不到——明细是一整串中文句，反解它会把项目名里
  * 带空格的、改过名的全弄错。
@@ -9,7 +9,7 @@
  * 绑定键与档案字段（`cf:<id>`）同一条设计：认**费用项目 id**，不认名字。名字是字典数据，
  * 站长随时能改；票面标签在编辑器和出票那一刻按 id 现取名称（记录里还留着当时的名称快照兜底）。
  *
- *   `fee:<id>:amount`   → 该项目本单金额（已确认项的数字、待确认「待确认」、免收「免收」、无记录「—」）
+ *   `fee:<id>:amount`   → 该项目本单金额（已结算落定的数字、未结算「待结算」、免收「免收」、无记录「—」）
  *   `fee:<id>:provider` → 该项目本单的收款对象（工人 / 班组 / 车队 / 公司）
  *
  * 取值读单据详情上的 `fee_lines`（后端 `fees::doc_lines` / 演示层 `docFeeSummary().lines`），
@@ -74,10 +74,10 @@ export interface FeeBindingContext {
 function lineText(line: FeeDocLine | undefined, part: FeeBindingPart): string {
   if (!line) return "—";
   if (part === "amount") {
-    if (line.status === "confirmed") return money(line.amount_fen, false);
-    if (line.status === "pending") return line.is_exempt === 1 ? "免收" : "待确认";
     if (line.status === "exempt") return "免收";
-    return "—";
+    if (line.status === "voided") return "—";
+    // 登记即生效：金额已随结算落定印数字，未结算（单还开着）印「待结算」
+    return line.amount_fen > 0 ? money(line.amount_fen, false) : "待结算";
   }
   if (line.status === "exempt" || line.status === "voided") return "—";
   return (line.provider_name ?? "").trim() || "—";

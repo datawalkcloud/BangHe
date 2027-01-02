@@ -51,7 +51,7 @@ export function UnloadPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="人工费用"
-        description="卸货费、拉货司机费等统一由费用项目驱动；入库与出库共用一套登记、确认、付款与台账"
+        description="卸货费、拉货司机费等统一由费用项目驱动；入库与出库共用一套登记、付款与台账，登记即生效"
         tabs={
           <Tabs value={tab} onValueChange={(v) => setTab(v as Tab)} className="gap-0">
             <TabsList className="mb-1 h-auto max-w-full flex-wrap justify-start">
@@ -128,7 +128,7 @@ function RecordsTab() {
   const q = useQuery({ queryKey: ["fees", "records", filters], queryFn: () => api.feeRecordList(filters) });
   const s = q.data?.summary;
   const mayPay = can("fee.pay");
-  // 台账里直接授权改本单单价：走的仍是 fee_assign（后端同时校验 fee.assign + fee.rate_override，且只允许「待确认」记录）
+  // 台账里直接授权改本单单价：走的仍是 fee_assign（后端同时校验 fee.assign + fee.rate_override，且只允许未结算单据的记录）
   const mayOverride = can("fee.assign") && can("fee.rate_override");
   // 勾选批量标记付款：选择集按记录 id 存；跨页选择只认当前页已加载的行（提示语讲清楚）
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -139,8 +139,8 @@ function RecordsTab() {
   const pickBatch = () => {
     const chosen = rows.filter((r) => selected.has(String(r.id)));
     if (chosen.length === 0) { toast.error("所选记录不在当前页，请重新勾选后再批量标记"); return; }
-    const bad = chosen.find((r) => r.status !== "confirmed" || r.unpaid_fen <= 0);
-    if (bad) { toast.error(`「${bad.doc_no}」${bad.status !== "confirmed" ? "尚未确认" : "没有未付余额"}，不能纳入批量付款；请取消勾选后单独处理`); return; }
+    const bad = chosen.find((r) => r.status !== "recorded" || r.unpaid_fen <= 0);
+    if (bad) { toast.error(`「${bad.doc_no}」${bad.status !== "recorded" ? "为免收或已作废" : bad.amount_fen <= 0 ? "尚未结算、没有应付金额" : "没有未付余额"}，不能纳入批量付款；请取消勾选后单独处理`); return; }
     const pid = chosen[0].provider_id;
     if (chosen.some((r) => r.provider_id !== pid)) { toast.error("批量标记付款要求所选记录属于同一收款对象；跨对象请按对象分别登记"); return; }
     setPayTarget(chosen);
@@ -163,23 +163,23 @@ function RecordsTab() {
     { key: "paid", header: "已付", align: "right", cell: (r) => <span className="tnum">{money(r.paid_fen)}</span> },
     { key: "unpaid", header: "未付", align: "right", cell: (r) => <span className={cn("tnum", r.unpaid_fen > 0 && "font-medium text-warning")}>{money(r.unpaid_fen)}</span> },
     {
-      // 状态列与付款状态合并：已确认的行直接显示付款口径（这才是台账要盯的信号），
-      // 待确认/免收/作废保留费用状态；不再单独印一个满屏的「已确认」。
+      // 状态列与付款状态合并：金额已落定的行直接显示付款口径（这才是台账要盯的信号），
+      // 未结算/免收/作废显示各自状态；登记即生效，不再有「待确认/已确认」。
       key: "state", header: "状态", cell: (r) => (
-        r.status === "pending" ? <ToneBadge tone="warning">待确认</ToneBadge>
-          : r.status === "voided" ? <ToneBadge tone="danger">已作废</ToneBadge>
-            : r.status === "exempt" ? <ToneBadge tone="neutral">免收</ToneBadge>
-              : r.amount_fen > 0 ? (
-                <ToneBadge tone={r.payment_status === "paid" ? "success" : r.payment_status === "partial" ? "info" : "warning"}>{FEE_PAY_STATUS[r.payment_status]}</ToneBadge>
-              ) : <ToneBadge tone="success">已结清</ToneBadge>
+        r.status === "voided" ? <ToneBadge tone="danger">已作废</ToneBadge>
+          : r.status === "exempt" ? <ToneBadge tone="neutral">免收</ToneBadge>
+            : r.amount_fen > 0 ? (
+              <ToneBadge tone={r.payment_status === "paid" ? "success" : r.payment_status === "partial" ? "info" : "warning"}>{FEE_PAY_STATUS[r.payment_status]}</ToneBadge>
+            ) : <ToneBadge tone="neutral">待结算</ToneBadge>
       ),
     },
     {
       key: "act", header: "操作", align: "right" as const, cell: (r: FeeRecord) => {
-        const payBtn = mayPay && r.status === "confirmed" && r.unpaid_fen > 0 && r.provider_id != null
+        const payBtn = mayPay && r.status === "recorded" && r.unpaid_fen > 0 && r.provider_id != null
           ? <Button size="xs" variant="outline" onClick={() => setPayTarget([r])}>标记付款</Button>
           : null;
-        const rateBtn = mayOverride && r.status === "pending" && r.is_exempt !== 1 && r.provider_id != null
+        // 改单价只对本单结算前的记录开放（金额未落定＝单据还开着；结算后服务端硬锁）
+        const rateBtn = mayOverride && r.status === "recorded" && r.amount_fen === 0 && r.provider_id != null
           ? <Button size="xs" variant="ghost" onClick={() => setRateTarget(r)}>改单价</Button>
           : null;
         const detailBtn = <Button size="xs" variant="ghost" onClick={() => setDetailRecord(r)}>详情</Button>;
@@ -216,7 +216,7 @@ function RecordsTab() {
 
       {s && (
         <StatCardGrid>
-          <StatCard label="已确认" value={String(s.car_count)} unit="笔" hint={`另有待确认 ${s.pending_count} 笔`} />
+          <StatCard label="费用笔数" value={String(s.car_count)} unit="笔" />
           <StatCard label="计费重量" value={ton(s.weight_01kg)} unit="吨" />
           <StatCard label="费用合计" value={money(s.amount_fen, false)} unit="元" />
           <StatCard label="对方代扣" value={money(s.deduction_fen, false)} unit="元" />
@@ -241,7 +241,7 @@ function RecordsTab() {
         empty={<EmptyState title="暂无费用明细" description="当前筛选范围内没有费用记录；可调整日期或筛选条件。" />} />
       <Pager page={page} total={q.data?.total ?? 0} onPage={setPage} />
       {mayOverride && (
-        <p className="text-xs text-muted-foreground">「改单价」仅对「待确认」记录开放（授权改价须填原因）；确认后费用随结算锁定，台账内不可再改。</p>
+        <p className="text-xs text-muted-foreground">「改单价」仅对本单结算前的记录开放（授权改价须填原因）；结算后金额随单据锁定，台账内不可再改。</p>
       )}
       {payTarget && (
         <FeeQuickPayDialog
@@ -272,11 +272,9 @@ function FeeRecordDetailDialog({ record, onClose }: { record: FeeRecord; onClose
     ["费用金额", <span className="tnum font-medium">{money(record.amount_fen)}</span>],
     ["对方代扣", <span className="tnum">{money(record.deduction_fen)}</span>],
     ["已付 / 未付", <span className="tnum">{money(record.paid_fen)} / {money(record.unpaid_fen)}</span>],
-    ["付款状态", record.status === "confirmed" && record.amount_fen > 0
+    ["付款状态", record.status === "recorded" && record.amount_fen > 0
       ? <ToneBadge tone={record.payment_status === "paid" ? "success" : record.payment_status === "partial" ? "info" : "warning"}>{FEE_PAY_STATUS[record.payment_status]}</ToneBadge>
-      : "—"],
-    ["费用状态", <ToneBadge tone={record.status === "confirmed" ? "success" : record.status === "pending" ? "warning" : record.status === "voided" ? "danger" : "neutral"}>{FEE_STATUS[record.status]}</ToneBadge>],
-    ["确认时间", record.confirmed_at ? <span className="tnum">{record.confirmed_at.slice(0, 16).replace("T", " ")}</span> : "—"],
+      : record.status === "recorded" ? "待结算" : "—"],
     ["改价原因", orDash(record.override_reason)],
     ["备注", orDash(record.remark)],
   ];
@@ -309,7 +307,7 @@ function FeeRecordDetailDialog({ record, onClose }: { record: FeeRecord; onClose
 }
 
 /* -------------------------------------------------- 台账内授权改本单单价
- * 不新开记账口径：仍走 fee_assign 同一服务端闸门（单据须开放、记录须「待确认」、
+ * 不新开记账口径：仍走 fee_assign 同一服务端闸门（单据须开放、金额未随结算落定、
  * 版本乐观锁、fee.assign＋fee.rate_override 双权限、改价必填原因）。 */
 function FeeRateOverrideDialog({ record, onClose }: { record: FeeRecord; onClose: () => void }) {
   const qc = useQueryClient();
@@ -337,7 +335,7 @@ function FeeRateOverrideDialog({ record, onClose }: { record: FeeRecord; onClose
           <DialogTitle>修改本单单价</DialogTitle>
           <DialogDescription>
             {record.doc_no} · {record.fee_item_name} · {record.provider_name ?? "—"}
-            {record.weight_01kg != null ? ` · 计费重量 ${ton(record.weight_01kg)} 吨` : ""}；确认结算前生效
+            {record.weight_01kg != null ? ` · 计费重量 ${ton(record.weight_01kg)} 吨` : ""}；结算前生效
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -485,9 +483,9 @@ function SummaryTab() {
   ];
   return (
     <>
-      <p className="text-xs text-muted-foreground">仅统计已确认的费用记录，按收款对象汇总；待确认与已作废不计入。</p>
+      <p className="text-xs text-muted-foreground">按收款对象汇总已登记的费用记录；免收与已作废不计入，未结算单据金额结算后计入。</p>
       <DataTable columns={columns} rows={rows} rowKey={(r) => r.provider_id} loading={q.isLoading}
-        empty={<EmptyState title="暂无已确认费用" description="入库结算或完成出库确认费用后，这里会按收款对象汇总。" />} />
+        empty={<EmptyState title="暂无费用记录" description="登记人工费用并完成结算后，这里会按收款对象汇总。" />} />
     </>
   );
 }
@@ -519,7 +517,7 @@ function PaymentsTab({ bindAction }: { bindAction: (a: HeaderAction | null) => v
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.feePayPreview>> | null>(null);
   const unpaidQ = useQuery({
     queryKey: ["fees", "records", "unpaid", providerId],
-    queryFn: () => api.feeRecordList({ provider_id: Number(providerId), unpaid_only: true, status: "confirmed", page_size: 500 }),
+    queryFn: () => api.feeRecordList({ provider_id: Number(providerId), unpaid_only: true, status: "recorded", page_size: 500 }),
     enabled: !!providerId,
   });
   const refresh = () => {
@@ -601,7 +599,7 @@ function PaymentsTab({ bindAction }: { bindAction: (a: HeaderAction | null) => v
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>登记人工费用付款</DialogTitle>
-            <DialogDescription>按收款对象合并待付记录，提交前先预览分配；已确认记录按业务日先后逐笔核销。</DialogDescription>
+            <DialogDescription>按收款对象合并待付记录，提交前先预览分配；按业务日先后逐笔核销。</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">

@@ -148,12 +148,10 @@ pub struct OutboundOrder {
     pub bag_type_id: Option<i64>,
     /// 袋型名称快照（0067）：保存当时选中的袋型名，之后改名/停用不动历史票面
     pub bag_type_name: Option<String>,
-    /// 人工费用合计（分）：fee_record 中该单已确认费用 amount_fen 之和（0064 费用引擎按 outbound+doc_id 汇总）。
-    /// 只读派生字段，不落 outbound_order 列；列表列与 CSV 导出都吃它。
+    /// 人工费用合计（分）：fee_record 中该单已登记费用 amount_fen 之和（0064 费用引擎按 outbound+doc_id 汇总；
+    /// 未结算行金额为 0，完成出库时按最终净重落定）。只读派生字段，不落 outbound_order 列；列表列与 CSV 导出都吃它。
     pub fee_total_fen: i64,
-    /// 待确认的人工费用项数（pending 且非免收）
-    pub fee_pending_count: i64,
-    /// 人工费用明细文本，与入站侧同口径（已确认 项目 金额元（对象·承担方）；待确认 项目 待确认）
+    /// 人工费用明细文本，与入站侧同口径（金额落定 项目 金额元（对象·承担方）；未结算 项目（对象·待结算））
     pub fee_detail: String,
     /// 本单每条人工费用记录的结构化摘要（0064）。与 `fee_detail` 同源，供打印模板按
     /// `fee:<费用项目 id>:amount|provider` 取「某一个费用项目」及其收款对象（工人）。
@@ -195,22 +193,20 @@ const OUT_SELECT: &str = "SELECT o.id, o.order_no, o.business_date, o.kind, o.st
         o.gross_weight_01kg, o.tare_weight_01kg, o.driver_name,
          o.sale_mode, o.piece_count, o.price_fen_per_piece, o.piece_weight_01kg,
          o.bag_type_id, o.bag_type_name,
-         COALESCE((SELECT SUM(fr.amount_fen) FROM fee_record fr
-                    WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id AND fr.status = 'confirmed'), 0),
-         (SELECT COUNT(*) FROM fee_record fr
-           WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id AND fr.status = 'pending' AND fr.is_exempt = 0),
-         COALESCE((SELECT group_concat(x.s, '；') FROM (
-             SELECT fr.fee_item_name ||
-                    CASE WHEN fr.status = 'confirmed'
-                         THEN ' ' || printf('%.2f', fr.amount_fen / 100.0) || '元（' ||
-                              COALESCE(NULLIF(fr.provider_name, ''), '未指定对象') || '·' ||
-                              CASE WHEN fr.payer = 'counterparty' THEN '对方承担' ELSE '粮站承担' END || '）'
-                         ELSE ' 待确认' END AS s
-               FROM fee_record fr
-              WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id
-                AND fr.status IN ('confirmed', 'pending') AND fr.is_exempt = 0
-              ORDER BY fr.id
-         ) x), '')
+          COALESCE((SELECT SUM(fr.amount_fen) FROM fee_record fr
+                     WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id AND fr.status = 'recorded'), 0),
+          COALESCE((SELECT group_concat(x.s, '；') FROM (
+              SELECT fr.fee_item_name ||
+                     CASE WHEN fr.amount_fen > 0
+                          THEN ' ' || printf('%.2f', fr.amount_fen / 100.0) || '元（' ||
+                               COALESCE(NULLIF(fr.provider_name, ''), '未指定对象') || '·' ||
+                               CASE WHEN fr.payer = 'counterparty' THEN '对方承担' ELSE '粮站承担' END || '）'
+                          ELSE '（' || COALESCE(NULLIF(fr.provider_name, ''), '未选对象') || '·待结算）' END AS s
+                FROM fee_record fr
+               WHERE fr.doc_kind = 'outbound' AND fr.doc_id = o.id
+                 AND fr.status = 'recorded'
+               ORDER BY fr.id
+          ) x), '')
    FROM outbound_order o
   LEFT JOIN party p ON p.id = o.party_id
   LEFT JOIN grain_variety v ON v.id = o.variety_id
@@ -262,8 +258,7 @@ fn map_row(r: &rusqlite::Row) -> rusqlite::Result<OutboundOrder> {
         bag_type_id: r.get(38)?,
         bag_type_name: r.get(39)?,
         fee_total_fen: r.get(40)?,
-        fee_pending_count: r.get(41)?,
-        fee_detail: r.get(42)?,
+        fee_detail: r.get(41)?,
         fee_lines: Vec::new(),
     })
 }
@@ -758,8 +753,8 @@ pub fn complete(conn: &Connection, actor: &AuthProfile, input: OutboundCompleteI
     let variety_id = cur
         .variety_id
         .ok_or_else(|| "本单还没有品种，无法按 仓房 × 品种 扣库存".to_string())?;
-    // 人工费用：完成出库即确认本单全部费用记录（元/吨按净重、元/车次直接计费）
-    crate::fees::confirm_doc_fees(conn, actor, "outbound", cur.id, (Some(weight), None))?;
+    // 人工费用：完成出库时按最终净重重算本单全部费用金额（元/吨按净重、元/车次直接计费）
+    crate::fees::finalize_doc_fees(conn, actor, "outbound", cur.id, (Some(weight), None))?;
     if cur.kind == "sale" {
         if cur.party_id.is_none() {
             return Err("销售单必须选择客户，请先修改本单".into());
@@ -994,7 +989,7 @@ pub fn delete(conn: &Connection, actor: &AuthProfile, input: OutboundCloseInput)
     }
 
     conn.execute(
-        "DELETE FROM fee_record WHERE doc_kind='outbound' AND doc_id=?1 AND status='pending' AND is_exempt=0 AND provider_id IS NULL",
+        "DELETE FROM fee_record WHERE doc_kind='outbound' AND doc_id=?1 AND status='recorded' AND provider_id IS NULL AND amount_fen = 0",
         params![cur.id],
     ).map_err(|e| format!("清理出库费用草稿失败：{e}"))?;
     conn.execute("DELETE FROM outbound_order WHERE id = ?1", params![cur.id])

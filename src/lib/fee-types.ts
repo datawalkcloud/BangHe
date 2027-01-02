@@ -5,7 +5,7 @@ export type FeeDocScope = "inbound" | "outbound" | "both";
 export type FeePayer = "station" | "counterparty";
 export type FeeProviderType = "person" | "team" | "company";
 export type FeeRateSource = "override" | "provider_rate" | "general_rate" | "item_default";
-export type FeeStatus = "pending" | "confirmed" | "exempt" | "voided";
+export type FeeStatus = "recorded" | "exempt" | "voided";
 
 export const FEE_CALC_UNIT: Record<FeeCalcUnit, string> = {
   ton_net: "元/吨（净重）",
@@ -33,8 +33,7 @@ export const FEE_RATE_SOURCE: Record<FeeRateSource, string> = {
   item_default: "项目默认价",
 };
 export const FEE_STATUS: Record<FeeStatus, string> = {
-  pending: "待确认",
-  confirmed: "已确认",
+  recorded: "已登记",
   exempt: "免收",
   voided: "已作废",
 };
@@ -94,8 +93,8 @@ export interface FeeRecord {
   variety_id: ID | null; variety_name: string | null; payer: FeePayer | null;
   weight_basis: "net" | "settlement" | null; weight_01kg: number | null; rate_id: ID | null;
   rate_source: FeeRateSource | null; rate_fen: number | null; override_reason: string | null;
-  amount_fen: number; deduction_fen: number; operator_id: ID; confirmed_by: ID | null;
-  confirmed_at: string | null; version: number; created_at: string; updated_at: string;
+  amount_fen: number; deduction_fen: number; operator_id: ID;
+  version: number; created_at: string; updated_at: string;
   remark: string | null; paid_fen: number; unpaid_fen: number; payment_status: "unpaid" | "partial" | "paid";
 }
 export interface FeeItemView { item: FeeItem; record: FeeRecord | null; rate: RateDecision; estimate: FeeEstimate; }
@@ -131,7 +130,7 @@ export interface FeeRecordFilters {
 }
 export interface FeeRecordSummary {
   car_count: number; weight_01kg: number; amount_fen: number; deduction_fen: number;
-  station_cost_fen: number; paid_fen: number; unpaid_fen: number; pending_count: number; pending_weight_01kg: number;
+  station_cost_fen: number; paid_fen: number; unpaid_fen: number;
 }
 export interface FeeRecordPage { rows: FeeRecord[]; total: number; page: number; page_size: number; summary: FeeRecordSummary; }
 export interface FeeProviderSummaryRow {

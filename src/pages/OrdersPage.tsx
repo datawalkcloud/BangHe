@@ -267,20 +267,18 @@ export function OrdersPage() {
         },
       },
       {
-        // 人工费用（0064 费用引擎按 inbound+单据 id 汇总）：已确认合计常显，有待确认项时跟小字提示；
-        // 悬停看逐项明细（收款对象 / 承担方 / 待确认），点「详情」里的「人工费用」面板可展开完整记录。
+        // 人工费用（0064 费用引擎按 inbound+单据 id 汇总）：登记即生效，合计常显；
+        // 悬停看逐项明细（收款对象 / 承担方 / 待结算），点「详情」里的「人工费用」面板可展开完整记录。
         col: {
           key: "fee",
           header: "人工费用",
           align: "right",
           cell: (r) => {
             const total = r.fee_total_fen ?? 0;
-            const pending = r.fee_pending_count ?? 0;
-            if (total <= 0 && pending === 0) return <span className="tnum text-muted-foreground">—</span>;
+            if (total <= 0 && !r.fee_detail) return <span className="tnum text-muted-foreground">—</span>;
             return (
               <span className="tnum" title={r.fee_detail || undefined}>
-                {total > 0 && money(total)}
-                {pending > 0 && <span className={total > 0 ? "ml-1 text-[10px] text-warning" : "text-[10px] text-warning"}>待确认{pending}</span>}
+                {total > 0 ? money(total) : <span className="text-[10px] text-muted-foreground">待结算</span>}
               </span>
             );
           },
@@ -419,7 +417,7 @@ export function OrdersPage() {
       r.price_fen_per_ton == null ? "" : toYuanPerKg(r.price_fen_per_ton),
       r.goods_amount_fen == null ? "" : r.goods_amount_fen / 100,
       r.deduction_fee_fen / 100,
-      // 人工费用：已确认费用合计（元）+ 逐项明细文本（含对象/承担方，待确认项也会在明细里标出）
+      // 人工费用：已登记费用合计（元）+ 逐项明细文本（含对象/承担方，未结算项在明细里标「待结算」）
       (r.fee_total_fen ?? 0) / 100,
       r.fee_detail ?? "",
       r.payable_amount_fen == null ? "" : r.payable_amount_fen / 100,

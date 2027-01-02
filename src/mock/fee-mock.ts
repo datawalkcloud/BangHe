@@ -40,9 +40,9 @@ const view = (input: FeePreviewInput): FeeDocView => {
     items: list.map((item) => {
       const rec = records.find((r) => r.doc_kind === input.doc_kind && r.doc_id === input.doc_id && r.fee_item_id === item.id) ?? null;
       const rate = rec?.rate_fen != null ? { rate_fen: rec.rate_fen, weight_basis: rec.weight_basis, rate_source: rec.rate_source, rate_id: rec.rate_id, override_reason: rec.override_reason, message: null } : resolve(item, rec?.provider_id ?? null);
-      const est = rec?.status === "confirmed"
-        ? { weight_01kg: rec.weight_01kg, weight_state: "ready" as const, amount_fen: rec.amount_fen, deduction_fen: rec.deduction_fen, message: null }
-        : rec?.is_exempt ? { weight_01kg: null, weight_state: "exempt" as const, amount_fen: 0, deduction_fen: 0, message: null }
+      const est = rec?.status === "exempt" ? { weight_01kg: null, weight_state: "exempt" as const, amount_fen: 0, deduction_fen: 0, message: null }
+        : rec?.status === "recorded" && rec.amount_fen > 0
+          ? { weight_01kg: rec.weight_01kg, weight_state: "ready" as const, amount_fen: rec.amount_fen, deduction_fen: rec.deduction_fen, message: null }
           : calc(item, rate.rate_fen, input.weight_01kg ?? null, rec?.payer ?? item.default_payer);
       return { item, record: rec, rate, estimate: est };
     }),
@@ -88,8 +88,8 @@ export const feeMock = {
     const prov = input.exempt ? null : providers.find((p) => p.id === input.provider_id) ?? null;
     if (!input.exempt && !prov) throw new Error("请选择收款对象");
     const rate = input.exempt ? null : resolve(item, prov?.id ?? null);
-    const base: FeeRecord = old ? { ...old } : { id: seq++, station_id: 1, doc_kind: input.doc_kind, doc_id: input.doc_id, doc_no: `DEMO-${input.doc_id}`, vehicle_no: null, business_date: now().slice(0, 10), status: "pending", fee_item_id: item.id, fee_item_name: item.name, is_exempt: 0, provider_id: null, provider_name: null, variety_id: null, variety_name: null, payer: null, weight_basis: null, weight_01kg: null, rate_id: null, rate_source: null, rate_fen: null, override_reason: null, amount_fen: 0, deduction_fen: 0, operator_id: 1, confirmed_by: null, confirmed_at: null, version: 1, created_at: now(), updated_at: now(), remark: null, paid_fen: 0, unpaid_fen: 0, payment_status: "unpaid" };
-    Object.assign(base, { status: "pending" as const, is_exempt: input.exempt ? 1 as const : 0 as const, provider_id: prov?.id ?? null, provider_name: prov?.name ?? null, payer: input.exempt ? null : item.default_payer, weight_basis: rate?.weight_basis ?? null, rate_id: rate?.rate_id ?? null, rate_source: rate?.rate_source ?? null, rate_fen: input.override_rate_fen ?? rate?.rate_fen ?? null, override_reason: input.override_rate_fen ? input.override_reason ?? null : null, remark: input.remark ?? null, version: (old?.version ?? 0) + 1, updated_at: now() });
+    const base: FeeRecord = old ? { ...old } : { id: seq++, station_id: 1, doc_kind: input.doc_kind, doc_id: input.doc_id, doc_no: `DEMO-${input.doc_id}`, vehicle_no: null, business_date: now().slice(0, 10), status: "recorded", fee_item_id: item.id, fee_item_name: item.name, is_exempt: 0, provider_id: null, provider_name: null, variety_id: null, variety_name: null, payer: null, weight_basis: null, weight_01kg: null, rate_id: null, rate_source: null, rate_fen: null, override_reason: null, amount_fen: 0, deduction_fen: 0, operator_id: 1, version: 1, created_at: now(), updated_at: now(), remark: null, paid_fen: 0, unpaid_fen: 0, payment_status: "unpaid" };
+    Object.assign(base, { status: input.exempt ? "exempt" as const : "recorded" as const, is_exempt: input.exempt ? 1 as const : 0 as const, provider_id: prov?.id ?? null, provider_name: prov?.name ?? null, payer: input.exempt ? null : item.default_payer, weight_basis: rate?.weight_basis ?? null, rate_id: rate?.rate_id ?? null, rate_source: rate?.rate_source ?? null, rate_fen: input.override_rate_fen ?? rate?.rate_fen ?? null, override_reason: input.override_rate_fen ? input.override_reason ?? null : null, remark: input.remark ?? null, version: (old?.version ?? 0) + 1, updated_at: now() });
     if (old) records[records.indexOf(old)] = base; else records.push(base);
     return view({ doc_kind: input.doc_kind, doc_id: input.doc_id });
   },
@@ -97,9 +97,9 @@ export const feeMock = {
   async feeRecordList(filters: FeeRecordFilters = {}): Promise<FeeRecordPage> {
     const payState = (r: FeeRecord): FeeRecord["payment_status"] => r.paid_fen <= 0 ? "unpaid" : r.paid_fen >= r.amount_fen ? "paid" : "partial";
     const rows = records.filter((r) => (filters.fee_item_id == null || r.fee_item_id === filters.fee_item_id) && (filters.provider_id == null || r.provider_id === filters.provider_id) && (filters.doc_kind == null || r.doc_kind === filters.doc_kind) && (filters.status == null || r.status === filters.status)
-      && (filters.unpaid_only !== true || (r.status === "confirmed" && r.unpaid_fen > 0))
-      && (filters.payment_status == null || (r.status === "confirmed" && r.amount_fen > 0 && payState(r) === filters.payment_status)));
-    return { rows, total: rows.length, page: 1, page_size: 50, summary: { car_count: rows.length, weight_01kg: rows.reduce((s, r) => s + (r.weight_01kg ?? 0), 0), amount_fen: rows.reduce((s, r) => s + r.amount_fen, 0), deduction_fen: rows.reduce((s, r) => s + r.deduction_fen, 0), station_cost_fen: rows.filter((r) => r.payer === "station").reduce((s, r) => s + r.amount_fen, 0), paid_fen: rows.reduce((s, r) => s + r.paid_fen, 0), unpaid_fen: rows.reduce((s, r) => s + r.unpaid_fen, 0), pending_count: rows.filter((r) => r.status === "pending").length, pending_weight_01kg: 0 } };
+      && (filters.unpaid_only !== true || (r.status === "recorded" && r.unpaid_fen > 0))
+      && (filters.payment_status == null || (r.status === "recorded" && r.amount_fen > 0 && payState(r) === filters.payment_status)));
+    return { rows, total: rows.length, page: 1, page_size: 50, summary: { car_count: rows.length, weight_01kg: rows.reduce((s, r) => s + (r.weight_01kg ?? 0), 0), amount_fen: rows.reduce((s, r) => s + r.amount_fen, 0), deduction_fen: rows.reduce((s, r) => s + r.deduction_fen, 0), station_cost_fen: rows.filter((r) => r.payer === "station").reduce((s, r) => s + r.amount_fen, 0), paid_fen: rows.reduce((s, r) => s + r.paid_fen, 0), unpaid_fen: rows.reduce((s, r) => s + r.unpaid_fen, 0) } };
   },
   async feeProviderSummary(_filters: FeeRecordFilters = {}): Promise<FeeProviderSummaryRow[]> { return []; },
   async feePayPreview(input: FeePayPreviewInput): Promise<FeePayPreview> {
@@ -125,18 +125,17 @@ export const feeMock = {
 
 /**
  * 某张单据的人工费用派生摘要（与 Rust 侧 ORDER_SELECT / OUT_SELECT 的子查询同口径）：
- * total_fen = 已确认费用 amount_fen 之和；pending_count = 待确认（pending 且非免收）项数；
- * detail = 已确认「项目 金额元（对象·承担方）」/ 待确认「项目 待确认」按记录 id 拼接。
+ * total_fen = 已登记费用 amount_fen 之和（未结算行为 0，结算后落定）；
+ * detail = 金额落定「项目 金额元（对象·承担方）」/ 未结算「项目（对象·待结算）」按记录 id 拼接。
  * 浏览器演示的进货/销售台账列表与导出都从这里取，避免页面各自再拼一遍。
  */
 export function docFeeSummary(doc_kind: "inbound" | "outbound", doc_id: number): {
   total_fen: number;
-  pending_count: number;
   detail: string;
   lines: FeeDocLine[];
 } {
   // 结构化摘要（与 Rust `fees::doc_lines` 同口径）：全部非作废记录，含免收项——模板按项目取值时
-  // 免收要能印出「免收」而不是当成没有这一项；合计与明细文本仍只算已确认 / 待确认且非免收
+  // 免收要能印出「免收」而不是当成没有这一项；合计与明细文本只算已登记且非免收
   const all = records
     .filter((r) => r.doc_kind === doc_kind && r.doc_id === doc_id && r.status !== "voided")
     .sort((a, b) => a.id - b.id);
@@ -144,18 +143,16 @@ export function docFeeSummary(doc_kind: "inbound" | "outbound", doc_id: number):
     fee_item_id: r.fee_item_id, fee_item_name: r.fee_item_name, status: r.status, is_exempt: r.is_exempt,
     provider_id: r.provider_id, provider_name: r.provider_name, payer: r.payer, amount_fen: r.amount_fen,
   }));
-  const rows = all.filter((r) => r.is_exempt === 0 && (r.status === "confirmed" || r.status === "pending"));
+  const rows = all.filter((r) => r.status === "recorded");
   let total_fen = 0;
-  let pending_count = 0;
   const parts: string[] = [];
   for (const r of rows) {
-    if (r.status === "confirmed") {
+    if (r.amount_fen > 0) {
       total_fen += r.amount_fen;
       parts.push(`${r.fee_item_name} ${(r.amount_fen / 100).toFixed(2)}元（${r.provider_name?.trim() || "未指定对象"}·${r.payer === "counterparty" ? "对方承担" : "粮站承担"}）`);
     } else {
-      pending_count += 1;
-      parts.push(`${r.fee_item_name} 待确认`);
+      parts.push(`${r.fee_item_name}（${r.provider_name?.trim() || "未选对象"}·待结算）`);
     }
   }
-  return { total_fen, pending_count, detail: parts.join("；"), lines };
+  return { total_fen, detail: parts.join("；"), lines };
 }

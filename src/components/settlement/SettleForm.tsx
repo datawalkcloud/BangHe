@@ -144,7 +144,7 @@ export function SettleForm({
   const totalDeductionFen = feeFen + feeDeductionFen;
   const unloadItemsText = (feePreview?.items ?? []).filter((it) => it.record?.is_exempt !== 1).map((it) => `${it.item.name} ${it.record?.provider_name ?? "未选"} ${money(it.estimate.amount_fen)}`).join(" · ");
   const unloadGateMsg = feePreviewError ? (feePreviewError as Error).message : !feePreview ? "正在试算人工费用，请稍候"
-    : (feePreview.items.find((it) => it.record?.is_exempt !== 1 && (!it.record || (it.record.status === "pending" && it.record.provider_id == null)))?.item.name);
+    : (feePreview.items.find((it) => it.record?.is_exempt !== 1 && (!it.record || it.record.provider_id == null))?.item.name);
   /**
    * 支付方式**刻意不预选**（空串＝还没选）。原来默认停在「现金」上，等于替出纳认了一笔
    * 付款渠道：十单里有九单照默认走，月底的付款方式分布就成了"现金"，那个统计再没人敢信。

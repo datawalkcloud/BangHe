@@ -493,7 +493,7 @@ export function acquisitionVoucherTemplate(paper: SheetPaper): ReceiptTemplate {
           { cells: [head("毛重"), head("皮重"), head("净重"), head("总扣量"), head("计价净重"), head("公斤价"), head("市斤价"), head("金额", 2), head("合计扣款")] },
           { cells: [val("gross_weight", "weight"), val("tare_weight", "weight"), val("net_weight", "weight"), val("deduct_total", "weight"), val("settlement_weight", "weight"), val("price_per_kg", "money"), val("price_per_jin", "money"), val("goods_amount", "money", 2), val("deduction_fee", "money")] },
           { cells: [head("实付大写"), val("payable_upper", undefined, 5), head("实付"), val("paid_amount", "money", 3)] },
-          // 人工费用（0064 费用引擎）：金额只算已确认项，明细含对象/承担方，待确认项同格标出
+          // 人工费用（0064 费用引擎）：金额只算已登记项，明细含对象/承担方，未结算项同格标「待结算」
           { cells: [head("人工费用"), val("fee_total", "money", 2), head("人工费用明细"), val("fee_detail", undefined, 6)] },
           { cells: [head("毛检日期"), val("gross_at", "datetime", 3), head("皮检日期"), val("tare_at", "datetime", 3), head("入库仓号"), val("warehouse")] },
           { cells: [head("地址及电话"), val("party_contact", undefined, 3), head("备注"), val("remark", undefined, 5)] },
@@ -569,7 +569,7 @@ export function outboundWeighTicketTemplate(paper: SheetPaper): ReceiptTemplate 
           { cells: [head("毛重"), head("皮重"), head("净重"), head("公斤价"), head("市斤价", 2), head("司机名称", 2)] },
           { cells: [val("gross_weight", "weight"), val("tare_weight", "weight"), val("net_weight", "weight"), val("price_per_kg", "money"), val("price_per_jin", "money", 2), val("driver_name", "text", 2)] },
           { cells: [head("总金额大写"), val("goods_amount_upper", undefined, 4), head("金额"), val("goods_amount", "money", 2)] },
-          // 人工费用（0064 费用引擎）：与进货磅单同口径，合计只算已确认项，明细标出对象/承担方/待确认
+          // 人工费用（0064 费用引擎）：与进货磅单同口径，合计只算已登记项，明细标出对象/承担方/待结算
           { cells: [head("人工费用"), val("fee_total", "money", 2), head("人工费用明细"), val("fee_detail", undefined, 4)] },
           { cells: [head("毛检时间"), val("gross_at", "datetime", 3), head("皮检时间"), val("tare_at", "datetime", 3)] },
           { cells: [head("备注"), val("remark", undefined, 7)] },
