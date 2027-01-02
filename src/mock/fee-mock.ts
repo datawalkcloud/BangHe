@@ -19,18 +19,19 @@ const rates: FeeRate[] = [];
 const records: FeeRecord[] = [];
 const payments: FeePaymentDetailView[] = [];
 
-const calc = (item: FeeItem, rateFen: number | null, weight: number | null, payer: string): FeeEstimate => {
+const calc = (item: FeeItem, rateFen: number | null, weight: number | null, payer: string, calcMode: "weight" | "fixed"): FeeEstimate => {
   if (rateFen == null) return { weight_01kg: null, weight_state: "no_rate", amount_fen: 0, deduction_fen: 0, message: `未设置「${item.name}」单价，请联系站长` };
-  if (item.calc_unit === "trip") return { weight_01kg: null, weight_state: "ready", amount_fen: rateFen, deduction_fen: payer === "counterparty" ? rateFen : 0, message: null };
+  if (item.calc_unit === "trip" || calcMode === "fixed") return { weight_01kg: null, weight_state: "ready", amount_fen: rateFen, deduction_fen: payer === "counterparty" ? rateFen : 0, message: null };
   if (!weight) return { weight_01kg: null, weight_state: item.calc_unit === "ton_settlement" ? "awaiting_settlement" : "awaiting_weigh", amount_fen: 0, deduction_fen: 0, message: "待称重" };
   const amount = Math.floor((weight * rateFen + 5000) / 10000);
   return { weight_01kg: weight, weight_state: "ready", amount_fen: amount, deduction_fen: payer === "counterparty" ? amount : 0, message: null };
 };
 const resolve = (item: FeeItem, providerId: number | null) => {
+  const mode = item.calc_unit === "trip" ? "fixed" as const : "weight" as const;
   const r = rates.find((x) => x.enabled === 1 && x.fee_item_id === item.id && (x.provider_id === providerId || x.provider_id == null)) ?? null;
-  if (r) return { rate_fen: r.rate_fen, weight_basis: r.weight_basis ?? (item.calc_unit === "ton_settlement" ? "settlement" as const : "net" as const), rate_source: r.provider_id ? "provider_rate" as const : "general_rate" as const, rate_id: r.id, override_reason: null, message: null };
-  if (item.default_rate_fen) return { rate_fen: item.default_rate_fen, weight_basis: item.calc_unit === "ton_settlement" ? "settlement" as const : "net" as const, rate_source: "item_default" as const, rate_id: null, override_reason: null, message: null };
-  return { rate_fen: null, weight_basis: null, rate_source: null, rate_id: null, override_reason: null, message: `未设置「${item.name}」单价，请联系站长` };
+  if (r) return { rate_fen: r.rate_fen, weight_basis: r.weight_basis ?? (item.calc_unit === "ton_settlement" ? "settlement" as const : "net" as const), rate_source: r.provider_id ? "provider_rate" as const : "general_rate" as const, rate_id: r.id, override_reason: null, message: null, calc_mode: mode };
+  if (item.default_rate_fen) return { rate_fen: item.default_rate_fen, weight_basis: item.calc_unit === "ton_settlement" ? "settlement" as const : "net" as const, rate_source: "item_default" as const, rate_id: null, override_reason: null, message: null, calc_mode: mode };
+  return { rate_fen: null, weight_basis: null, rate_source: null, rate_id: null, override_reason: null, message: `未设置「${item.name}」单价，请联系站长`, calc_mode: mode };
 };
 const view = (input: FeePreviewInput): FeeDocView => {
   const list = items.filter((i) => i.enabled === 1 && (i.doc_scope === "both" || i.doc_scope === input.doc_kind));
@@ -39,11 +40,11 @@ const view = (input: FeePreviewInput): FeeDocView => {
     status: "draft", open: true,
     items: list.map((item) => {
       const rec = records.find((r) => r.doc_kind === input.doc_kind && r.doc_id === input.doc_id && r.fee_item_id === item.id) ?? null;
-      const rate = rec?.rate_fen != null ? { rate_fen: rec.rate_fen, weight_basis: rec.weight_basis, rate_source: rec.rate_source, rate_id: rec.rate_id, override_reason: rec.override_reason, message: null } : resolve(item, rec?.provider_id ?? null);
+      const rate = rec?.rate_fen != null ? { rate_fen: rec.rate_fen, weight_basis: rec.weight_basis, rate_source: rec.rate_source, rate_id: rec.rate_id, override_reason: rec.override_reason, message: null, calc_mode: rec.calc_mode } : resolve(item, rec?.provider_id ?? null);
       const est = rec?.status === "exempt" ? { weight_01kg: null, weight_state: "exempt" as const, amount_fen: 0, deduction_fen: 0, message: null }
         : rec?.status === "recorded" && rec.amount_fen > 0
           ? { weight_01kg: rec.weight_01kg, weight_state: "ready" as const, amount_fen: rec.amount_fen, deduction_fen: rec.deduction_fen, message: null }
-          : calc(item, rate.rate_fen, input.weight_01kg ?? null, rec?.payer ?? item.default_payer);
+          : calc(item, rate.rate_fen, input.weight_01kg ?? null, rec?.payer ?? item.default_payer, rate.calc_mode);
       return { item, record: rec, rate, estimate: est };
     }),
   };
@@ -88,8 +89,9 @@ export const feeMock = {
     const prov = input.exempt ? null : providers.find((p) => p.id === input.provider_id) ?? null;
     if (!input.exempt && !prov) throw new Error("请选择收款对象");
     const rate = input.exempt ? null : resolve(item, prov?.id ?? null);
-    const base: FeeRecord = old ? { ...old } : { id: seq++, station_id: 1, doc_kind: input.doc_kind, doc_id: input.doc_id, doc_no: `DEMO-${input.doc_id}`, vehicle_no: null, business_date: now().slice(0, 10), status: "recorded", fee_item_id: item.id, fee_item_name: item.name, is_exempt: 0, provider_id: null, provider_name: null, variety_id: null, variety_name: null, payer: null, weight_basis: null, weight_01kg: null, rate_id: null, rate_source: null, rate_fen: null, override_reason: null, amount_fen: 0, deduction_fen: 0, operator_id: 1, version: 1, created_at: now(), updated_at: now(), remark: null, paid_fen: 0, unpaid_fen: 0, payment_status: "unpaid" };
-    Object.assign(base, { status: input.exempt ? "exempt" as const : "recorded" as const, is_exempt: input.exempt ? 1 as const : 0 as const, provider_id: prov?.id ?? null, provider_name: prov?.name ?? null, payer: input.exempt ? null : item.default_payer, weight_basis: rate?.weight_basis ?? null, rate_id: rate?.rate_id ?? null, rate_source: rate?.rate_source ?? null, rate_fen: input.override_rate_fen ?? rate?.rate_fen ?? null, override_reason: input.override_rate_fen ? input.override_reason ?? null : null, remark: input.remark ?? null, version: (old?.version ?? 0) + 1, updated_at: now() });
+    const fixed = !input.exempt && input.fixed_amount_fen != null && input.fixed_amount_fen > 0;
+    const base: FeeRecord = old ? { ...old } : { id: seq++, station_id: 1, doc_kind: input.doc_kind, doc_id: input.doc_id, doc_no: `DEMO-${input.doc_id}`, vehicle_no: null, business_date: now().slice(0, 10), status: "recorded", fee_item_id: item.id, fee_item_name: item.name, is_exempt: 0, provider_id: null, provider_name: null, variety_id: null, variety_name: null, payer: null, calc_mode: "weight", weight_basis: null, weight_01kg: null, rate_id: null, rate_source: null, rate_fen: null, override_reason: null, amount_fen: 0, deduction_fen: 0, operator_id: 1, version: 1, created_at: now(), updated_at: now(), remark: null, paid_fen: 0, unpaid_fen: 0, payment_status: "unpaid" };
+    Object.assign(base, { status: input.exempt ? "exempt" as const : "recorded" as const, is_exempt: input.exempt ? 1 as const : 0 as const, provider_id: prov?.id ?? null, provider_name: prov?.name ?? null, payer: input.exempt ? null : item.default_payer, calc_mode: fixed ? "fixed" as const : rate?.calc_mode ?? "weight" as const, weight_basis: fixed ? null : rate?.weight_basis ?? null, rate_id: fixed ? null : rate?.rate_id ?? null, rate_source: fixed ? "override" as const : rate?.rate_source ?? null, rate_fen: fixed ? input.fixed_amount_fen! : input.override_rate_fen ?? rate?.rate_fen ?? null, override_reason: fixed || input.override_rate_fen != null ? input.override_reason ?? null : null, remark: input.remark ?? null, version: (old?.version ?? 0) + 1, updated_at: now() });
     if (old) records[records.indexOf(old)] = base; else records.push(base);
     return view({ doc_kind: input.doc_kind, doc_id: input.doc_id });
   },

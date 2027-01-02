@@ -3496,3 +3496,113 @@ fn fee_record_is_live_at_creation_and_finalized_by_settlement() {
     }).unwrap_err();
     assert!(err.contains("收款对象") && err.contains("再结算"), "实际：{err}");
 }
+
+/// 0071 一口价：登记时可把本单改成固定总价（fee.rate_override＋必填原因），
+/// 结算落定金额与重量无关；切回按重量会重新取价；顺带补元/车次项目的结算回归
+/// （此前按车次行结算落库会撞 0070 的落定 CHECK）。
+#[test]
+fn fee_fixed_price_total_is_weight_independent() {
+    let conn = db();
+    ensure_users(&conn);
+    let xm: i64 = conn.query_row("SELECT id FROM grain_variety WHERE code='XM'", [], |r| r.get(0)).unwrap();
+    seed_price(&conn, xm);
+    let ts = "2026-01-01T00:00:00.000+08:00";
+    conn.execute(
+        "INSERT OR IGNORE INTO role_permission (role, permission, granted)
+         VALUES ('station_master','fee.assign',1),('station_master','fee.rate_override',1)",
+        [],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO fee_provider (station_id, code, name, provider_type, created_at, updated_at)
+         VALUES (1, 'fp_zhang', '张三', 'person', ?1, ?1)",
+        params![ts],
+    ).unwrap();
+    let provider = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO fee_item (station_id, code, name, doc_scope, calc_unit, default_rate_fen, default_payer, created_at, updated_at)
+         VALUES (1, 'fp_unload', '卸货费', 'inbound', 'ton_net', 3000, 'station', ?1, ?1)",
+        params![ts],
+    ).unwrap();
+    let item = conn.last_insert_rowid();
+    let ma = actor(1, "station_master");
+    let ver_of = |conn: &Connection, oid: i64, item: i64| -> i64 {
+        conn.query_row("SELECT version FROM fee_record WHERE doc_kind='inbound' AND doc_id=?1 AND fee_item_id=?2",
+            params![oid, item], |r| r.get(0)).unwrap()
+    };
+    let assign = |conn: &Connection, oid: i64, item: i64, ver: i64, fixed: Option<i64>, reason: Option<&str>| -> Result<(), String> {
+        banghe_lib::fees::assign(conn, &ma, banghe_lib::fees::FeeAssignInput {
+            doc_kind: "inbound".into(), doc_id: oid, fee_item_id: item, expected_version: ver,
+            exempt: false, provider_id: Some(provider),
+            override_rate_fen: None,
+            override_reason: reason.map(str::to_string),
+            fixed_amount_fen: fixed,
+            remark: None,
+        }).map(|_| ())
+    };
+
+    // ---- 一口价主链路：先按重量登记，再改本单一口价 500 元
+    let p = new_party(&conn, "一口价农户", "341204199301272101");
+    let no = create(&conn, p, xm);
+    let oid: i64 = conn.query_row("SELECT id FROM weigh_order WHERE order_no=?1", params![no], |r| r.get(0)).unwrap();
+    capture_gross(&conn, &no, 200000);
+    capture_tare(&conn, &no, 100000, None); // 净 10.000 吨，按重量本应 300 元
+    assign(&conn, oid, item, ver_of(&conn, oid, item), None, None).unwrap();
+    let e = assign(&conn, oid, item, ver_of(&conn, oid, item), Some(50000), None).unwrap_err();
+    assert!(e.contains("原因"), "一口价缺原因要拦：{e}");
+    assign(&conn, oid, item, ver_of(&conn, oid, item), Some(50000), Some("与班组约定每车固定价")).unwrap();
+    let (mode, rate, basis): (String, i64, Option<String>) = conn.query_row(
+        "SELECT calc_mode, rate_fen, weight_basis FROM fee_record WHERE doc_id=?1 AND fee_item_id=?2",
+        params![oid, item], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!((mode.as_str(), rate, basis.as_deref()), ("fixed", 50000, None), "一口价：总价入 rate_fen，不挂计重依据");
+    let pre = load_order_full(&conn, &no).unwrap().unwrap();
+    assert_eq!(pre.fee_total_fen, 50000, "结算前台账预估即一口价总价");
+    settle_now(&conn, &no, 240000, false);
+    let (amt, w): (i64, Option<i64>) = conn.query_row(
+        "SELECT amount_fen, weight_01kg FROM fee_record WHERE doc_id=?1 AND fee_item_id=?2",
+        params![oid, item], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((amt, w), (50000, None), "结算落定＝一口价，不随 10 吨×30 元重算");
+
+    // ---- 切回按重量：不带一口价再提交即回价目链重取
+    let p2 = new_party(&conn, "改回重量农户", "341204199301272102");
+    let no2 = create(&conn, p2, xm);
+    let oid2: i64 = conn.query_row("SELECT id FROM weigh_order WHERE order_no=?1", params![no2], |r| r.get(0)).unwrap();
+    capture_gross(&conn, &no2, 200000);
+    capture_tare(&conn, &no2, 100000, None);
+    assign(&conn, oid2, item, ver_of(&conn, oid2, item), Some(66000), Some("每车一口价")).unwrap();
+    assign(&conn, oid2, item, ver_of(&conn, oid2, item), None, None).unwrap();
+    let (mode2, rate2): (String, i64) = conn.query_row(
+        "SELECT calc_mode, rate_fen FROM fee_record WHERE doc_id=?1 AND fee_item_id=?2",
+        params![oid2, item], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((mode2.as_str(), rate2), ("weight", 3000), "切回按重量应重新取价");
+    settle_now(&conn, &no2, 240000, false);
+    let (amt2, w2): (i64, Option<i64>) = conn.query_row(
+        "SELECT amount_fen, weight_01kg FROM fee_record WHERE doc_id=?1 AND fee_item_id=?2",
+        params![oid2, item], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((amt2, w2), (30000, Some(100000)), "按重量结算＝净重×单价");
+
+    // ---- 元/车次项目结算回归：金额＝车次价，不再撞落定 CHECK
+    conn.execute(
+        "INSERT INTO fee_item (station_id, code, name, doc_scope, calc_unit, default_rate_fen, default_payer, created_at, updated_at)
+         VALUES (1, 'fp_haul', '拉货费', 'inbound', 'trip', 8000, 'station', ?1, ?1)",
+        params![ts],
+    ).unwrap();
+    let trip_item = conn.last_insert_rowid();
+    let p3 = new_party(&conn, "车次农户", "341204199301272103");
+    let no3 = create(&conn, p3, xm);
+    let oid3: i64 = conn.query_row("SELECT id FROM weigh_order WHERE order_no=?1", params![no3], |r| r.get(0)).unwrap();
+    capture_gross(&conn, &no3, 200000);
+    capture_tare(&conn, &no3, 100000, None);
+    assign(&conn, oid3, trip_item, ver_of(&conn, oid3, trip_item), None, None).unwrap();
+    let mode3: String = conn.query_row("SELECT calc_mode FROM fee_record WHERE doc_id=?1 AND fee_item_id=?2",
+        params![oid3, trip_item], |r| r.get(0)).unwrap();
+    assert_eq!(mode3, "fixed", "按车次项目本身就是每车一口价");
+    let e = assign(&conn, oid3, trip_item, ver_of(&conn, oid3, trip_item), Some(9000), Some("不该有"));
+    assert!(e.is_err() && e.unwrap_err().contains("按车次"), "按车次项目再叠一口价要拦");
+    // 卸货费占位行也得选对象（required_on_confirm 闸门），否则整单结算被拦——这是正确行为
+    assign(&conn, oid3, item, ver_of(&conn, oid3, item), None, None).unwrap();
+    settle_now(&conn, &no3, 240000, false);
+    let (amt3, rate3): (i64, i64) = conn.query_row(
+        "SELECT amount_fen, rate_fen FROM fee_record WHERE doc_id=?1 AND fee_item_id=?2",
+        params![oid3, trip_item], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((amt3, rate3), (8000, 8000), "按车次结算金额＝车次价");
+}

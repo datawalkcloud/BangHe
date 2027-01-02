@@ -550,6 +550,13 @@ pub struct RateDecision {
     pub rate_id: Option<i64>,
     pub override_reason: Option<String>,
     pub message: Option<String>,
+    /// 0071 计费口径：`weight` 单价×重量；`fixed` 一口价（金额＝rate_fen，与重量无关，
+    /// 含项目级元/车次与登记时的本单一口价）
+    pub calc_mode: String,
+}
+
+fn item_calc_mode(item: &FeeItem) -> &'static str {
+    if item.calc_unit == "trip" { "fixed" } else { "weight" }
 }
 
 fn item_basis(item: &FeeItem, basis_override: Option<&str>) -> Option<String> {
@@ -599,6 +606,7 @@ fn resolve_rate(
             rate_id: row.map(|x| x.0),
             override_reason: Some(clean(reason.as_deref().unwrap_or(""))),
             message: None,
+            calc_mode: item_calc_mode(item).into(),
         });
     }
     let hit: Option<(i64, i64, Option<String>, Option<i64>)> = conn.query_row(
@@ -621,6 +629,7 @@ fn resolve_rate(
             rate_id: Some(rid),
             override_reason: None,
             message: None,
+            calc_mode: item_calc_mode(item).into(),
         });
     }
     if let Some(rate) = item.default_rate_fen {
@@ -628,12 +637,14 @@ fn resolve_rate(
             return Ok(RateDecision {
                 rate_fen: Some(rate), weight_basis: item_basis(item, None), rate_source: Some("item_default".into()),
                 rate_id: None, override_reason: None, message: None,
+                calc_mode: item_calc_mode(item).into(),
             });
         }
     }
     Ok(RateDecision {
         rate_fen: None, weight_basis: item_basis(item, None), rate_source: None, rate_id: None,
         override_reason: None, message: Some(format!("未设置「{}」单价，请联系站长", item.name)),
+        calc_mode: item_calc_mode(item).into(),
     })
 }
 
@@ -664,6 +675,8 @@ pub struct FeeRecordDto {
     pub variety_id: Option<i64>,
     pub variety_name: Option<String>,
     pub payer: Option<String>,
+    /// 0071 计费口径：`weight` 单价×重量 / `fixed` 一口价（金额＝rate_fen）
+    pub calc_mode: String,
     pub weight_basis: Option<String>,
     pub weight_01kg: Option<i64>,
     pub rate_id: Option<i64>,
@@ -684,14 +697,15 @@ pub struct FeeRecordDto {
 
 const RECORD_SELECT: &str = "SELECT r.id, r.station_id, r.doc_kind, r.doc_id, r.doc_no, r.business_date, r.status,
        r.fee_item_id, r.fee_item_name, r.is_exempt, r.provider_id, r.provider_name, r.variety_id, r.variety_name,
-       r.payer, r.weight_basis, r.weight_01kg, r.rate_id, r.rate_source, r.rate_fen, r.override_reason,
-       r.amount_fen, r.deduction_fen, r.operator_id, r.version,
-       r.created_at, r.updated_at, r.remark,
-       COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id
-                  WHERE d.fee_record_id = r.id AND p.status='normal'), 0) AS paid_fen,
-       CASE r.doc_kind
-            WHEN 'inbound' THEN (SELECT o.vehicle_no FROM weigh_order o WHERE o.id = r.doc_id)
-            ELSE (SELECT o.vehicle_no FROM outbound_order o WHERE o.id = r.doc_id) END AS vehicle_no
+        r.payer, r.weight_basis, r.weight_01kg, r.rate_id, r.rate_source, r.rate_fen, r.override_reason,
+        r.amount_fen, r.deduction_fen, r.operator_id, r.version,
+        r.created_at, r.updated_at, r.remark,
+        COALESCE((SELECT SUM(d.amount_fen) FROM fee_payment_detail d JOIN fee_payment p ON p.id=d.payment_id
+                   WHERE d.fee_record_id = r.id AND p.status='normal'), 0) AS paid_fen,
+        CASE r.doc_kind
+             WHEN 'inbound' THEN (SELECT o.vehicle_no FROM weigh_order o WHERE o.id = r.doc_id)
+             ELSE (SELECT o.vehicle_no FROM outbound_order o WHERE o.id = r.doc_id) END AS vehicle_no,
+        r.calc_mode
 FROM fee_record r";
 
 fn payment_status_of(amount: i64, paid: i64) -> &'static str {
@@ -711,6 +725,7 @@ fn map_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeeRecordDto> {
         version: r.get(24)?, created_at: r.get(25)?, updated_at: r.get(26)?,
         remark: r.get(27)?, paid_fen: paid, unpaid_fen: (amount - paid).max(0),
         payment_status: payment_status_of(amount, paid).to_string(), vehicle_no: r.get(29)?,
+        calc_mode: r.get(30)?,
     })
 }
 
@@ -794,8 +809,8 @@ fn calc_estimate(
         };
     }
     let rate_fen = rate.rate_fen.unwrap_or(0);
-    if item.calc_unit == "trip" {
-        // 元/车次：无需重量，待称重也可预估
+    if rate.calc_mode == "fixed" {
+        // 一口价/按车次：无需重量，待称重也可预估；金额＝本单总价
         let amount = rate_fen;
         let ded = if payer == Some("counterparty") { amount } else { 0 };
         return FeeEstimate { weight_01kg: None, weight_state: "ready".into(), amount_fen: amount, deduction_fen: ded, message: None };
@@ -868,6 +883,7 @@ fn view_item_for(
             let rd = RateDecision {
                 rate_fen: r.rate_fen, weight_basis: r.weight_basis.clone(), rate_source: r.rate_source.clone(),
                 rate_id: r.rate_id, override_reason: r.override_reason.clone(), message: None,
+                calc_mode: r.calc_mode.clone(),
             };
             let est = FeeEstimate {
                 weight_01kg: r.weight_01kg,
@@ -877,13 +893,13 @@ fn view_item_for(
             (rd, est)
         }
         Some(r) if r.status == "exempt" => {
-            let rd = RateDecision { rate_fen: None, weight_basis: item_basis(item, None), rate_source: None, rate_id: None, override_reason: None, message: None };
+            let rd = RateDecision { rate_fen: None, weight_basis: item_basis(item, None), rate_source: None, rate_id: None, override_reason: None, message: None, calc_mode: item_calc_mode(item).into() };
             let est = FeeEstimate { weight_01kg: None, weight_state: "exempt".into(), amount_fen: 0, deduction_fen: 0, message: None };
             (rd, est)
         }
         Some(r) => {
             let rd = if r.rate_source.is_some() && r.rate_fen.is_some() {
-                RateDecision { rate_fen: r.rate_fen, weight_basis: r.weight_basis.clone().or_else(|| item_basis(item, None)), rate_source: r.rate_source.clone(), rate_id: r.rate_id, override_reason: r.override_reason.clone(), message: None }
+                RateDecision { rate_fen: r.rate_fen, weight_basis: if r.calc_mode == "fixed" { None } else { r.weight_basis.clone().or_else(|| item_basis(item, None)) }, rate_source: r.rate_source.clone(), rate_id: r.rate_id, override_reason: r.override_reason.clone(), message: None, calc_mode: r.calc_mode.clone() }
             } else if r.rate_source.as_deref() == Some("override") {
                 let ov = r.rate_fen.map(|v| (v, r.override_reason.clone()));
                 resolve_rate(conn, sid, &doc.doc_kind, item, r.variety_id.or(doc.variety_id), r.provider_id, ov)?
@@ -992,6 +1008,10 @@ pub struct FeeAssignInput {
     pub override_rate_fen: Option<i64>,
     #[serde(default)]
     pub override_reason: Option<String>,
+    /// 0071 本单一口价（分）：一车不论重量按此总价计费。须 fee.rate_override＋原因，
+    /// 与 override_rate_fen 二选一；免收行不允许。
+    #[serde(default)]
+    pub fixed_amount_fen: Option<i64>,
     #[serde(default)]
     pub remark: Option<String>,
 }
@@ -1070,7 +1090,7 @@ pub fn on_doc_created(
                 conn.execute(
                     "UPDATE fee_record SET is_exempt=1, provider_id=NULL, provider_name=NULL, payer=NULL,
                         weight_basis=NULL, rate_id=NULL, rate_source=NULL, rate_fen=NULL, override_reason=NULL,
-                        variety_id=?1, variety_name=?2, version=version+1, updated_at=?3 WHERE id=?4 AND version=?5",
+                        calc_mode='weight', variety_id=?1, variety_name=?2, version=version+1, updated_at=?3 WHERE id=?4 AND version=?5",
                     params![variety_id, variety_name, now, r.id, r.version],
                 ).map_err(db_err)?;
             } else {
@@ -1080,9 +1100,9 @@ pub fn on_doc_created(
                 conn.execute(
                     "UPDATE fee_record SET is_exempt=0, provider_id=?1, provider_name=?2, variety_id=?3,
                         variety_name=?4, payer=?5, weight_basis=?6, rate_id=?7, rate_source=?8, rate_fen=?9,
-                        override_reason=NULL, version=version+1, updated_at=?10 WHERE id=?11 AND version=?12",
+                        calc_mode=?13, override_reason=NULL, version=version+1, updated_at=?10 WHERE id=?11 AND version=?12",
                     params![pid, pname, variety_id, variety_name, item.default_payer, decision.weight_basis,
-                        decision.rate_id, decision.rate_source, decision.rate_fen, now, r.id, r.version],
+                        decision.rate_id, decision.rate_source, decision.rate_fen, now, r.id, r.version, decision.calc_mode],
                 ).map_err(db_err)?;
             }
             continue;
@@ -1104,10 +1124,11 @@ pub fn on_doc_created(
         conn.execute(
             "INSERT INTO fee_record (station_id, doc_kind, doc_id, doc_no, business_date, status,
                 fee_item_id, fee_item_name, is_exempt, provider_id, provider_name, variety_id, variety_name,
-                payer, weight_basis, rate_id, rate_source, rate_fen, operator_id, version, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?20,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,1,?19,?19)",
+                payer, calc_mode, weight_basis, rate_id, rate_source, rate_fen, operator_id, version, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?21,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,1,?20,?20)",
             params![sid, doc_kind, doc_id, doc_no, business_date, item.id, item.name,
                 if is_exempt { 1 } else { 0 }, provider_id, provider_name, variety_id, variety_name, payer,
+                if locked { decision.calc_mode.as_str() } else { "weight" },
                 if locked { decision.weight_basis.clone() } else { None },
                 if locked { decision.rate_id } else { None },
                 if locked { decision.rate_source.clone() } else { None },
@@ -1148,7 +1169,7 @@ pub fn on_outbound_created(
 
 impl Default for RateDecision {
     fn default() -> Self {
-        Self { rate_fen: None, weight_basis: None, rate_source: None, rate_id: None, override_reason: None, message: None }
+        Self { rate_fen: None, weight_basis: None, rate_source: None, rate_id: None, override_reason: None, message: None, calc_mode: "weight".into() }
     }
 }
 
@@ -1176,14 +1197,31 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
     }
     let now = now_iso();
     let remark = input.remark.as_deref().map(clean).filter(|s| !s.is_empty());
-    let (provider_id, provider_name, payer, final_rate, final_source, final_rid, final_reason, final_basis, exempt_flag) = if input.exempt {
+    let (provider_id, provider_name, payer, final_rate, final_source, final_rid, final_reason, final_basis, final_calc, exempt_flag) = if input.exempt {
         if item.allow_exempt != 1 { return Err(format!("费用项目「{}」不允许免收", item.name)); }
-        (None, None, None, None, None, None, None, None, 1i64)
+        if input.fixed_amount_fen.is_some() { return Err("免收行不能同时登记一口价".into()); }
+        (None, None, None, None, None, None, None, None, "weight".to_string(), 1i64)
     } else {
         let pid = input.provider_id.ok_or_else(|| format!("请选择「{}」的收款对象；免收请选择免收", item.name))?;
         let (pname, _) = validate_provider(conn, sid, pid)?;
         // 承担方固定取费用项目默认（default_payer 在 item_save 已校验），登记时不再逐单选择
         let payer = item.default_payer.clone();
+        // 0071 本单一口价：记录级固定总价（一车不论重量），与授权改单价同一道闸门
+        // （fee.rate_override＋必填原因）；与 override_rate_fen 二选一
+        let fixed = match input.fixed_amount_fen {
+            None => None,
+            Some(v) => {
+                if item.calc_unit == "trip" {
+                    return Err(format!("费用项目「{}」按车次计费，本身就是每车固定总价；改总额请用授权改价", item.name));
+                }
+                if input.override_rate_fen.is_some() { return Err("一口价与本单改单价只能二选一".into()); }
+                require_permission(conn, actor, "fee.rate_override", "登记本单一口价")?;
+                if v <= 0 { return Err("一口价总额必须大于 0".into()); }
+                let reason = input.override_reason.as_deref().map(clean).filter(|s| !s.is_empty())
+                    .ok_or_else(|| "登记一口价必须填写原因".to_string())?;
+                Some((v, reason))
+            }
+        };
         let override_rate = match (input.override_rate_fen, input.override_reason.as_deref().map(clean).filter(|s| !s.is_empty())) {
             (None, _) => None,
             (Some(_), None) => {
@@ -1196,22 +1234,30 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
                 Some((v, Some(reason)))
             }
         };
-        let decision = resolve_rate(conn, sid, &input.doc_kind, &item, doc.variety_id, Some(pid), override_rate)?;
+        let decision = match &fixed {
+            Some((v, reason)) => RateDecision {
+                rate_fen: Some(*v), weight_basis: None, rate_source: Some("override".into()),
+                rate_id: None, override_reason: Some(reason.clone()), message: None, calc_mode: "fixed".into(),
+            },
+            None => resolve_rate(conn, sid, &input.doc_kind, &item, doc.variety_id, Some(pid), override_rate)?,
+        };
         let key_changed = match &existing {
             Some(r) => r.provider_id != Some(pid) || r.is_exempt == 1 || r.variety_id != doc.variety_id,
             None => true,
         };
-        let locked = !key_changed && input.override_rate_fen.is_none()
-            && existing.as_ref().is_some_and(|r| r.rate_source.is_some() && r.rate_fen.is_some());
-        let (rate, source, rid, reason, basis) = if locked {
+        // 锁价保持只作用于按重量档；一口价行每次按本次提交重写口径（切回按重量即重新取价）
+        let locked = fixed.is_none() && !key_changed && input.override_rate_fen.is_none()
+            && existing.as_ref().is_some_and(|r| r.calc_mode == "weight" && r.rate_source.is_some() && r.rate_fen.is_some());
+        let (rate, source, rid, reason, basis, calc_mode) = if locked {
             let r = existing.as_ref().unwrap();
-            (r.rate_fen, r.rate_source.clone(), r.rate_id, r.override_reason.clone(), r.weight_basis.clone().or_else(|| decision.weight_basis.clone()))
-        } else if key_changed && decision.rate_source.as_deref() != Some("override") {
-            (decision.rate_fen, decision.rate_source.clone(), decision.rate_id, None, decision.weight_basis.clone())
+            (r.rate_fen, r.rate_source.clone(), r.rate_id, r.override_reason.clone(),
+                r.weight_basis.clone().or_else(|| decision.weight_basis.clone()), r.calc_mode.clone())
         } else {
-            (decision.rate_fen, decision.rate_source.clone(), decision.rate_id, decision.override_reason.clone(), decision.weight_basis.clone())
+            let reason = if key_changed && decision.rate_source.as_deref() != Some("override") { None } else { decision.override_reason.clone() };
+            (decision.rate_fen, decision.rate_source.clone(), decision.rate_id, reason,
+                decision.weight_basis.clone(), decision.calc_mode.clone())
         };
-        (Some(pid), Some(pname), Some(payer), rate, source, rid, reason, basis, 0i64)
+        (Some(pid), Some(pname), Some(payer), rate, source, rid, reason, basis, calc_mode, 0i64)
     };
     // 免收行直接落 exempt，其余登记即 recorded 生效；金额仍由结算按最终重量重算，不再有待确认中间态
     let new_status = if exempt_flag == 1 { "exempt" } else { "recorded" };
@@ -1220,30 +1266,36 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
         conn.execute(
             "UPDATE fee_record SET status=?18, is_exempt=?1, provider_id=?2, provider_name=?3,
                 variety_id=?4, variety_name=?5, payer=?6, weight_basis=?7, rate_id=?8, rate_source=?9,
-                rate_fen=?10, override_reason=?11, operator_id=?12, remark=?13, version=?14, updated_at=?15
+                rate_fen=?10, override_reason=?11, operator_id=?12, remark=?13, version=?14, updated_at=?15,
+                calc_mode=?19
              WHERE id=?16 AND version=?17",
             params![exempt_flag, provider_id, provider_name, doc.variety_id, doc.variety_name, payer,
                 final_basis, final_rid, final_source, final_rate, final_reason, actor.id, remark,
-                next_version, now, r.id, r.version, new_status],
+                next_version, now, r.id, r.version, new_status, final_calc],
         ).map_err(db_err)?;
     } else {
         conn.execute(
             "INSERT INTO fee_record (station_id, doc_kind, doc_id, doc_no, business_date, status,
                 fee_item_id, fee_item_name, is_exempt, provider_id, provider_name, variety_id, variety_name,
-                payer, weight_basis, rate_id, rate_source, rate_fen, override_reason, amount_fen, deduction_fen,
+                payer, calc_mode, weight_basis, rate_id, rate_source, rate_fen, override_reason, amount_fen, deduction_fen,
                 operator_id, version, created_at, updated_at, remark)
-             VALUES (?1,?2,?3,?4,?5,?22,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,0,0,?19,1,?20,?20,?21)",
+             VALUES (?1,?2,?3,?4,?5,?23,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,0,0,?20,1,?21,?21,?22)",
             params![sid, input.doc_kind, doc.doc_id, doc.doc_no, doc.business_date, item.id, item.name,
                 exempt_flag, provider_id, provider_name, doc.variety_id, doc.variety_name, payer,
-                final_basis, final_rid, final_source, final_rate, final_reason, actor.id, now, remark, new_status],
+                final_calc, final_basis, final_rid, final_source, final_rate, final_reason, actor.id, now, remark, new_status],
         ).map_err(db_err)?;
     }
+    let price_desc = if final_calc == "fixed" && final_source.as_deref() == Some("override") {
+        format!("一口价={:?}", final_rate)
+    } else {
+        format!("单价={:?}", final_rate)
+    };
     let detail = format!(
         "{} {} {} → {}（{}）",
         doc.doc_no, item.name,
         if exempt_flag == 1 { "免收".to_string() } else { format!("收款对象 {}", provider_name.clone().unwrap_or_default()) },
         if exempt_flag == 1 { "免收".to_string() } else { format!("收款对象 {}", provider_name.unwrap_or_default()) },
-        if exempt_flag == 1 { "免收".into() } else { format!("承担方={} 单价={:?}", payer.unwrap_or_default(), final_rate) },
+        format!("承担方={} {}", payer.unwrap_or_default(), price_desc),
     );
     audit(conn, actor, if existing.is_some() { "fee.assign.update" } else { "fee.assign.create" }, "fee_record", &doc.doc_no, Some(&detail), None);
     get_doc_view(conn, actor, &doc.doc_kind, doc.doc_id)?.ok_or_else(|| "登记后读取费用信息失败".to_string())
@@ -1285,7 +1337,7 @@ pub fn finalize_doc_fees(
             return Err(format!("请先选择费用「{}」的收款对象（或免收）再结算", item.name));
         }
         let decision = if r.rate_source.is_some() && r.rate_fen.is_some() {
-            RateDecision { rate_fen: r.rate_fen, weight_basis: r.weight_basis.clone().or_else(|| item_basis(&item, None)), rate_source: r.rate_source.clone(), rate_id: r.rate_id, override_reason: r.override_reason.clone(), message: None }
+            RateDecision { rate_fen: r.rate_fen, weight_basis: if r.calc_mode == "fixed" { None } else { r.weight_basis.clone().or_else(|| item_basis(&item, None)) }, rate_source: r.rate_source.clone(), rate_id: r.rate_id, override_reason: r.override_reason.clone(), message: None, calc_mode: r.calc_mode.clone() }
         } else {
             resolve_rate(conn, sid, doc_kind, &item, r.variety_id.or(doc.variety_id), r.provider_id, None)?
         };

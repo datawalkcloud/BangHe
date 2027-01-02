@@ -6,6 +6,8 @@ export type FeePayer = "station" | "counterparty";
 export type FeeProviderType = "person" | "team" | "company";
 export type FeeRateSource = "override" | "provider_rate" | "general_rate" | "item_default";
 export type FeeStatus = "recorded" | "exempt" | "voided";
+/** 0071 计费口径：weight＝单价×重量；fixed＝一口价（金额＝rate_fen，含项目级元/车次） */
+export type FeeCalcMode = "weight" | "fixed";
 
 export const FEE_CALC_UNIT: Record<FeeCalcUnit, string> = {
   ton_net: "元/吨（净重）",
@@ -79,7 +81,7 @@ export interface FeeRateSaveInput {
 
 export interface RateDecision {
   rate_fen: number | null; weight_basis: "net" | "settlement" | null; rate_source: FeeRateSource | null;
-  rate_id: ID | null; override_reason: string | null; message: string | null;
+  rate_id: ID | null; override_reason: string | null; message: string | null; calc_mode: FeeCalcMode;
 }
 export interface FeeEstimate {
   weight_01kg: number | null;
@@ -91,6 +93,7 @@ export interface FeeRecord {
   vehicle_no: string | null; business_date: string; status: FeeStatus; fee_item_id: ID;
   fee_item_name: string; is_exempt: 0 | 1; provider_id: ID | null; provider_name: string | null;
   variety_id: ID | null; variety_name: string | null; payer: FeePayer | null;
+  calc_mode: FeeCalcMode;
   weight_basis: "net" | "settlement" | null; weight_01kg: number | null; rate_id: ID | null;
   rate_source: FeeRateSource | null; rate_fen: number | null; override_reason: string | null;
   amount_fen: number; deduction_fen: number; operator_id: ID;
@@ -119,6 +122,8 @@ export interface FeeAssignInput {
   doc_kind: "inbound" | "outbound"; doc_id: ID; fee_item_id: ID; expected_version: number;
   exempt?: boolean; provider_id?: ID | null;
   override_rate_fen?: number | null; override_reason?: string | null; remark?: string | null;
+  /** 0071 本单一口价（分）：一车不论重量按此总价；须授权权限＋原因，与 override_rate_fen 二选一 */
+  fixed_amount_fen?: number | null;
 }
 
 export interface FeeRecordFilters {

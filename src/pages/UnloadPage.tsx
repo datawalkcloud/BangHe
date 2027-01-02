@@ -42,6 +42,9 @@ const TABS: Array<{ k: Tab; label: string }> = [
 
 const PAGE_SIZE = 50;
 
+/** 0071 记录级一口价：金额与重量无关，rate_fen 即本单总价（元/车次项目不算） */
+const isRecordFixed = (r: FeeRecord) => r.calc_mode === "fixed" && r.rate_source === "override";
+
 export function UnloadPage() {
   const [tab, setTab] = useState<Tab>("records");
   const [action, setAction] = useState<HeaderAction | null>(null);
@@ -157,7 +160,7 @@ function RecordsTab() {
     { key: "item", header: "费用项目", cell: (r) => r.fee_item_name },
     { key: "provider", header: "收款对象", cell: (r) => r.is_exempt === 1 ? <ToneBadge tone="neutral">免收</ToneBadge> : orDash(r.provider_name) },
     { key: "weight", header: "计费重量", align: "right", cell: (r) => r.weight_01kg == null ? "—" : <span className="tnum">{ton(r.weight_01kg)}</span> },
-    { key: "rate", header: "单价", align: "right", cell: (r) => r.rate_fen == null ? "—" : <span className="tnum">{price(r.rate_fen)}</span> },
+    { key: "rate", header: "单价", align: "right", cell: (r) => r.rate_fen == null ? "—" : isRecordFixed(r) ? <span className="tnum">一口价</span> : <span className="tnum">{price(r.rate_fen)}</span> },
     { key: "amount", header: "费用", align: "right", cell: (r) => <span className="tnum">{money(r.amount_fen)}</span> },
     { key: "payer", header: "承担方", cell: (r) => r.payer === "counterparty" ? "对方承担" : r.payer === "station" ? "粮站承担" : "—" },
     { key: "paid", header: "已付", align: "right", cell: (r) => <span className="tnum">{money(r.paid_fen)}</span> },
@@ -180,7 +183,7 @@ function RecordsTab() {
           : null;
         // 改单价只对本单结算前的记录开放（金额未落定＝单据还开着；结算后服务端硬锁）
         const rateBtn = mayOverride && r.status === "recorded" && r.amount_fen === 0 && r.provider_id != null
-          ? <Button size="xs" variant="ghost" onClick={() => setRateTarget(r)}>改单价</Button>
+          ? <Button size="xs" variant="ghost" onClick={() => setRateTarget(r)}>{isRecordFixed(r) ? "改一口价" : "改单价"}</Button>
           : null;
         const detailBtn = <Button size="xs" variant="ghost" onClick={() => setDetailRecord(r)}>详情</Button>;
         return <div className="flex justify-end gap-1">{payBtn}{rateBtn}{detailBtn}</div>;
@@ -267,7 +270,9 @@ function FeeRecordDetailDialog({ record, onClose }: { record: FeeRecord; onClose
     ["收款对象", record.is_exempt === 1 ? "免收" : orDash(record.provider_name)],
     ["承担方", record.payer === "counterparty" ? "对方承担" : record.payer === "station" ? "粮站承担" : "—"],
     ["计费重量", record.weight_01kg == null ? "—" : <span className="tnum">{ton(record.weight_01kg)} 吨</span>],
-    ["单价", record.rate_fen == null ? "—" : <span className="tnum">{price(record.rate_fen)} / {record.weight_basis === "settlement" ? "吨（结算重）" : record.weight_basis === "net" ? "吨（净重）" : "次"}</span>],
+    ["单价", record.rate_fen == null ? "—" : isRecordFixed(record)
+      ? <span className="tnum">一口价 {price(record.rate_fen)}</span>
+      : <span className="tnum">{price(record.rate_fen)} / {record.weight_basis === "settlement" ? "吨（结算重）" : record.weight_basis === "net" ? "吨（净重）" : "次"}</span>],
     ["取价来源", record.rate_source ? FEE_RATE_SOURCE[record.rate_source] : "—"],
     ["费用金额", <span className="tnum font-medium">{money(record.amount_fen)}</span>],
     ["对方代扣", <span className="tnum">{money(record.deduction_fen)}</span>],
@@ -311,6 +316,7 @@ function FeeRecordDetailDialog({ record, onClose }: { record: FeeRecord; onClose
  * 版本乐观锁、fee.assign＋fee.rate_override 双权限、改价必填原因）。 */
 function FeeRateOverrideDialog({ record, onClose }: { record: FeeRecord; onClose: () => void }) {
   const qc = useQueryClient();
+  const fixed = isRecordFixed(record);
   const [rateYuan, setRateYuan] = useState<number | null>(record.rate_fen != null ? record.rate_fen / 100 : null);
   const [reason, setReason] = useState(record.override_reason ?? "");
   const amountFen = Math.round((rateYuan ?? 0) * 100);
@@ -319,10 +325,12 @@ function FeeRateOverrideDialog({ record, onClose }: { record: FeeRecord; onClose
     mutationFn: () => api.feeAssign({
       doc_kind: record.doc_kind, doc_id: record.doc_id, fee_item_id: record.fee_item_id,
       expected_version: record.version, provider_id: record.provider_id,
-      override_rate_fen: amountFen, override_reason: reason.trim(),
+      ...(fixed
+        ? { fixed_amount_fen: amountFen, override_reason: reason.trim() }
+        : { override_rate_fen: amountFen, override_reason: reason.trim() }),
     }),
     onSuccess: () => {
-      toast.success(`${record.doc_no} · ${record.fee_item_name} 单价已改为 ${price(amountFen)}`);
+      toast.success(`${record.doc_no} · ${record.fee_item_name} ${fixed ? "一口价" : "单价"}已改为 ${price(amountFen)}`);
       qc.invalidateQueries({ queryKey: ["fees"] });
       onClose();
     },
@@ -332,29 +340,29 @@ function FeeRateOverrideDialog({ record, onClose }: { record: FeeRecord; onClose
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>修改本单单价</DialogTitle>
+          <DialogTitle>{fixed ? "修改本单一口价" : "修改本单单价"}</DialogTitle>
           <DialogDescription>
             {record.doc_no} · {record.fee_item_name} · {record.provider_name ?? "—"}
-            {record.weight_01kg != null ? ` · 计费重量 ${ton(record.weight_01kg)} 吨` : ""}；结算前生效
+            {fixed ? " · 一车不论重量按此总价" : record.weight_01kg != null ? ` · 计费重量 ${ton(record.weight_01kg)} 吨` : ""}；结算前生效
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label>单价（{record.weight_basis === "settlement" ? "元/吨·结算重" : record.weight_basis === "net" ? "元/吨·净重" : "按项目计价单位"}）</Label>
+            <Label>{fixed ? "本单一口价（元）" : `单价（${record.weight_basis === "settlement" ? "元/吨·结算重" : record.weight_basis === "net" ? "元/吨·净重" : "按项目计价单位"}）`}</Label>
             <Input type="number" min={0.01} step="0.01" value={rateYuan ?? ""} onChange={(e) => setRateYuan(e.target.value === "" ? null : Number(e.target.value))} autoFocus />
           </div>
           <div className="space-y-1.5">
-            <Label>改价原因（必填）</Label>
+            <Label>{fixed ? "一口价原因（必填）" : "改价原因（必填）"}</Label>
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="如「班组临时加价，凭站长口头授权」" />
           </div>
           {(!Number.isFinite(amountFen) || amountFen <= 0) && rateYuan != null && (
-            <p className="text-xs text-destructive">单价必须大于 0</p>
+            <p className="text-xs text-destructive">{fixed ? "一口价总额必须大于 0" : "单价必须大于 0"}</p>
           )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>取消</Button>
           <Button disabled={!reasonOk || amountFen <= 0 || save.isPending} onClick={() => save.mutate()}>
-            {save.isPending ? "保存中…" : "确认改价"}
+            {save.isPending ? "保存中…" : fixed ? "确认一口价" : "确认改价"}
           </Button>
         </DialogFooter>
       </DialogContent>

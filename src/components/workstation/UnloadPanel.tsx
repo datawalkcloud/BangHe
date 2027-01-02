@@ -123,14 +123,23 @@ function FeeItemDialogBody({ iv, docKind, docId, editable, providers, onDone }: 
   const [responsibility, setResponsibility] = useState("");
   const [overrideYuan, setOverrideYuan] = useState<number | null>(null);
   const [overrideReason, setOverrideReason] = useState("");
+  // 0071 一口价：本单固定总价（一车不论重量）。与授权改单价同闸门（fee.rate_override＋原因）
+  const [mode, setMode] = useState<"weight" | "fixed">("weight");
+  const [fixedYuan, setFixedYuan] = useState<number | null>(null);
   const isSelf = responsibility === "__exempt__";
   const chosen = responsibility !== "";
   const mayOverride = can("fee.rate_override");
+  // 元/车次项目本身就是每车固定总价，不再提供重复的一口价开关
+  const mayFixed = mayOverride && item.calc_unit !== "trip";
+  const fixedOk = fixedYuan != null && fixedYuan > 0 && overrideReason.trim().length > 0;
 
   useEffect(() => {
     const r = iv.record;
     setResponsibility(!r ? "" : r.is_exempt === 1 ? "__exempt__" : r.provider_id != null ? String(r.provider_id) : "");
-    setOverrideYuan(r?.rate_source === "override" && r.rate_fen != null ? r.rate_fen / 100 : null);
+    const isRecordFixed = r?.calc_mode === "fixed" && r?.rate_source === "override";
+    setMode(isRecordFixed ? "fixed" : "weight");
+    setFixedYuan(isRecordFixed && r?.rate_fen != null ? r.rate_fen / 100 : null);
+    setOverrideYuan(!isRecordFixed && r?.rate_source === "override" && r?.rate_fen != null ? r.rate_fen / 100 : null);
     setOverrideReason(r?.override_reason ?? "");
   }, [iv.record?.id, iv.record?.version, iv.record?.is_exempt, iv.record?.provider_id]);
 
@@ -139,8 +148,9 @@ function FeeItemDialogBody({ iv, docKind, docId, editable, providers, onDone }: 
       doc_kind: docKind, doc_id: docId, fee_item_id: item.id, expected_version: rec?.version ?? 0,
       exempt: isSelf,
       provider_id: isSelf ? null : (responsibility ? Number(responsibility) : null),
-      override_rate_fen: mayOverride && !isSelf && overrideYuan != null ? Math.round(overrideYuan * 100) : null,
-      override_reason: mayOverride && !isSelf && overrideYuan != null ? overrideReason.trim() || null : null,
+      override_rate_fen: mayOverride && !isSelf && mode === "weight" && overrideYuan != null ? Math.round(overrideYuan * 100) : null,
+      override_reason: mayOverride && !isSelf && mode === "weight" && overrideYuan != null ? overrideReason.trim() || null : null,
+      fixed_amount_fen: mayFixed && !isSelf && mode === "fixed" ? Math.round((fixedYuan ?? 0) * 100) : null,
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["fees", "doc", docKind, docId] });
@@ -157,6 +167,8 @@ function FeeItemDialogBody({ iv, docKind, docId, editable, providers, onDone }: 
 
   const u = unitLabel(item.calc_unit);
   const rateText = isSelf || iv.rate.rate_fen == null ? "—" : `${moneyUnit(iv.rate.rate_fen)} ${u}`;
+  const fixedAmountFen = fixedYuan != null && fixedYuan > 0 ? Math.round(fixedYuan * 100) : null;
+  const showFixed = mode === "fixed";
   const estText = isSelf
     ? "免收，无费用"
     : est.weight_state === "ready"
@@ -190,53 +202,88 @@ function FeeItemDialogBody({ iv, docKind, docId, editable, providers, onDone }: 
             ]}
           />
         </div>
-        {chosen && !isSelf && (
-          <>
-            {mayOverride && (
-              <div className="space-y-1 rounded border bg-muted/30 p-2">
-                <Label className="text-xs">授权改本单单价（可空）</Label>
-                <div className="flex items-center gap-1.5">
-                  <Input
-                    type="number" min={0} step="0.01"
-                    className="h-8 text-xs"
-                    value={overrideYuan ?? ""}
-                    placeholder={`按取价顺序自动取价`}
-                    onChange={(e) => setOverrideYuan(e.target.value === "" ? null : Number(e.target.value))}
-                    disabled={!editable || save.isPending}
-                  />
-                  <span className="shrink-0 text-xs text-muted-foreground">{u}</span>
-                </div>
-                {overrideYuan != null && (
-                  <Input
-                    className="h-8 text-xs"
-                    placeholder="改价原因（必填）"
-                    value={overrideReason}
-                    onChange={(e) => setOverrideReason(e.target.value)}
-                    disabled={!editable || save.isPending}
-                  />
-                )}
-                <p className="text-[10px] text-muted-foreground">留空按取价顺序自动取价；改价保留原计重方式，须填原因</p>
-              </div>
+        {chosen && !isSelf && mayFixed && (
+          <div className="space-y-1">
+            <Label className="text-xs">计费方式</Label>
+            <div className="flex items-center gap-1">
+              <Button size="xs" variant={mode === "weight" ? "secondary" : "outline"} className="px-2 text-[11px]" onClick={() => setMode("weight")} disabled={!editable || save.isPending}>
+                按重量（{u}）
+              </Button>
+              <Button size="xs" variant={mode === "fixed" ? "secondary" : "outline"} className="px-2 text-[11px]" onClick={() => setMode("fixed")} disabled={!editable || save.isPending}>
+                一口价
+              </Button>
+            </div>
+          </div>
+        )}
+        {chosen && !isSelf && mode === "weight" && mayOverride && (
+          <div className="space-y-1 rounded border bg-muted/30 p-2">
+            <Label className="text-xs">授权改本单单价（可空）</Label>
+            <div className="flex items-center gap-1.5">
+              <Input
+                type="number" min={0} step="0.01"
+                className="h-8 text-xs"
+                value={overrideYuan ?? ""}
+                placeholder={`按取价顺序自动取价`}
+                onChange={(e) => setOverrideYuan(e.target.value === "" ? null : Number(e.target.value))}
+                disabled={!editable || save.isPending}
+              />
+              <span className="shrink-0 text-xs text-muted-foreground">{u}</span>
+            </div>
+            {overrideYuan != null && (
+              <Input
+                className="h-8 text-xs"
+                placeholder="改价原因（必填）"
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                disabled={!editable || save.isPending}
+              />
             )}
-          </>
+            <p className="text-[10px] text-muted-foreground">留空按取价顺序自动取价；改价保留原计重方式，须填原因</p>
+          </div>
+        )}
+        {chosen && !isSelf && showFixed && (
+          <div className="space-y-1 rounded border bg-muted/30 p-2">
+            <Label className="text-xs">本单一口价</Label>
+            <div className="flex items-center gap-1.5">
+              <Input
+                type="number" min={0.01} step="0.01"
+                className="h-8 text-xs"
+                value={fixedYuan ?? ""}
+                placeholder="本单固定总价"
+                onChange={(e) => setFixedYuan(e.target.value === "" ? null : Number(e.target.value))}
+                disabled={!editable || save.isPending}
+              />
+              <span className="shrink-0 text-xs text-muted-foreground">元</span>
+            </div>
+            <Input
+              className="h-8 text-xs"
+              placeholder="一口价原因（必填）"
+              value={overrideReason}
+              onChange={(e) => setOverrideReason(e.target.value)}
+              disabled={!editable || save.isPending}
+            />
+            <p className="text-[10px] text-muted-foreground">一车不论重量都按此总价计费；结算时金额即为该总价</p>
+          </div>
         )}
         <div className="rounded border bg-muted/20 px-2.5 py-1.5 text-xs">
           <div className="flex justify-between text-muted-foreground">
-            <span>单价</span>
-            <span className="tnum text-foreground">{rateText}</span>
+            <span>{showFixed ? "一口价" : "单价"}</span>
+            <span className="tnum text-foreground">{showFixed ? (fixedAmountFen != null ? `${moneyUnit(fixedAmountFen)} 元` : "—") : rateText}</span>
           </div>
           <div className="flex justify-between text-muted-foreground">
             <span>计费 / 费用</span>
-            <span className={cn("tnum max-w-[70%] truncate text-right text-foreground", est.weight_state === "no_rate" && "text-warning")}>{estText}</span>
+            <span className={cn("tnum max-w-[70%] truncate text-right text-foreground", !showFixed && est.weight_state === "no_rate" && "text-warning")}>
+              {showFixed ? (fixedAmountFen != null ? money(fixedAmountFen) : "填总价后显示") : estText}
+            </span>
           </div>
-          {iv.rate.rate_source && !isSelf && (
-            <p className="mt-0.5 text-[10px] text-muted-foreground">取价来源：{FEE_RATE_SOURCE[iv.rate.rate_source]}</p>
+          {!isSelf && (showFixed || iv.rate.rate_source) && (
+            <p className="mt-0.5 text-[10px] text-muted-foreground">取价来源：{showFixed ? "本单一口价（须授权）" : FEE_RATE_SOURCE[iv.rate.rate_source!]}</p>
           )}
         </div>
       </div>
       <DialogFooter>
         <Button variant="outline" size="sm" onClick={onDone}>取消</Button>
-        <Button size="sm" disabled={save.isPending || !chosen || !editable} onClick={() => save.mutate()}>
+        <Button size="sm" disabled={save.isPending || !chosen || !editable || (showFixed && !fixedOk)} onClick={() => save.mutate()}>
           {save.isPending ? "保存中…" : "保存"}
         </Button>
       </DialogFooter>

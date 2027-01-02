@@ -536,6 +536,14 @@ crate::db_enum! {
     }
 }
 crate::db_enum! {
+    /// 费用记录计费口径（§9.44 fee_record.calc_mode，0071 起）：
+    /// `weight` 单价×重量；`fixed` 一口价（金额＝rate_fen，含项目级元/车次与本单一口价）
+    FeeCalcMode {
+        Weight => "weight",
+        Fixed => "fixed",
+    }
+}
+crate::db_enum! {
     /// 库存调拨单状态（0061）：只有已完成与已红冲两个终态，无草稿/审批/在途
     StockTransferStatus {
         Done => "done",
@@ -710,6 +718,7 @@ pub const ENUM_SPECS: &[EnumSpec] = &[
     EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fee_rate"), column: "enabled", ts: None, ts_strict: false },
     EnumSpec { rust: "FeeDocKind", values: FeeDocKind::VALUES, table: Some("fee_record"), column: "doc_kind", ts: None, ts_strict: false },
     EnumSpec { rust: "FeeRecordStatus", values: FeeRecordStatus::VALUES, table: Some("fee_record"), column: "status", ts: None, ts_strict: false },
+    EnumSpec { rust: "FeeCalcMode", values: FeeCalcMode::VALUES, table: Some("fee_record"), column: "calc_mode", ts: None, ts_strict: false },
     EnumSpec { rust: "ActiveFlag", values: &["0","1"], table: Some("fee_record"), column: "is_exempt", ts: None, ts_strict: false },
     EnumSpec { rust: "FeePaymentStatus", values: FeePaymentStatus::VALUES, table: Some("fee_payment"), column: "status", ts: None, ts_strict: false },
 ];
