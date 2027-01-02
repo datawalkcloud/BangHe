@@ -22,6 +22,12 @@ const items: FeeItem[] = [
     default_rate_fen: 1800, default_payer: "station", required_on_create: 0, required_on_confirm: 0,
     allow_exempt: 1, enabled: 1, sort_order: 1, remark: null, created_at: now(), updated_at: now(),
   },
+  {
+    // 演示用：与加工人工费并列的第二个适用项目，用来验「一张加工单登记多项费用」
+    id: seq++, station_id: 1, code: "processing_loading", name: "装车费", doc_scope: "processing", calc_unit: "ton_net",
+    default_rate_fen: 300, default_payer: "station", required_on_create: 0, required_on_confirm: 0,
+    allow_exempt: 1, enabled: 1, sort_order: 2, remark: null, created_at: now(), updated_at: now(),
+  },
 ];
 const providers: FeeProvider[] = [];
 const rates: FeeRate[] = [
