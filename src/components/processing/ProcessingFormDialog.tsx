@@ -20,6 +20,7 @@ import { ALL, Choose } from "@/components/business/Choose";
 import { InlineNumField } from "@/components/business/NumField";
 import { money } from "@/lib/format";
 import { FEE_CALC_UNIT, type FeeCreateAssignment, type FeeItem, type FeeRate } from "@/lib/fee-types";
+import { can } from "@/store/session";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -171,6 +172,34 @@ function FormBody({
   // 加工口径的费率规则：方向为「加工」或「不限」的通用档
   const procTiers = useMemo(() => feeTiers.filter((t) => t.doc_kind === "processing" || t.doc_kind === ""), [feeTiers]);
   const [feeSel, setFeeSel] = useState<Record<number, { on: boolean; resp: string }>>({});
+  // 本单授权改价：键 `${fee_item_id}|${rate_key}` → 元/吨文本；编辑草稿时从费用记录回填
+  const [rateOv, setRateOv] = useState<Record<string, string>>({});
+  const [ovReason, setOvReason] = useState("");
+  const mayOverrideFee = can("fee.assign") && can("fee.rate_override");
+  const docFeesQ = useQuery({
+    queryKey: ["fees", "doc", "processing", source?.id ?? "none"],
+    queryFn: () => api.feeDocGet({ doc_kind: "processing", doc_id: source!.id }),
+    enabled: mode === "edit" && source != null,
+  });
+  const seededOv = useRef(false);
+  const ovBaseline = useRef<Record<string, string>>({});
+  useEffect(() => {
+    const views = docFeesQ.data?.items;
+    if (views == null || seededOv.current) return;
+    seededOv.current = true;
+    const next: Record<string, string> = {};
+    let reason = "";
+    for (const iv of views) {
+      const r = iv.record;
+      if (r && r.status === "recorded" && r.rate_source === "override" && r.rate_fen != null && r.rate_key) {
+        next[`${r.fee_item_id}|${r.rate_key}`] = (r.rate_fen / 100).toFixed(2);
+        reason = r.override_reason ?? reason;
+      }
+    }
+    ovBaseline.current = next;
+    setRateOv(next);
+    if (reason) setOvReason(reason);
+  }, [docFeesQ.data]);
   // 费用项目与费率规则都是异步到齐的，来了再补进状态；本单已登记过的按原样带回
   useEffect(() => {
     setFeeSel((prev) => {
@@ -230,13 +259,15 @@ function FormBody({
   }
 
   // 人工费用按「费用项目 × 价格档」汇总投料净重实时预估：与后端 fees::processing_fee_groups 同口径
+  // 本单授权改价（rateOv）覆盖对应档的规则价，与后端 sync_processing_item 的 override 优先级一致
+  type FeeGroup = { itemId: number; label: string; weight_01kg: number; rule_fen: number | null; rate_key: string };
   const feeGroups = (() => {
-    const map = new Map<string, { itemId: number; label: string; weight_01kg: number; rate_fen: number | null }>();
+    const map = new Map<string, FeeGroup>();
     const put = (itemId: number, label: string, w: number, rate: number | null, key: string) => {
       const k = `${itemId}|${key}`;
       const g = map.get(k);
       if (g) { g.weight_01kg += w; return; }
-      map.set(k, { itemId, label, weight_01kg: w, rate_fen: rate });
+      map.set(k, { itemId, label, weight_01kg: w, rule_fen: rate, rate_key: key });
     };
     for (const r of inputs) {
       const w = parseWeight(r.weight);
@@ -262,13 +293,35 @@ function FormBody({
     }
     return [...map.values()];
   })();
+  // 本单改价文本 → 分/吨：空＝不覆盖；非法/≤0＝undefined（拦保存）
+  // 既有覆盖（基线）清空后仍按原覆盖展示——覆盖价与入库锁价同语义，不提供撤销入口，须红冲重开
+  const ovKey = (g: FeeGroup) => `${g.itemId}|${g.rate_key}`;
+  const ovTextOf = (g: FeeGroup): string => {
+    const t = (rateOv[ovKey(g)] ?? "").trim();
+    return t === "" ? (ovBaseline.current[ovKey(g)] ?? "") : t;
+  };
+  const groupOvFen = (g: FeeGroup): number | undefined | null => {
+    const t = ovTextOf(g);
+    if (t === "") return null;
+    const v = Math.round(Number(t) * 100);
+    return Number.isFinite(v) && v > 0 ? v : undefined;
+  };
+  // 本次会话新增/改动的覆盖才随单提交，未动的由后端 sync 原样保留（普通编辑不吃改价权限）
+  const isPendingOv = (g: FeeGroup): boolean => {
+    const t = (rateOv[ovKey(g)] ?? "").trim();
+    return mayOverrideFee && t !== "" && t !== (ovBaseline.current[ovKey(g)] ?? "") && typeof groupOvFen(g) === "number";
+  };
+  const groupRateFen = (g: FeeGroup): number | null => groupOvFen(g) ?? g.rule_fen;
+  const invalidOverride = feeGroups.some((g) => groupOvFen(g) === undefined);
+  const anyOverride = feeGroups.some(isPendingOv);
   const feeEstimateFen = feeGroups.reduce((s, g) => {
     if (feeSel[g.itemId]?.resp === "__exempt__") return s; // 免收不计钱
-    return s + (g.rate_fen != null ? Math.round((g.weight_01kg * g.rate_fen) / 10000) : 0);
+    const rf = groupRateFen(g);
+    return s + (rf != null ? Math.round((g.weight_01kg * rf) / 10000) : 0);
   }, 0);
   const itemEstimateFen = (itemId: number) => feeGroups
     .filter((g) => g.itemId === itemId)
-    .reduce((s, g) => s + (g.rate_fen != null ? Math.round((g.weight_01kg * g.rate_fen) / 10000) : 0), 0);
+    .reduce((s, g) => { const rf = groupRateFen(g); return s + (rf != null ? Math.round((g.weight_01kg * rf) / 10000) : 0); }, 0);
 
   const balanceOf = (warehouseId: string, varietyId: string): number | null => {
     if (!warehouseId || !varietyId) return null;
@@ -310,20 +363,31 @@ function FormBody({
   function feeAssignments(): FeeCreateAssignment[] {
     return partItems.map((it) => {
       const resp = feeSel[it.id]?.resp ?? "";
+      const exempt = resp === "__exempt__";
+      // 免收项不带改价；仅提交本次会话新增/改动的覆盖（未动的既有覆盖由后端保留）
+      const ovs = exempt ? [] : feeGroups
+        .filter((g) => g.itemId === it.id && isPendingOv(g))
+        .map((g) => ({ rate_key: g.rate_key, rate_fen: groupOvFen(g) as number }));
       return {
         fee_item_id: it.id,
-        exempt: resp === "__exempt__",
+        exempt,
         provider_id: resp && resp !== "__exempt__" ? Number(resp) : null,
+        ...(ovs.length > 0 ? { rate_overrides: ovs, override_reason: ovReason.trim() || null } : {}),
       };
     });
   }
 
-  /** 某个费用项目退出本单时，它名下的行级价格档要一起清掉（否则服务端会拦） */
+  /** 某个费用项目退出本单时，它名下的行级价格档与本单改价要一起清掉（否则服务端会拦） */
   function clearTiersOf(itemId: number) {
     setInputs((rs) => rs.map((r) => {
       const tier = r.fee_rate_id ? procTiers.find((t) => t.id === Number(r.fee_rate_id)) : null;
       return tier && tier.fee_item_id === itemId ? { ...r, fee_rate_id: "" } : r;
     }));
+    setRateOv((p) => {
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(p)) if (!k.startsWith(`${itemId}|`)) next[k] = v;
+      return Object.keys(next).length === Object.keys(p).length ? p : next;
+    });
   }
 
   function patchFeeSel(itemId: number, patch: { on?: boolean; resp?: string }) {
@@ -333,7 +397,8 @@ function FormBody({
   }
 
   const invalidWeight = [...inputs, ...outputs].some((r) => parseWeight(r.weight) === undefined);
-  const ready = build() != null && !invalidWeight && date !== "";
+  const needReasonMissing = mayOverrideFee && anyOverride && ovReason.trim() === "";
+  const ready = build() != null && !invalidWeight && !invalidOverride && !needReasonMissing && date !== "";
 
   async function run(confirm: boolean): Promise<ProcessingDetail> {
     const input = build();
@@ -578,16 +643,55 @@ function FormBody({
           </div>
 
           {partItems.length > 0 && feeGroups.length > 0 ? (
-            <div className="flex flex-wrap gap-x-4 gap-y-1 border-t pt-2 text-[11px] text-muted-foreground">
-              {feeGroups.map((g, i) => {
-                const it = sortedItems.find((x) => x.id === g.itemId);
-                return (
-                  <span key={i}>
-                    {it?.name} · {g.label}：<span className="tnum">{ton(g.weight_01kg)} 吨</span>
-                    {g.rate_fen != null ? ` × ${(g.rate_fen / 100).toFixed(2)} = ${money(Math.round((g.weight_01kg * g.rate_fen) / 10000))}` : "（未设单价）"}
-                  </span>
-                );
-              })}
+            <div className="space-y-1 border-t pt-2">
+              <div className="space-y-1">
+                {feeGroups.map((g, i) => {
+                  const it = sortedItems.find((x) => x.id === g.itemId);
+                  const exempt = feeSel[g.itemId]?.resp === "__exempt__";
+                  const rf = groupRateFen(g);
+                  const ov = rateOv[`${g.itemId}|${g.rate_key}`] ?? "";
+                  return (
+                    <div key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                      <span>
+                        {it?.name} · {g.label}：<span className="tnum">{ton(g.weight_01kg)} 吨</span>
+                        {exempt ? " · 免收" : ` × ${rf != null ? (rf / 100).toFixed(2) : "未设"} = ${money(rf != null ? Math.round((g.weight_01kg * rf) / 10000) : 0)}`}
+                      </span>
+                      {!exempt && mayOverrideFee ? (
+                        <span className="inline-flex items-center gap-1">
+                          <span>本单单价</span>
+                          <Input
+                            className="h-6 w-24 text-xs"
+                            inputMode="decimal"
+                            placeholder={g.rule_fen != null ? (g.rule_fen / 100).toFixed(2) : "元/吨"}
+                            value={ov}
+                            onChange={(e) => setRateOv((p) => ({ ...p, [`${g.itemId}|${g.rate_key}`]: e.target.value }))}
+                            aria-label={`${it?.name} ${g.label} 本单单价`}
+                          />
+                          <span>元/吨</span>
+                          {ov.trim() !== "" && g.rule_fen != null && Number(ov) * 100 !== g.rule_fen ? <span className="text-amber-600">已覆盖</span> : null}
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+              {anyOverride && mayOverrideFee ? (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <Label className="text-[11px]">改价原因（授权改价必填）</Label>
+                  <Input
+                    className="h-6 max-w-xs text-xs"
+                    value={ovReason}
+                    onChange={(e) => setOvReason(e.target.value)}
+                    placeholder="如「班组临时加价，凭站长口头授权」"
+                    aria-label="改价原因"
+                  />
+                </div>
+              ) : null}
+              {(invalidOverride || (anyOverride && mayOverrideFee && ovReason.trim() === "")) ? (
+                <p className="text-[11px] text-destructive">
+                  {invalidOverride ? "改价单价须为大于 0 的数字" : "授权改价必须填写改价原因"}
+                </p>
+              ) : null}
             </div>
           ) : null}
         </section>

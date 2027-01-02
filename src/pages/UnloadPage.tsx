@@ -200,8 +200,8 @@ function RecordsTab() {
         const payBtn = mayPay && r.status === "recorded" && r.unpaid_fen > 0 && r.provider_id != null
           ? <Button size="xs" variant="outline" onClick={() => setPayTarget([r])}>标记付款</Button>
           : null;
-        // 改单价只对本单结算前的记录开放（金额未落定＝单据还开着；结算后服务端硬锁）
-        const rateBtn = mayOverride && r.doc_kind !== "processing" && r.status === "recorded" && r.amount_fen === 0 && r.provider_id != null
+        // 改单价只对本单结算/完工前的记录开放（金额未落定＝单据还开着；落定后服务端硬锁）
+        const rateBtn = mayOverride && r.status === "recorded" && r.amount_fen === 0 && r.provider_id != null
           ? <Button size="xs" variant="ghost" onClick={() => setRateTarget(r)}>{isRecordFixed(r) ? "改一口价" : "改单价"}</Button>
           : null;
         const detailBtn = <Button size="xs" variant="ghost" onClick={() => setDetailRecord(r)}>详情</Button>;
@@ -263,7 +263,7 @@ function RecordsTab() {
         empty={<EmptyState title="暂无费用明细" description="当前筛选范围内没有费用记录；可调整日期或筛选条件。" />} />
       <Pager page={page} total={q.data?.total ?? 0} onPage={setPage} />
       {mayOverride && (
-        <p className="text-xs text-muted-foreground">「改单价」仅对本单结算前的记录开放（授权改价须填原因）；结算后金额随单据锁定，台账内不可再改。</p>
+        <p className="text-xs text-muted-foreground">「改单价」仅对结算/完工前的记录开放（授权改价须填原因）；金额落定后随单据锁定，台账内不可再改。</p>
       )}
       {payTarget && (
         <FeeQuickPayDialog
@@ -337,11 +337,19 @@ function FeeRecordDetailDialog({ record, onClose }: { record: FeeRecord; onClose
 }
 
 /* -------------------------------------------------- 台账内授权改本单单价
- * 不新开记账口径：仍走 fee_assign 同一服务端闸门（单据须开放、金额未随结算落定、
- * 版本乐观锁、fee.assign＋fee.rate_override 双权限、改价必填原因）。 */
+ * 不新开记账口径：仍走 fee_assign 同一服务端闸门（单据须开放、金额未随结算/完工落定、
+ * 入库出库带版本乐观锁、fee.assign＋fee.rate_override 双权限、改价必填原因）。
+ * 加工单同项目可能有多个价格档，按「项目×档」逐条改（rate_key 指明目标行）。 */
 function FeeRateOverrideDialog({ record, onClose }: { record: FeeRecord; onClose: () => void }) {
   const qc = useQueryClient();
+  const ratesQ = useQuery({ queryKey: ["fees", "rates", "all"], queryFn: () => api.feeRateList({}) });
   const fixed = isRecordFixed(record);
+  const isProc = record.doc_kind === "processing";
+  const tierLabel = (() => {
+    const m = /^r:(\d+)$/.exec(record.rate_key);
+    if (m) return (ratesQ.data ?? []).find((r) => r.id === Number(m[1]))?.tier_name || `档 #${m[1]}`;
+    return record.rate_key ? "默认档" : null;
+  })();
   const [rateYuan, setRateYuan] = useState<number | null>(record.rate_fen != null ? record.rate_fen / 100 : null);
   const [reason, setReason] = useState(record.override_reason ?? "");
   const amountFen = Math.round((rateYuan ?? 0) * 100);
@@ -350,13 +358,16 @@ function FeeRateOverrideDialog({ record, onClose }: { record: FeeRecord; onClose
     mutationFn: () => api.feeAssign({
       doc_kind: record.doc_kind, doc_id: record.doc_id, fee_item_id: record.fee_item_id,
       expected_version: record.version, provider_id: record.provider_id,
+      ...(isProc ? { rate_key: record.rate_key } : {}),
       ...(fixed
         ? { fixed_amount_fen: amountFen, override_reason: reason.trim() }
         : { override_rate_fen: amountFen, override_reason: reason.trim() }),
     }),
     onSuccess: () => {
-      toast.success(`${record.doc_no} · ${record.fee_item_name} ${fixed ? "一口价" : "单价"}已改为 ${price(amountFen)}`);
+      toast.success(`${record.doc_no} · ${record.fee_item_name}${tierLabel ? ` · ${tierLabel}` : ""} 单价已改为 ${price(amountFen)}`);
       qc.invalidateQueries({ queryKey: ["fees"] });
+      qc.invalidateQueries({ queryKey: ["processing-list"] });
+      qc.invalidateQueries({ queryKey: ["processing-detail"] });
       onClose();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -367,8 +378,8 @@ function FeeRateOverrideDialog({ record, onClose }: { record: FeeRecord; onClose
         <DialogHeader>
           <DialogTitle>{fixed ? "修改本单一口价" : "修改本单单价"}</DialogTitle>
           <DialogDescription>
-            {record.doc_no} · {record.fee_item_name} · {record.provider_name ?? "—"}
-            {fixed ? " · 一车不论重量按此总价" : record.weight_01kg != null ? ` · 计费重量 ${ton(record.weight_01kg)} 吨` : ""}；结算前生效
+            {record.doc_no} · {record.fee_item_name}{isProc && tierLabel ? ` · ${tierLabel}` : ""} · {record.provider_name ?? "—"}
+            {fixed ? " · 一车不论重量按此总价" : record.weight_01kg != null ? ` · 计费重量 ${ton(record.weight_01kg)} 吨` : ""}；{isProc ? "完工过账前生效" : "结算前生效"}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">

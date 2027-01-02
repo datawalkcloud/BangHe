@@ -141,13 +141,20 @@ export interface FeeDocView {
 }
 export interface FeeDocRef { doc_kind: "inbound" | "outbound" | "processing"; doc_id: ID; }
 export interface FeePreviewInput { doc_kind: "inbound" | "outbound" | "processing"; doc_id: ID; weight_01kg?: number | null; settlement_weight_01kg?: number | null; }
-export interface FeeCreateAssignment { fee_item_id: ID; exempt?: boolean; provider_id?: ID | null; }
+export interface FeeCreateAssignment {
+  fee_item_id: ID; exempt?: boolean; provider_id?: ID | null;
+  /** 加工单随单授权改价（按 fee_record 同式 rate_key）；有值即须改价权限＋override_reason */
+  rate_overrides?: { rate_key: string; rate_fen: number }[];
+  override_reason?: string | null;
+}
 export interface FeeAssignInput {
   doc_kind: "inbound" | "outbound" | "processing"; doc_id: ID; fee_item_id: ID; expected_version: number;
   exempt?: boolean; provider_id?: ID | null;
   override_rate_fen?: number | null; override_reason?: string | null; remark?: string | null;
-  /** 0071 本单一口价（分）：一车不论重量按此总价；须授权权限＋原因，与 override_rate_fen 二选一 */
+  /** 0071 本单一口价（分）：一车不论重量按此总价；须授权权限＋原因，与 override_rate_fen 二选一；加工单不支持 */
   fixed_amount_fen?: number | null;
+  /** 加工单逐条改价指明目标价格档记录（fee_record.rate_key）；入库/出库不用传 */
+  rate_key?: string | null;
 }
 
 export interface FeeRecordFilters {

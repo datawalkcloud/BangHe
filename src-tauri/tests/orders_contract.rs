@@ -3453,7 +3453,7 @@ fn fee_record_is_live_at_creation_and_finalized_by_settlement() {
     // 建单时就选好收款对象：记录应立刻 recorded、金额尚未落定（0）
     let p = new_party(&conn, "费用e2e农户", "341204199301272023");
     let no = create_order(&conn, &actor(1, "weigher"), CreateOrderInput {
-        fees: Some(vec![banghe_lib::fees::FeeCreateAssignment { fee_item_id: item, exempt: false, provider_id: Some(provider) }]),
+        fees: Some(vec![banghe_lib::fees::FeeCreateAssignment { fee_item_id: item, exempt: false, provider_id: Some(provider), ..Default::default() }]),
         party_id: p, variety_id: Some(xm), vehicle_no: Some("豫A12345".into()),
         warehouse_id: None, slot_id: None, remark: None, card_no: Some(free_card(&conn)),
         allow_no_card: false, registered_by: None, weight_source: "scale".into(), custom_values: None,
@@ -3536,6 +3536,7 @@ fn fee_fixed_price_total_is_weight_independent() {
             override_rate_fen: None,
             override_reason: reason.map(str::to_string),
             fixed_amount_fen: fixed,
+            rate_key: None,
             remark: None,
         }).map(|_| ())
     };

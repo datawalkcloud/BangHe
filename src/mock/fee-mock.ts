@@ -129,6 +129,21 @@ export const feeMock = {
   async feeDocGet(input: FeeDocRef): Promise<FeeDocView | null> { return view({ doc_kind: input.doc_kind, doc_id: input.doc_id }); },
   async feeAssign(input: FeeAssignInput): Promise<FeeDocView> {
     const item = items.find((i) => i.id === input.fee_item_id); if (!item) throw new Error("费用项目不存在");
+    // 加工单：按「项目×价格档」逐条授权改单价（与 Rust assign 加工分支同闸门）；不支持一口价
+    if (input.doc_kind === "processing") {
+      if (input.fixed_amount_fen != null) throw new Error("加工人工费按投料净重 × 价格档计价，不支持本单一口价");
+      if (input.override_rate_fen == null) return view({ doc_kind: "processing", doc_id: input.doc_id });
+      if (input.exempt) throw new Error("免收行不能同时改单价");
+      if (!(input.override_rate_fen > 0)) throw new Error("授权改价必须大于 0");
+      if (!input.override_reason?.trim()) throw new Error("授权改价必须填写改价原因");
+      if (!input.rate_key) throw new Error("加工单改价必须指明价格档记录，请刷新后从台账行内发起");
+      const hit = records.find((r) => r.doc_kind === "processing" && r.doc_id === input.doc_id
+        && r.fee_item_id === item.id && r.rate_key === input.rate_key && r.status !== "voided");
+      if (!hit) throw new Error(`本单没有「${item.name}」该价格档的费用记录，请刷新后重试`);
+      if (hit.amount_fen > 0) throw new Error("本单人工费已随完工落定，不能修改；请先红冲加工单");
+      Object.assign(hit, { rate_fen: input.override_rate_fen, rate_source: "override" as const, override_reason: input.override_reason.trim(), version: hit.version + 1, updated_at: now() });
+      return view({ doc_kind: "processing", doc_id: input.doc_id });
+    }
     const old = records.find((r) => r.doc_kind === input.doc_kind && r.doc_id === input.doc_id && r.fee_item_id === item.id);
     const prov = input.exempt ? null : providers.find((p) => p.id === input.provider_id) ?? null;
     if (!input.exempt && !prov) throw new Error("请选择收款对象");
@@ -304,6 +319,10 @@ export function syncProcessingFees(
   assignments?: FeeCreateAssignment[] | null,
 ): void {
   const old = records.filter((r) => r.doc_kind === "processing" && r.doc_id === doc.id);
+  // 与后端 sync_processing_item 同口径：本单已授权改价的「项目×档」快照在重建时原样保留
+  const overridden = new Map(old
+    .filter((r) => r.status !== "voided" && r.rate_source === "override")
+    .map((r) => [`${r.fee_item_id}|${r.rate_key}`, { fen: r.rate_fen, reason: r.override_reason }]));
   for (const r of old) {
     r.status = "voided";
     r.updated_at = now();
@@ -333,13 +352,20 @@ export function syncProcessingFees(
     const prov = providers.find((p) => p.id === assign.provider_id && p.enabled === 1);
     if (!prov) throw new Error("请选择收款对象");
     const groups = groupProcessingInputs(inputs, part).filter((g) => g.fee_item_id === item.id);
+    // 本次建单/改草稿随单带下的授权改价（优先于历史保留的覆盖）
+    const freshOv = new Map((assign.rate_overrides ?? []).map((o) => [o.rate_key, o.rate_fen]));
+    const freshReason = (assign.override_reason ?? "").trim() || null;
     for (const g of groups) {
+      const fresh = freshOv.get(g.rate_key);
+      const kept = overridden.get(`${item.id}|${g.rate_key}`);
+      const ov = fresh != null ? { fen: fresh, reason: freshReason } : kept;
+      if (fresh != null && !freshReason) throw new Error("授权改价必须填写改价原因");
       records.push({
         ...base, id: seq++, status: "recorded", rate_key: g.rate_key, is_exempt: 0,
         provider_id: prov.id, provider_name: prov.name, variety_id: null, variety_name: null,
         payer: item.default_payer, weight_01kg: g.weight_01kg,
-        rate_id: g.rate_id, rate_source: g.rate_id != null ? "general_rate" : "item_default",
-        rate_fen: g.rate_fen, override_reason: null,
+        rate_id: g.rate_id, rate_source: ov ? "override" : (g.rate_id != null ? "general_rate" : "item_default"),
+        rate_fen: ov ? ov.fen : g.rate_fen, override_reason: ov ? ov.reason : null,
         amount_fen: 0, deduction_fen: 0,
       });
     }

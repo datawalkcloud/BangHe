@@ -13,7 +13,7 @@ use rusqlite::{params, Connection};
 
 use banghe_lib::auth::AuthProfile;
 use banghe_lib::db::{in_memory_migrated, MIGRATIONS};
-use banghe_lib::fees::FeeCreateAssignment;
+use banghe_lib::fees::{self, FeeAssignInput, FeeCreateAssignment, FeeRateOverride};
 use banghe_lib::processing::{
     confirm, load_detail, load_row, list, reverse, save, void, ProcessingConfirmInput,
     ProcessingFilters, ProcessingInputLine, ProcessingOutputLine, ProcessingReverseInput,
@@ -460,7 +460,7 @@ fn processing_labor_fee_supports_multiple_price_tiers() {
         tiered_line(fx.a, fx.dd, 10 * T, "tier_18"),
         tiered_line(fx.a, fx.dd, 5 * T, "tier_22"),
     ];
-    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: item_id, exempt: false, provider_id: Some(pid) }]);
+    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: item_id, exempt: false, provider_id: Some(pid), ..Default::default() }]);
 
     let draft = save(&conn, &master(), &inp).unwrap();
     assert_eq!(draft.order.fee_total_fen, 0, "草稿期费用尚未落定");
@@ -499,7 +499,7 @@ fn processing_labor_fee_edit_tier_exempt_and_void() {
     let fx = fixture(&conn);
     let pid = seed_provider(&conn);
     let item_id: i64 = conn.query_row("SELECT id FROM fee_item WHERE code='processing_labor'", [], |r| r.get(0)).unwrap();
-    let assign = vec![FeeCreateAssignment { fee_item_id: item_id, exempt: false, provider_id: Some(pid) }];
+    let assign = vec![FeeCreateAssignment { fee_item_id: item_id, exempt: false, provider_id: Some(pid), ..Default::default() }];
 
     let mut inp = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
     inp.inputs = vec![tiered_line(fx.a, fx.dd, 10 * T, "tier_18")];
@@ -524,7 +524,7 @@ fn processing_labor_fee_edit_tier_exempt_and_void() {
     // 免收：落 exempt，不产生费用
     let mut demo = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
     demo.inputs = vec![tiered_line(fx.a, fx.dd, 8 * T, "tier_18")];
-    demo.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: item_id, exempt: true, provider_id: None }]);
+    demo.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: item_id, exempt: true, provider_id: None, ..Default::default() }]);
     let ex = save(&conn, &master(), &demo).unwrap();
     let ex_done = confirm(&conn, &master(), &ProcessingConfirmInput { id: ex.order.id, request_id: "req-ex".into() }).unwrap();
     assert_eq!(ex_done.order.fee_total_fen, 0);
@@ -566,8 +566,8 @@ fn processing_order_supports_multiple_fee_items() {
     let mut inp = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
     inp.inputs = vec![tiered_line(fx.a, fx.dd, 10 * T, "tier_18")];
     inp.fee_assignments = Some(vec![
-        FeeCreateAssignment { fee_item_id: labor_id, exempt: false, provider_id: Some(pid) },
-        FeeCreateAssignment { fee_item_id: loading_id, exempt: false, provider_id: Some(pid) },
+        FeeCreateAssignment { fee_item_id: labor_id, exempt: false, provider_id: Some(pid), ..Default::default() },
+        FeeCreateAssignment { fee_item_id: loading_id, exempt: false, provider_id: Some(pid), ..Default::default() },
     ]);
     let draft = save(&conn, &master(), &inp).unwrap();
     let n: i64 = conn.query_row(
@@ -594,7 +594,7 @@ fn processing_order_supports_multiple_fee_items() {
 
     // 只登记人工费：装车费不留记录，行级档位仍归人工费
     inp.id = Some(done.order.id);
-    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: labor_id, exempt: false, provider_id: Some(pid) }]);
+    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: labor_id, exempt: false, provider_id: Some(pid), ..Default::default() }]);
     let back = save(&conn, &master(), &inp);
     assert!(back.is_err(), "已完工的单不能再改费用");
 }
@@ -616,6 +616,152 @@ fn processing_fee_rejects_tier_of_unregistered_item() {
     assert!(err.contains("加工人工费"), "应指出是哪个项目没登记：{err}");
 
     // 登记了就过
-    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: labor_id, exempt: false, provider_id: Some(pid) }]);
+    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: labor_id, exempt: false, provider_id: Some(pid), ..Default::default() }]);
     assert!(save(&conn, &master(), &inp).is_ok());
+}
+
+/// 加工单人工费支持本单授权改单价（与入库/出库同一道闸门）：
+/// 只作用「项目×档」一条记录，重存草稿快照不丢，完工按改后单价落定，落定后硬锁。
+#[test]
+fn processing_labor_fee_allows_authorized_rate_override() {
+    let conn = db();
+    let fx = fixture(&conn);
+    let pid = seed_provider(&conn);
+    let item_id: i64 = conn.query_row("SELECT id FROM fee_item WHERE code='processing_labor'", [], |r| r.get(0)).unwrap();
+    stock::set_opening(&conn, &master(), fx.a, Some(fx.dd), Some(30 * T)).unwrap();
+
+    let mut inp = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
+    inp.inputs = vec![
+        tiered_line(fx.a, fx.dd, 10 * T, "tier_18"),
+        tiered_line(fx.a, fx.dd, 5 * T, "tier_22"),
+    ];
+    inp.fee_assignments = Some(vec![FeeCreateAssignment { fee_item_id: item_id, exempt: false, provider_id: Some(pid), ..Default::default() }]);
+    let draft = save(&conn, &master(), &inp).unwrap();
+
+    let rate_of = |fen: i64| -> String {
+        conn.query_row(
+            "SELECT rate_key FROM fee_record WHERE doc_kind='processing' AND doc_id=?1 AND rate_fen=?2 AND status='recorded'",
+            params![draft.order.id, fen], |r| r.get(0),
+        ).unwrap()
+    };
+    let key18 = rate_of(1800);
+    let key22 = rate_of(2200);
+
+    let assign = |rate: Option<i64>, reason: Option<&str>, key: Option<&str>| FeeAssignInput {
+        doc_kind: "processing".into(), doc_id: draft.order.id, fee_item_id: item_id,
+        expected_version: 0, exempt: false, provider_id: Some(pid),
+        override_rate_fen: rate, override_reason: reason.map(str::to_string),
+        fixed_amount_fen: None, rate_key: key.map(str::to_string), remark: None,
+    };
+
+    // 授权改价缺原因 → 拒
+    let err = fees::assign(&conn, &master(), assign(Some(2000), None, Some(&key18))).unwrap_err();
+    assert!(err.contains("改价原因"), "缺原因要拦：{err}");
+    // 缺 rate_key → 拒（同项目多档必须指明改哪条）
+    let err = fees::assign(&conn, &master(), assign(Some(2000), Some("班组临时加价"), None)).unwrap_err();
+    assert!(err.contains("价格档"), "缺档标识要拦：{err}");
+
+    // 本单改 18 档 → 20 元/吨，只作用这一条
+    fees::assign(&conn, &master(), assign(Some(2000), Some("班组临时加价"), Some(&key18))).unwrap();
+    let snap: Vec<(String, Option<i64>, Option<String>, Option<String>)> = {
+        let mut st = conn.prepare(
+            "SELECT rate_key, rate_fen, rate_source, override_reason FROM fee_record
+              WHERE doc_kind='processing' AND doc_id=?1 AND status='recorded' ORDER BY rate_key",
+        ).unwrap();
+        st.query_map(params![draft.order.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let hit18 = snap.iter().find(|(k, ..)| *k == key18).unwrap();
+    assert_eq!((hit18.1, hit18.2.as_deref(), hit18.3.as_deref()), (Some(2000), Some("override"), Some("班组临时加价")));
+    let hit22 = snap.iter().find(|(k, ..)| *k == key22).unwrap();
+    assert_eq!(hit22.1, Some(2200), "另一档不受影响");
+    assert_ne!(hit22.2.as_deref(), Some("override"));
+
+    // 重存草稿：改价快照原样保留
+    inp.id = Some(draft.order.id);
+    save(&conn, &master(), &inp).unwrap();
+    let kept: Option<i64> = conn.query_row(
+        "SELECT rate_fen FROM fee_record WHERE doc_kind='processing' AND doc_id=?1 AND rate_key=?2 AND status='recorded'",
+        params![draft.order.id, key18], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(kept, Some(2000), "改档重存不能冲掉本单改价");
+
+    // 完工落定：10 吨 × 20 元 + 5 吨 × 22 元 = 310 元
+    let done = confirm(&conn, &master(), &ProcessingConfirmInput { id: draft.order.id, request_id: "req-ov".into() }).unwrap();
+    assert_eq!(done.order.fee_total_fen, 20000 + 11000);
+    let src: Option<String> = conn.query_row(
+        "SELECT rate_source FROM fee_record WHERE doc_kind='processing' AND doc_id=?1 AND rate_key=?2",
+        params![done.order.id, key18], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(src.as_deref(), Some("override"), "落定后仍留本单改价痕迹");
+
+    // 落定后再改 → 硬锁拒绝
+    let err = fees::assign(&conn, &master(), assign(Some(2500), Some("再来一次"), Some(&key18))).unwrap_err();
+    assert!(err.contains("不能"), "完工后不能再改价：{err}");
+}
+
+/// 新建/改草稿弹窗直接覆盖人工费单价（随建单请求带 rate_overrides）：
+///   建单缺原因 → 拒；带原因建单即落 override；改价后完工按覆盖价落定。
+#[test]
+fn processing_create_dialog_overrides_labor_rate() {
+    let conn = db();
+    let fx = fixture(&conn);
+    let pid = seed_provider(&conn);
+    let item_id: i64 = conn.query_row("SELECT id FROM fee_item WHERE code='processing_labor'", [], |r| r.get(0)).unwrap();
+    let rate18: i64 = conn.query_row(
+        "SELECT r.id FROM fee_rate r JOIN fee_item i ON i.id=r.fee_item_id WHERE i.code='processing_labor' AND r.tier_code='tier_18' AND r.enabled=1",
+        [], |r| r.get(0),
+    ).unwrap();
+    let key18 = format!("r:{rate18}");
+    stock::set_opening(&conn, &master(), fx.a, Some(fx.dd), Some(30 * T)).unwrap();
+
+    let mut inp = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
+    inp.inputs = vec![
+        tiered_line(fx.a, fx.dd, 10 * T, "tier_18"),
+        tiered_line(fx.a, fx.dd, 5 * T, "tier_22"),
+    ];
+
+    // 缺改价原因：建单被拒（改价须说明）
+    inp.fee_assignments = Some(vec![FeeCreateAssignment {
+        fee_item_id: item_id, exempt: false, provider_id: Some(pid),
+        rate_overrides: vec![FeeRateOverride { rate_key: key18.clone(), rate_fen: 2000 }],
+        override_reason: None,
+    }]);
+    let err = save(&conn, &master(), &inp).unwrap_err();
+    assert!(err.contains("改价原因"), "缺原因拦下：{err}");
+
+    // 带原因：建单即落 override（18 档改 20 元/吨，22 档不动）
+    inp.fee_assignments = Some(vec![FeeCreateAssignment {
+        fee_item_id: item_id, exempt: false, provider_id: Some(pid),
+        rate_overrides: vec![FeeRateOverride { rate_key: key18.clone(), rate_fen: 2000 }],
+        override_reason: Some("班组临时加价，凭站长口头授权".into()),
+    }]);
+    let draft = save(&conn, &master(), &inp).unwrap();
+    let snap: Vec<(String, Option<i64>, Option<String>)> = {
+        let mut st = conn.prepare(
+            "SELECT rate_key, rate_fen, rate_source FROM fee_record WHERE doc_kind='processing' AND doc_id=?1 AND status='recorded' ORDER BY rate_key",
+        ).unwrap();
+        st.query_map(params![draft.order.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    let hit18 = snap.iter().find(|(k, ..)| *k == key18).unwrap();
+    assert_eq!((hit18.1, hit18.2.as_deref()), (Some(2000), Some("override")), "建单即带覆盖价");
+    let hit22 = snap.iter().find(|(k, ..)| *k != key18).unwrap();
+    assert_eq!((hit22.1, hit22.2.as_deref()), (Some(2200), Some("general_rate")), "另一档按规则价");
+
+    // 完工按覆盖价落定：10 吨 × 20 元 + 5 吨 × 22 元 = 310 元
+    let done = confirm(&conn, &master(), &ProcessingConfirmInput { id: draft.order.id, request_id: "req-cov".into() }).unwrap();
+    assert_eq!(done.order.fee_total_fen, 20000 + 11000);
+
+    // 权限闸门：磅员无 fee.rate_override，建单带改价被拒
+    let weigher = AuthProfile { id: 2, username: "w".into(), display_name: "磅员".into(), role: "weigher".into(), must_change_pwd: false };
+    let mut p2 = press_input(fx.a, fx.b, fx.c, fx.dd, fx.oil, fx.cake, fx.residue);
+    p2.inputs = vec![tiered_line(fx.a, fx.dd, 4 * T, "tier_18")];
+    p2.fee_assignments = Some(vec![FeeCreateAssignment {
+        fee_item_id: item_id, exempt: false, provider_id: Some(pid),
+        rate_overrides: vec![FeeRateOverride { rate_key: key18.clone(), rate_fen: 2000 }],
+        override_reason: Some("越权尝试".into()),
+    }]);
+    let err = save(&conn, &weigher, &p2).unwrap_err();
+    assert!(err.contains("授权") || err.contains("权限") || err.contains("无权"), "磅员越权改价被拒：{err}");
 }

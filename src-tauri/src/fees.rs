@@ -1318,13 +1318,27 @@ fn validate_provider(conn: &Connection, sid: i64, pid: i64) -> Result<(String, i
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct FeeCreateAssignment {
     pub fee_item_id: i64,
     #[serde(default)]
     pub exempt: bool,
     #[serde(default)]
     pub provider_id: Option<i64>,
+    /// 加工单制单/改草稿时随单落的本单授权改价（按价格档 rate_key 逐条）；入库/出库忽略。
+    /// 有值即须 fee.rate_override 权限＋override_reason，语义与台账「改单价」完全同一条链。
+    #[serde(default)]
+    pub rate_overrides: Vec<FeeRateOverride>,
+    #[serde(default)]
+    pub override_reason: Option<String>,
+}
+
+/// 本单某「项目×价格档」的授权改价（分/吨）。rate_key 与 fee_record.rate_key 同式：
+/// 显式档 `r:{fee_rate.id}`，默认取价 `d:{rate_fen}`。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct FeeRateOverride {
+    pub rate_key: String,
+    pub rate_fen: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1345,6 +1359,9 @@ pub struct FeeAssignInput {
     /// 与 override_rate_fen 二选一；免收行不允许。
     #[serde(default)]
     pub fixed_amount_fen: Option<i64>,
+    /// 加工单逐条改价时指明目标价格档记录（fee_record.rate_key）；入库/出库忽略此字段。
+    #[serde(default)]
+    pub rate_key: Option<String>,
     #[serde(default)]
     pub remark: Option<String>,
 }
@@ -1549,6 +1566,24 @@ fn sync_processing_item(
     let groups = processing_fee_groups(conn, sid, doc_id, participants, strict)?
         .into_iter().filter(|g| g.fee_item_id == item.id).collect::<Vec<_>>();
 
+    // 制单随单授权改价（0072 加工链）：与台账改单价同一道闸门——权限、原因、正值、档必须还在本单分组里。
+    let ovs = pick.map(|p| p.rate_overrides.as_slice()).unwrap_or(&[]);
+    let ov_reason: Option<String> = if ovs.is_empty() {
+        None
+    } else {
+        require_permission(conn, actor, "fee.rate_override", "制单时授权修改本单费用单价")?;
+        if is_exempt { return Err(format!("费用项目「{}」免收时不能同时改单价", item.name)); }
+        let reason = pick.and_then(|p| p.override_reason.as_deref()).map(clean).filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("授权修改「{}」单价必须填写改价原因", item.name))?;
+        for o in ovs {
+            if o.rate_fen <= 0 { return Err(format!("「{}」改价单价必须大于 0", item.name)); }
+            if !groups.iter().any(|g| g.rate_key == o.rate_key) {
+                return Err(format!("「{}」的价格档已变动，请刷新后重试", item.name));
+            }
+        }
+        Some(reason)
+    };
+
     if is_exempt {
         for r in &existing {
             if r.status != "voided" && r.status != "exempt" { void_row(conn, r.id)?; }
@@ -1577,30 +1612,40 @@ fn sync_processing_item(
         }
     }
     for g in &groups {
-        let rate_fen = g.rate_fen;
-        let decision = RateDecision {
-            rate_fen, weight_basis: g.weight_basis.clone(), rate_source: g.rate_source.clone(),
-            rate_id: g.rate_id, override_reason: None, message: None, calc_mode: "weight".into(),
-        };
         let cur = existing.iter().find(|r| r.status != "voided" && r.rate_key == g.rate_key);
+        // 优先级：本次提交的授权改价 > 本单已改价（重存草稿快照保留，与入库/出库锁价同一语义） > 档规则价
+        let ov = ovs.iter().find(|o| o.rate_key == g.rate_key);
+        let overridden = cur.is_some_and(|r| r.rate_source.as_deref() == Some("override"));
+        let (rate_fen, rate_source, ov_reason) = match ov {
+            Some(o) => (Some(o.rate_fen), Some("override".to_string()), ov_reason.clone()),
+            None if overridden => (cur.unwrap().rate_fen, Some("override".to_string()), cur.unwrap().override_reason.clone()),
+            None => (g.rate_fen, g.rate_source.clone(), None),
+        };
+        let decision = RateDecision {
+            rate_fen, weight_basis: g.weight_basis.clone(),
+            rate_source,
+            rate_id: g.rate_id,
+            override_reason: ov_reason,
+            message: None, calc_mode: "weight".into(),
+        };
         if let Some(r) = cur {
             conn.execute(
                 "UPDATE fee_record SET status='recorded', is_exempt=0, provider_id=?1, provider_name=?2,
                     payer=?3, calc_mode='weight', weight_basis=?4, rate_id=?5, rate_source=?6, rate_fen=?7,
-                    override_reason=NULL, variety_name=NULL, version=version+1, updated_at=?8 WHERE id=?9 AND version=?10",
+                    override_reason=?11, variety_name=NULL, version=version+1, updated_at=?8 WHERE id=?9 AND version=?10",
                 params![pid, provider_name, payer, decision.weight_basis, decision.rate_id,
-                    decision.rate_source, decision.rate_fen, now, r.id, r.version],
+                    decision.rate_source, decision.rate_fen, now, r.id, r.version, decision.override_reason],
             ).map_err(db_err)?;
         } else {
             conn.execute(
                 "INSERT INTO fee_record (station_id, doc_kind, doc_id, doc_no, business_date, status,
                     fee_item_id, fee_item_name, is_exempt, provider_id, provider_name, payer, calc_mode,
-                    weight_basis, rate_id, rate_key, rate_source, rate_fen, operator_id, version,
+                    weight_basis, rate_id, rate_key, rate_source, rate_fen, override_reason, operator_id, version,
                     created_at, updated_at)
-                 VALUES (?1,'processing',?2,?3,?4,'recorded',?5,?6,0,?7,?8,?9,'weight',?10,?11,?12,?13,?14,?15,1,?16,?16)",
+                 VALUES (?1,'processing',?2,?3,?4,'recorded',?5,?6,0,?7,?8,?9,'weight',?10,?11,?12,?13,?14,?17,?15,1,?16,?16)",
                 params![sid, doc_id, doc_no, business_date, item.id, item.name, pid, provider_name, payer,
                     decision.weight_basis, decision.rate_id, g.rate_key, decision.rate_source,
-                    decision.rate_fen, actor.id, now],
+                    decision.rate_fen, actor.id, now, decision.override_reason],
             ).map_err(db_err)?;
         }
     }
@@ -1701,18 +1746,51 @@ pub fn assign(conn: &Connection, actor: &AuthProfile, input: FeeAssignInput) -> 
     if !scope_has(&item.doc_scope, &input.doc_kind) {
         return Err(format!("费用项目「{}」不适用于该单据类型", item.name));
     }
-    // 加工单按投料行价格档分组计钱，登记只改收款对象/免收，改价走价格档规则
+    // 加工单按投料行价格档分组计钱；授权改单价与入库/出库同一道闸门
+    // （fee.assign＋fee.rate_override＋必填原因，只在本单完工落定前开放，按「项目×档」逐条改）。
     if input.doc_kind == "processing" {
-        if input.override_rate_fen.is_some() || input.fixed_amount_fen.is_some() {
-            return Err("加工人工费按投料行选择的价格档计价，不能逐单改价；请调整费率规则或投料行价格档".into());
+        if input.fixed_amount_fen.is_some() {
+            return Err("加工人工费按投料净重 × 价格档计价，不支持本单一口价；要固定单价请授权改本档单价".into());
         }
-        let pick = FeeCreateAssignment { fee_item_id: item.id, exempt: input.exempt, provider_id: input.provider_id };
+        let ovr = match input.override_rate_fen {
+            None => None,
+            Some(v) => {
+                require_permission(conn, actor, "fee.rate_override", "授权修改本单加工费单价")?;
+                if input.exempt { return Err("免收行不能同时改单价".into()); }
+                if v <= 0 { return Err("授权改价必须大于 0".into()); }
+                let reason = input.override_reason.as_deref().map(clean).filter(|s| !s.is_empty())
+                    .ok_or_else(|| "授权改价必须填写改价原因".to_string())?;
+                let key = input.rate_key.as_deref().map(clean).filter(|s| !s.is_empty())
+                    .ok_or_else(|| "加工单改价必须指明价格档记录，请刷新后从台账行内发起".to_string())?;
+                let hit = get_records_for(conn, "processing", doc.doc_id, Some(item.id))?
+                    .into_iter().find(|r| r.rate_key == key && r.status != "voided");
+                match hit {
+                    None => return Err(format!("本单没有「{}」该价格档的费用记录，请刷新后重试", item.name)),
+                    Some(r) if r.amount_fen > 0 => return Err("本单人工费已随完工落定，不能修改；请先红冲加工单".into()),
+                    Some(_) => {}
+                }
+                Some((v, reason, key.to_string()))
+            }
+        };
+        let pick = FeeCreateAssignment { fee_item_id: item.id, exempt: input.exempt, provider_id: input.provider_id, ..Default::default() };
         let mut part = processing_participants(conn, doc.doc_id)?;
         for extra in processing_tier_items(conn, doc.doc_id)? {
             if !part.contains(&extra) { part.push(extra); }
         }
         if !part.contains(&item.id) { part.push(item.id); }
         sync_processing_item(conn, actor, sid, doc.doc_id, &doc.doc_no, &doc.business_date, &item, Some(&part), false, Some(&pick))?;
+        if let Some((v, reason, key)) = ovr {
+            let now = now_iso();
+            let rec = get_records_for(conn, "processing", doc.doc_id, Some(item.id))?
+                .into_iter().find(|r| r.rate_key == key && r.status == "recorded")
+                .ok_or_else(|| "本单该价格档的费用记录已被本次操作移除，请刷新后重试".to_string())?;
+            let rows = conn.execute(
+                "UPDATE fee_record SET rate_fen=?1, rate_source='override', override_reason=?2,
+                    version=version+1, updated_at=?3 WHERE id=?4 AND version=?5",
+                params![v, reason, now, rec.id, rec.version],
+            ).map_err(db_err)?;
+            if rows != 1 { return Err("费用记录并发修改，请刷新后重试".into()); }
+        }
         return get_doc_view(conn, actor, &doc.doc_kind, doc.doc_id)?.ok_or_else(|| "登记后读取费用信息失败".to_string());
     }
     let existing = get_record_for(conn, &input.doc_kind, input.doc_id, item.id)?;
