@@ -36,7 +36,7 @@ const inputColumns: Column<ProcessingInputRow>[] = [
 ];
 
 const feeColumns: Column<FeeDocLine>[] = [
-  { key: "item", header: "费用项目", cell: (r) => r.fee_item_name },
+  { key: "item", header: "费用项目", cell: (r) => r.tier_name ? `${r.fee_item_name} · ${r.tier_name}` : r.fee_item_name },
   { key: "provider", header: "收款对象", cell: (r) => r.is_exempt === 1 ? "免收" : orDash(r.provider_name) },
   { key: "payer", header: "承担方", cell: (r) => r.payer === "counterparty" ? "对方承担" : r.payer === "station" ? "粮站承担" : "—" },
   { key: "status", header: "状态", cell: (r) => FEE_STATUS[r.status] ?? r.status },
