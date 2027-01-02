@@ -1960,7 +1960,6 @@ export const api = {
       sort_order: input.sort_order ?? varieties.length + 1,
       is_active: input.is_active ?? 1,
       kind: input.kind ?? "goods",
-      base_unit: input.base_unit ?? "kg",
       purchase_enabled: input.purchase_enabled ?? 1,
       sale_enabled: input.sale_enabled ?? 1,
       qc_required: input.qc_required ?? 1,

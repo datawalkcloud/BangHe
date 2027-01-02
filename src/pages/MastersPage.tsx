@@ -114,12 +114,6 @@ const PRODUCT_KIND_LABEL: Record<GrainVariety["kind"], string> = {
   byproduct: "副产品",
   goods: "一般商品",
 };
-const BASE_UNIT_LABEL: Record<GrainVariety["base_unit"], string> = {
-  kg: "公斤（kg）",
-  piece: "件",
-  bag: "袋",
-};
-
 /** 商品的国标基准以 0.01% 存，表单里一律用「%」文本，提交时才换算 */
 interface VarietyForm {
   id: number | null;
@@ -127,7 +121,6 @@ interface VarietyForm {
   name: string;
   category: string;
   kind: GrainVariety["kind"];
-  baseUnit: GrainVariety["base_unit"];
   purchaseEnabled: boolean;
   saleEnabled: boolean;
   qcRequired: boolean;
@@ -160,7 +153,6 @@ function varietyForm(v?: GrainVariety): VarietyForm {
       name: "",
       category: "主粮",
       kind: "raw",
-      baseUnit: "kg",
       purchaseEnabled: true,
       saleEnabled: true,
       qcRequired: true,
@@ -186,7 +178,6 @@ function varietyForm(v?: GrainVariety): VarietyForm {
     name: v.name,
     category: v.category,
     kind: v.kind ?? "raw",
-    baseUnit: v.base_unit ?? "kg",
     purchaseEnabled: (v.purchase_enabled ?? 1) === 1,
     saleEnabled: (v.sale_enabled ?? 1) === 1,
     qcRequired: (v.qc_required ?? 1) === 1,
@@ -271,7 +262,6 @@ function VarietiesSection() {
         sort_order: Number(form.sortOrder) || rows.length + 1,
         is_active: form.active ? 1 : 0,
         kind: form.kind,
-        base_unit: form.baseUnit,
         purchase_enabled: form.purchaseEnabled ? 1 : 0,
         sale_enabled: form.saleEnabled ? 1 : 0,
         qc_required: form.qcRequired ? 1 : 0,
@@ -324,7 +314,11 @@ function VarietiesSection() {
         </span>
       ),
     },
-    { key: "unit", header: "单位", cell: (v) => BASE_UNIT_LABEL[v.base_unit ?? "kg"] ?? v.base_unit },
+    {
+      key: "sale_mode",
+      header: "销售方式",
+      cell: (v) => (v.sale_enabled === 0 ? "—" : v.sale_mode === "piece" ? "按件 / 按袋" : "按重量"),
+    },
     { key: "m", header: "水分基准", align: "right", cell: (v) => <span className="tnum">{percent(v.std_moisture_001pct)}</span> },
     { key: "i", header: "杂质基准", align: "right", cell: (v) => <span className="tnum">{percent(v.std_impurity_001pct)}</span> },
     { key: "u", header: "不完善粒", align: "right", cell: (v) => <span className="tnum">{percent(v.std_unsound_001pct)}</span> },
@@ -444,14 +438,6 @@ function VarietiesSection() {
                 value={form.kind}
                 onChange={(v) => patch({ kind: v as GrainVariety["kind"] })}
                 options={(Object.keys(PRODUCT_KIND_LABEL) as GrainVariety["kind"][]).map((k) => ({ value: k, label: PRODUCT_KIND_LABEL[k] }))}
-              />
-            </Field>
-            <Field label="基本单位">
-              <Choose
-                aria-label="基本单位"
-                value={form.baseUnit}
-                onChange={(v) => patch({ baseUnit: v as GrainVariety["base_unit"] })}
-                options={(Object.keys(BASE_UNIT_LABEL) as GrainVariety["base_unit"][]).map((k) => ({ value: k, label: BASE_UNIT_LABEL[k] }))}
               />
             </Field>
             <DecimalField label="排序号" value={form.sortOrder} onChange={(v) => patch({ sortOrder: v })} />

@@ -181,8 +181,11 @@ export interface GrainVariety {
   is_active: 0 | 1;
   /** 商品类型（0068）：raw 原料 / finished 成品 / byproduct 副产品 / goods 一般商品 */
   kind: "raw" | "finished" | "byproduct" | "goods";
-  /** 基本计量单位（0068）：kg / piece 件 / bag 袋 */
-  base_unit: "kg" | "piece" | "bag";
+  /**
+   * 基本计量单位（0068 预留列）：kg / piece 件 / bag 袋。
+   * 首期库存仍统一按 0.1kg 记账，界面不再展示，避免与「销售计量方式」重复。
+   */
+  base_unit?: "kg" | "piece" | "bag";
   /** 是否参与进货/收购场景（0068）；存量默认 1 */
   purchase_enabled: 0 | 1;
   /** 是否参与销售/出库场景（0068）；存量默认 1 */

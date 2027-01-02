@@ -175,7 +175,6 @@ export const varieties: GrainVariety[] = VARIETY_SPECS.map((v, i) => ({
   is_active: 1,
   // 0068 商品主档与双画像默认：存量粮食商品全部按原料、都参与进销、默认必检、按重量
   kind: "raw",
-  base_unit: "kg",
   purchase_enabled: 1,
   sale_enabled: 1,
   qc_required: 1,
